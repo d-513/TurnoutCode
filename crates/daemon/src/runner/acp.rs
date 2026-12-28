@@ -1785,7 +1785,8 @@ async fn run_session(
                         start.codegraph_skill.as_deref(),
                     )
                 });
-            let text = [note.as_deref(), user].into_iter().flatten();
+            let bg_note = start.tools.is_some().then_some(super::bg::INSTRUCTIONS);
+            let text = [note.as_deref(), bg_note, user].into_iter().flatten();
             let text = text.collect::<Vec<_>>().join("\n\n");
             // For agents that take none with the session: at the top of the first prompt.
             let mut preamble = None;
@@ -1797,7 +1798,11 @@ async fn run_session(
                         }
                     }
                     _ => {
-                        let mut p = note.map(|n| format!("{n}\n\n")).unwrap_or_default();
+                        let mut p = [note.as_deref(), bg_note]
+                            .into_iter()
+                            .flatten()
+                            .map(|n| format!("{n}\n\n"))
+                            .collect::<String>();
                         if let Some(u) = user {
                             p.push_str(&format!("## Instructions from the user\n\n{u}\n\n"));
                         }

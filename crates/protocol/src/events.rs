@@ -72,6 +72,11 @@ pub enum ServerEvent {
         block_id: BlockId,
         ports: Option<crate::ports::ChatPorts>,
     },
+    /// A chat's ad-hoc background commands changed ([`crate::bg::BgCommand`]).
+    BgCommandsChanged {
+        block_id: BlockId,
+        commands: Vec<crate::bg::BgCommand>,
+    },
     /// A run of a command changed (started, ended, ports found): the whole run ([`crate::apps`]).
     AppChanged {
         run: crate::apps::AppRun,

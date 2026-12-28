@@ -27,18 +27,8 @@ pub const FILE: &str = "node.toml";
 /// Options read where they are used ([`var`]), from `TURNOUT_<NAME>` or `node.toml`, without a
 /// flag. A name ending in `_` is a family (`harness_cmd_codex`, `lsp_cmd_rust`).
 pub const EXTRA: &[&str] = &[
-    "fc_kernel",
-    "fc_rootfs",
-    "fc_bin",
-    "fc_jailer",
-    "fc_use_jailer",
-    "fc_uid",
-    "fc_gid",
-    "fc_chroot_base",
-    "fc_vcpus",
-    "fc_mem_mib",
     "oci_runtime",
-    "oci_image",
+    "oci_microvm_runtime",
     "oci_cpus",
     "oci_mem_mib",
     "oci_network",
@@ -47,7 +37,6 @@ pub const EXTRA: &[&str] = &[
     "desktop",
     "desktop_tools",
     "tart_bin",
-    "tart_image",
     "tart_cpus",
     "tart_mem_mib",
     "tart_ssh_user",
@@ -89,7 +78,7 @@ pub fn var(name: &str) -> Option<String> {
         .get(name)
 }
 
-/// [`var`] by the variable's name (`TURNOUT_FC_KERNEL` -> `fc_kernel`).
+/// [`var`] by the variable's name (`TURNOUT_OCI_RUNTIME` -> `oci_runtime`).
 pub fn var_by_env(env: &str) -> Option<String> {
     var(&env.strip_prefix(layered::ENV_PREFIX)?.to_ascii_lowercase())
 }
@@ -123,7 +112,7 @@ pub struct DaemonConfig {
     #[arg(long, env = "TURNOUT_HUB_ENDPOINT_FILE")]
     pub hub_endpoint_file: Option<PathBuf>,
 
-    /// One-time join token (first connection only; injected via MMDS/cloud-init on VMs).
+    /// One-time join token (first connection only; injected by the sandbox backend on VMs/containers).
     #[arg(long, env = "TURNOUT_JOIN_TOKEN", hide_env_values = true)]
     pub join_token: Option<String>,
 
@@ -151,7 +140,7 @@ pub struct DaemonConfig {
           default_value = "on", num_args = 0..=1, default_missing_value = "on")]
     pub run_chats: bool,
 
-    /// Run built-in sandboxes here (Firecracker, Podman/Docker, Tart). Always off inside
+    /// Run built-in sandboxes here (Podman/Docker, Tart). Always off inside
     /// sandboxes. A computer is a route to Incus or Docker/Podman for the Hub either way.
     #[arg(long, env = "TURNOUT_HOST_SANDBOXES", value_parser = parse_switch, action = clap::ArgAction::Set,
           default_value = "on", num_args = 0..=1, default_missing_value = "on")]
@@ -920,7 +909,6 @@ pub fn validate_node_toml(table: &toml::Table) -> anyhow::Result<()> {
         "isolate_network",
         "allow_ui_config_edit",
         "desktop",
-        "fc_use_jailer",
     ] {
         if let Some(v) = table.get(switch_key).and_then(layered::scalar) {
             parse_switch(&v).map_err(|e| anyhow::anyhow!("{switch_key}: {e}"))?;
@@ -935,15 +923,22 @@ pub fn validate_node_toml(table: &toml::Table) -> anyhow::Result<()> {
     if let Some(v) = table.get("isolation_tier").and_then(layered::scalar) {
         parse_tier(&v).map_err(|e| anyhow::anyhow!("isolation_tier: {e}"))?;
     }
+    if let Some(v) = table.get("oci_microvm_runtime").and_then(layered::scalar) {
+        let rt = v.trim();
+        if !rt.is_empty()
+            && (rt.starts_with('-')
+                || rt
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace()))
+        {
+            anyhow::bail!("oci_microvm_runtime: `{rt}` is not a valid runtime name or path");
+        }
+    }
     for u_key in [
         "pty_ring_bytes",
         "heartbeat_secs",
         "reconnect_max_secs",
         "lsp_idle_secs",
-        "fc_uid",
-        "fc_gid",
-        "fc_vcpus",
-        "fc_mem_mib",
         "oci_cpus",
         "oci_mem_mib",
         "tart_cpus",
@@ -955,12 +950,7 @@ pub fn validate_node_toml(table: &toml::Table) -> anyhow::Result<()> {
                 .map_err(|_| anyhow::anyhow!("{u_key}: expected a non-negative integer"))?;
             if matches!(
                 u_key,
-                "oci_cpus"
-                    | "oci_mem_mib"
-                    | "fc_vcpus"
-                    | "fc_mem_mib"
-                    | "tart_cpus"
-                    | "tart_mem_mib"
+                "oci_cpus" | "oci_mem_mib" | "tart_cpus" | "tart_mem_mib"
             ) && n == 0
             {
                 anyhow::bail!("{u_key}: must be greater than 0");
@@ -1623,7 +1613,8 @@ mod tests {
         std::fs::write(
             tmp.path().join(FILE),
             "node_name = \"from-file\"\ncas_debounce_ms = 300\nrun_chats = false\n\
-             code_root = \"code\"\noci_cpus = 3\nharness_cmd_codex = \"x\"\n",
+             code_root = \"code\"\noci_cpus = 3\noci_microvm_runtime = \"krun\"\n\
+             harness_cmd_codex = \"x\"\n",
         )
         .unwrap();
         let home = tmp.path().display().to_string();
@@ -1641,6 +1632,10 @@ mod tests {
         assert_eq!(cfg.code_root, Path::new("/base/code"));
         assert_eq!(var("oci_cpus").as_deref(), Some("3"));
         assert_eq!(
+            var_by_env("TURNOUT_OCI_MICROVM_RUNTIME").as_deref(),
+            Some("krun")
+        );
+        assert_eq!(
             var_by_env("TURNOUT_HARNESS_CMD_CODEX").as_deref(),
             Some("x")
         );
@@ -1654,7 +1649,13 @@ mod tests {
         assert!(cfg.is_env_locked("node_name"));
         assert!(cfg.is_env_locked("run_chats"));
 
-        for bad in ["home = \"/x\"", "nope = 1"] {
+        for bad in [
+            "home = \"/x\"",
+            "nope = 1",
+            "fc_kernel = \"/vmlinux\"",
+            "oci_image = \"fedora:45\"",
+            "tart_image = \"macos\"",
+        ] {
             std::fs::write(tmp.path().join(FILE), bad).unwrap();
             assert!(
                 DaemonConfig::load(&args(&[]), Path::new("/b")).is_err(),

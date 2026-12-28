@@ -1,7 +1,7 @@
 # Turnout Code — V1 Architectural Blueprint
 
 > **Scope:** Authoritative V1 engineering specification for **Turnout Code** (`turnout` CLI / `turnoutd` daemon).  
-> **Goal:** A single-user, self-hosted coding agent control plane that decouples **state** (chats, diffs, dirty files, branch graphs, PRs) from **compute** (local PC, static servers, Incus, Firecracker MicroVMs, Podman/Docker containers), with seamless switching across branches, CLI agents, machines, and devices (Desktop & Mobile).
+> **Goal:** A single-user, self-hosted coding agent control plane that decouples **state** (chats, diffs, dirty files, branch graphs, PRs) from **compute** (local PC, static servers, Incus, Podman/Docker containers & krun/kata microVMs, Tart macOS VMs), with seamless switching across branches, CLI agents, machines, and devices (Desktop & Mobile).
 
 ---
 
@@ -31,7 +31,7 @@
 | **GitHub / PRs** | `octocrab` | Typed GitHub REST/GraphQL client (PRs, reviews, CI checks, ETag polling, webhooks). |
 | **Git & CAS** | `tokio::process::Command` (`git`) + `notify` + `blake3` | System `git` for 100% worktree/`.gitignore` fidelity; `blake3` for dirty-file CAS. |
 | **Terminals** | `portable-pty` | Cross-platform PTY with 64KB in-memory ring buffer. |
-| **Compute Drivers** | Built-in: Firecracker + Jailer, Podman/Docker CLI (OCI containers), run by `turnoutd`'s executor role. Connected: Incus REST, Docker/Podman Engine API (`reqwest`), driven by the Hub. | Built-in ones never run in the Hub; connected ones never need a node role (a node may forward bytes to them). |
+| **Compute Drivers** | Built-in: Podman/Docker CLI (OCI containers & `krun`/`kata` KVM microVMs), Tart (Apple Silicon macOS VMs), run by `turnoutd`'s executor role. Connected: Incus REST, Docker/Podman Engine API (`reqwest`), driven by the Hub. | Built-in ones never run in the Hub; connected ones never need a node role (a node may forward bytes to them). |
 | **Desktop Shell** | **Tauri v2** | Wraps `apps/web` + embeds `daemon` crate via Smart Attach; IPC used only for OS-native plumbing (tray, windows, local daemon attach). |
 
 ### Frontend (`apps/web`)
@@ -63,15 +63,15 @@ turnout-code/
 `turnoutd` runs **both** roles by default over one outbound `iroh` connection, advertising detected capabilities on handshake:
 *   **`runner` role:** Executes Workspaces, Git/CAS sync, ACP harnesses, PTYs, and port tunnels.
 *   **`provider` role:** Implements `ComputeProvider` (`provision`, `start`, `stop`, `destroy`, `status`) against local/LAN hypervisors:
-    *   **Incus (connected):** Local Unix socket (`/var/lib/incus/unix.socket` or `unix.socket.user`) or HTTPS API, Fedora bootc VMs by default (plus containers).
-    *   **Docker / Podman Engine API (connected):** Unix socket or HTTP(S) Engine API, running containers from the shared Fedora bootc OCI base.
-    *   **Firecracker (built-in):** `/dev/kvm`, Jailer (`chroot`/`cgroups`/`seccomp`), CoW rootfs clones (ZFS/reflink), TAP/netns or `virtio-vsock` proxying, and MMDS join-token injection.
-    *   **OCI containers (built-in):** rootless Podman (preferred) or Docker; one labelled long-lived container per sandbox with its own network, limits and no host mounts, running the shared Fedora bootc base and guest bootstrap. Shares the host kernel: weaker isolation than a microVM, said so in the UI.
+    *   **Incus (connected):** Local Unix socket (`/var/lib/incus/unix.socket` or `unix.socket.user`) or HTTPS API; pullable Fedora 45 Cloud VMs (`images:fedora/45/cloud`) by default, plus Incus and native OCI containers (`oci:<ref>`), with `cloud-init.user-data`, storage pool, disk size, and extra config overrides.
+    *   **Docker / Podman Engine API (connected):** Unix socket or HTTP(S) Engine API, running containers (and `krun`/`kata` microVMs where configured) from pullable OCI images (default `registry.fedoraproject.org/fedora:45`).
+    *   **OCI containers & microVMs (built-in):** rootless Podman (preferred) or Docker; one labelled long-lived container or KVM microVM (`--runtime krun` / `kata-runtime` when `/dev/kvm` is accessible) per sandbox with its own network, limits, and no host mounts. Standard containers share the host kernel (said so in the UI); microVMs run their own kernel.
+    *   **Tart macOS VMs (built-in):** Apple Silicon Macs via `Virtualization.framework`; instant APFS copy-on-write clones with full kernel and session isolation.
     *   Incus and remote Docker/Podman are **connected** backends: the Hub drives their APIs.
 
 **Deployment Profiles:**
 *   **Workstation / Laptop:** `runner` + `executor` (default).
-*   **Sandbox host:** `--run-chats off` (built-in sandboxes only: Firecracker, containers). Incus and remote Docker/Podman are driven by the Hub itself (sandbox backends), directly or through a node that forwards to them (route; needs no role).
+*   **Sandbox host:** `--run-chats off` (built-in sandboxes only: Podman/Docker containers & `krun`/`kata` microVMs, Tart). Incus and remote Docker/Podman are driven by the Hub itself (sandbox backends), directly or through a node that forwards to them (route; needs no role).
 *   **Spawned VM / Container / MicroVM:** `--host-sandboxes off` (runner only).
 
 ### Node Tree (`parent_node_id`) & Isolation Tiers

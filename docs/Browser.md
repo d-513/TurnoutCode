@@ -53,13 +53,16 @@ inside running text are written into it as `[text](e12)`, so a paragraph is one 
 |---|---|---|
 | `browser_navigate` | `url` (http/https; `back`/`forward`/`reload` as url keywords) | snapshot |
 | `browser_snapshot` | `ref?`, `find?`, `interactive?`, `full?` | URL, title, roles + names + states + values + `[ref]`, text, iframes in place; viewport part first, cut at 12 KB |
-| `browser_screenshot` | `ref?`, `full_page?` | JPEG scaled for models (≤ 1568 px side, ≤ 1.15 MP) as MCP image **and** chat Media (caption = URL) |
-| `browser_click` | `ref`, `double?`, `button?`, `hover?`, `dialog?` | one line + changes |
+| `browser_screenshot` | `ref?`, `full_page?`, `annotate?` | JPEG scaled for models (≤ 1568 px side, ≤ 1.15 MP) as MCP image **and** chat Media (caption = URL); `annotate: true` draws `[eN]` boxes over interactive elements in view (in Rust, no DOM mutation) with a legend |
+| `browser_click` | `ref`, `double?`, `button?`, `hover?`, `force?`, `dialog?` | verifies enabled/visible/not-covered (shadow DOM + iframes) unless `force: true`; one line + changes |
 | `browser_type` | `ref`, `text`, `clear?`, `submit?`, `dialog?` | one line + changes |
 | `browser_select` | `ref`, `values[]`, `dialog?` | one line + changes |
 | `browser_press` | `key` (`Enter`, `Control+A`, ...), `dialog?` | one line + changes |
 | `browser_scroll` | `ref?`, `to?` (`top`/`bottom`), `dy?` | where the view is + changes |
 | `browser_wait` | `text?`, `gone?`, `ms?` (max 30 s) | changes when it holds or times out |
+| `browser_upload` | `ref`, `paths[]` | sets files on `<input type="file">`; every path must canonicalize inside the chat's branch folder; one line + changes |
+| `browser_tabs` | `action?` (`list`/`switch`/`new`/`close`), `tab?`, `url?` | lists open tabs (stable 1-based numbers), switches tabs (detaching the old session cleanly), opens or closes tabs |
+| `browser_batch` | `steps[]` (≤ 20), `observe?` (`diff`/`snapshot`/`screenshot`/`none`), `annotate?` | runs sequential actions stopping at the first error, then one observation |
 | `browser_eval` | `expression` (statements and `await` work; REPL mode) | the value as readable text made in the page (Date, undefined, NaN, BigInt, Map, Set, Error, elements, cycles), 20 KB max |
 | `browser_console` | `level?`, `clear?` | console messages and uncaught errors since last call |
 | `browser_network` | `failed?`, `url?` | last 100 requests: method, status, URL, ms |
@@ -96,8 +99,7 @@ Agents: every one that gets the tool server (HTTP MCP + `session/resume`; not Co
   (`--proxy-bypass-list=<-loopback>` so localhost goes through it too). The proxy resolves names itself and allows only: the chat's workspace ports on 127.0.0.1
   (`TURNOUT_PORT_RANGE_START..END`), and public addresses. It refuses other loopback ports (tool server, databases), RFC1918, link-local and metadata
   addresses (`169.254.169.254`), other nodes' ranges. Stops DNS rebinding and SSRF from a page that an injected prompt sent the agent to.
-* **Prompt injection:** pages are untrusted input. The tool header above, no tool can read files outside the page, `browser_eval` runs in the page only, uploads and
-  downloads do not exist, and no browser tool can answer an approval, question or credential request (same rule as the agent tools).
+* **Prompt injection:** pages are untrusted input. The tool header above, no tool can read files outside the page (except `browser_upload`, which only accepts regular files that canonicalize inside the chat's branch folder), `browser_eval` runs in the page only, downloads do not exist, and no browser tool can answer an approval, question or credential request (same rule as the agent tools).
   What the agent does with page text afterwards is the agent's permission mode, as for any text it reads.
 * **Sandboxes:** the browser runs inside the sandbox, so it reaches only what the sandbox reaches; `sandbox_only` and the "chats of a sandbox only see their own" rules are
   unchanged. Policy is enforced by the sandbox's own daemon, but a sandbox agent is root and could bypass it: it is protection against pages, not against the agent. Nothing

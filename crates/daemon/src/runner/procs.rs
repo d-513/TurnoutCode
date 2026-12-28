@@ -103,6 +103,10 @@ pub async fn stop_group(pgid: i32) {
     if group_alive(pgid) {
         // SAFETY: as above.
         unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        let kill_until = tokio::time::Instant::now() + Duration::from_secs(2);
+        while group_alive(pgid) && tokio::time::Instant::now() < kill_until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
@@ -124,6 +128,10 @@ pub async fn stop_process(pid: u32, group: bool) {
     if alive() {
         // SAFETY: as above.
         unsafe { libc::kill(pid, libc::SIGKILL) };
+        let kill_until = tokio::time::Instant::now() + Duration::from_secs(2);
+        while alive() && tokio::time::Instant::now() < kill_until {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 

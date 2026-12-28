@@ -39,6 +39,8 @@ pub struct Layout {
     pub clickable: HashSet<i64>,
     /// Elements laid out inline (`display: inline`): their text runs on with the text around.
     pub inline: HashSet<i64>,
+    /// Main-document bounding boxes by backend id (`[x, y, width, height]` in document CSS px).
+    pub bounds: HashMap<i64, [f64; 4]>,
 }
 
 /// Refs handed out so far: the same element always gets the same one.

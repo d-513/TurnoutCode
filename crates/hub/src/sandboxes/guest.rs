@@ -80,7 +80,8 @@ pub struct Bundle {
     pub launcher: String,
 }
 
-pub(crate) fn bundle_from(daemon: &Path, ldd: &str) -> Bundle {
+pub(crate) fn bundle_from_dir(daemon: &Path, ldd: &str, install_dir: &str) -> Bundle {
+    let install_dir = install_dir.trim_end_matches('/');
     let mut files = vec![(daemon.to_path_buf(), "bin/turnoutd".to_owned())];
     let mut loader = None;
     for line in ldd.lines() {
@@ -96,23 +97,23 @@ pub(crate) fn bundle_from(daemon: &Path, ldd: &str) -> Bundle {
             continue;
         };
         if name.starts_with("ld-") || name.starts_with("ld.") {
-            loader = Some(format!("{GUEST_DIR}/lib/{name}"));
+            loader = Some(format!("{install_dir}/lib/{name}"));
         }
         files.push((PathBuf::from(path), format!("lib/{name}")));
     }
-    let bin = format!("{GUEST_DIR}/bin/turnoutd");
+    let bin = format!("{install_dir}/bin/turnoutd");
     let launcher = match loader {
         Some(ld) => {
-            format!("#!/bin/sh\nexec {ld} --library-path {GUEST_DIR}/lib {bin} \"$@\"\n")
+            format!("#!/bin/sh\nexec {ld} --library-path {install_dir}/lib {bin} \"$@\"\n")
         }
         None => format!("#!/bin/sh\nexec {bin} \"$@\"\n"),
     };
     Bundle { files, launcher }
 }
 
-async fn bundle(daemon: &Path, with_libs: bool) -> anyhow::Result<Bundle> {
+async fn bundle(daemon: &Path, with_libs: bool, install_dir: &str) -> anyhow::Result<Bundle> {
     if !with_libs {
-        return Ok(bundle_from(daemon, ""));
+        return Ok(bundle_from_dir(daemon, "", install_dir));
     }
     // What `ldd` does: ask the loader to list libraries instead of running the program.
     let out = tokio::process::Command::new(daemon)
@@ -121,39 +122,115 @@ async fn bundle(daemon: &Path, with_libs: bool) -> anyhow::Result<Bundle> {
         .output()
         .await
         .with_context(|| format!("inspecting {}", daemon.display()))?;
-    Ok(bundle_from(daemon, &String::from_utf8_lossy(&out.stdout)))
+    Ok(bundle_from_dir(
+        daemon,
+        &String::from_utf8_lossy(&out.stdout),
+        install_dir,
+    ))
 }
 
-type Cached = (PathBuf, SystemTime, std::sync::Arc<Vec<u8>>);
+type Cached = (PathBuf, SystemTime, String, String, std::sync::Arc<Vec<u8>>);
 static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
 
-/// The tar for `arch` (cached until the binary changes).
+/// The tar for `arch` (cached until the binary changes), rooted at `/opt/turnout`.
 pub async fn daemon_tar(dir: Option<&Path>, arch: &str) -> anyhow::Result<std::sync::Arc<Vec<u8>>> {
+    daemon_tar_prefixed(dir, arch, "", GUEST_DIR).await
+}
+
+/// The tar for `arch` with every entry prefixed by `prefix` (e.g. `"opt/turnout-injected"`) and
+/// the launcher resolving binaries/libraries under `install_dir` (e.g. `"/opt/turnout-injected"`).
+pub async fn daemon_tar_prefixed(
+    dir: Option<&Path>,
+    arch: &str,
+    prefix: &str,
+    install_dir: &str,
+) -> anyhow::Result<std::sync::Arc<Vec<u8>>> {
+    let prefix = prefix.trim_matches('/');
+    let install_dir = install_dir.trim_end_matches('/');
     let (bin, with_libs) = locate(dir, arch)?;
     let mtime = std::fs::metadata(&bin)?.modified()?;
-    if let Some((_, _, tar)) = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|(p, m, _)| *p == bin && *m == mtime)
+    if let Some((_, _, _, _, tar)) =
+        CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(p, m, pfx, idir, _)| {
+                *p == bin && *m == mtime && pfx == prefix && idir == install_dir
+            })
     {
         return Ok(tar.clone());
     }
-    let b = bundle(&bin, with_libs).await?;
+    let b = bundle(&bin, with_libs, install_dir).await?;
     let mut tar = Vec::new();
+    let has_libs = b.files.iter().any(|(_, dst)| dst.starts_with("lib/"));
+    if !prefix.is_empty() {
+        tar_dir_entry(&mut tar, prefix, 0o755)?;
+        tar_dir_entry(&mut tar, &format!("{prefix}/bin"), 0o755)?;
+        if has_libs {
+            tar_dir_entry(&mut tar, &format!("{prefix}/lib"), 0o755)?;
+        }
+    }
+    let entry_path = |rel: &str| {
+        if prefix.is_empty() {
+            rel.to_owned()
+        } else {
+            format!("{prefix}/{rel}")
+        }
+    };
     for (src, dst) in &b.files {
         let data = tokio::fs::read(src)
             .await
             .with_context(|| format!("reading {}", src.display()))?;
-        tar_entry(&mut tar, dst, 0o755, &data)?;
+        tar_entry(&mut tar, &entry_path(dst), 0o755, &data)?;
     }
-    tar_entry(&mut tar, "turnoutd", 0o755, b.launcher.as_bytes())?;
+    tar_entry(
+        &mut tar,
+        &entry_path("turnoutd"),
+        0o755,
+        b.launcher.as_bytes(),
+    )?;
     tar.extend_from_slice(&[0u8; 1024]);
     let tar = std::sync::Arc::new(tar);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|(p, _, _)| *p != bin);
-    cache.push((bin, mtime, tar.clone()));
+    cache.retain(|(p, m, _, _, _)| *p != bin || *m == mtime);
+    cache.push((
+        bin,
+        mtime,
+        prefix.to_owned(),
+        install_dir.to_owned(),
+        tar.clone(),
+    ));
     Ok(tar)
+}
+
+/// One ustar directory entry.
+fn tar_dir_entry(out: &mut Vec<u8>, name: &str, mode: u32) -> anyhow::Result<()> {
+    let name = if name.ends_with('/') {
+        name.to_owned()
+    } else {
+        format!("{name}/")
+    };
+    if name.len() >= 100 {
+        bail!("tar dir name too long: {name}");
+    }
+    let mut h = [0u8; 512];
+    let put = |h: &mut [u8; 512], at: usize, len: usize, s: &[u8]| {
+        h[at..at + s.len().min(len)].copy_from_slice(&s[..s.len().min(len)]);
+    };
+    put(&mut h, 0, 100, name.as_bytes());
+    put(&mut h, 100, 8, format!("{mode:07o}\0").as_bytes());
+    put(&mut h, 108, 8, b"0000000\0");
+    put(&mut h, 116, 8, b"0000000\0");
+    put(&mut h, 124, 12, b"00000000000\0");
+    put(&mut h, 136, 12, b"00000000000\0");
+    put(&mut h, 148, 8, b"        ");
+    h[156] = b'5';
+    put(&mut h, 257, 6, b"ustar\0");
+    put(&mut h, 263, 2, b"00");
+    let sum: u32 = h.iter().map(|&b| b as u32).sum();
+    put(&mut h, 148, 8, format!("{sum:06o}\0 ").as_bytes());
+    out.extend_from_slice(&h);
+    Ok(())
 }
 
 /// One ustar entry (regular file).
@@ -194,7 +271,7 @@ mod tests {
             \tlibgcc_s.so.1 => /nix/store/a/lib/libgcc_s.so.1 (0x00007f)\n\
             \tlibgone.so => not found\n\
             \t/lib64/ld-linux-x86-64.so.2 => /nix/store/b/lib/ld-linux-x86-64.so.2 (0x0)\n";
-        let b = bundle_from(Path::new("/x/turnoutd"), ldd);
+        let b = bundle_from_dir(Path::new("/x/turnoutd"), ldd, GUEST_DIR);
         let dst: Vec<&str> = b.files.iter().map(|(_, d)| d.as_str()).collect();
         assert_eq!(
             dst,
@@ -208,7 +285,7 @@ mod tests {
             "exec /opt/turnout/lib/ld-linux-x86-64.so.2 --library-path /opt/turnout/lib \
              /opt/turnout/bin/turnoutd \"$@\""
         ));
-        let b = bundle_from(Path::new("/x/turnoutd"), "\tstatically linked\n");
+        let b = bundle_from_dir(Path::new("/x/turnoutd"), "\tstatically linked\n", GUEST_DIR);
         assert_eq!(b.files.len(), 1);
         assert!(b.launcher.contains("exec /opt/turnout/bin/turnoutd"));
     }
@@ -226,6 +303,26 @@ mod tests {
         let sum: u32 = h.iter().map(|&b| b as u32).sum();
         assert_eq!(u32::from_str_radix(&stored, 8).unwrap(), sum);
         assert_eq!(&t[512..522], b"#!/bin/sh\n");
+    }
+
+    #[test]
+    fn bundle_for_injected_dir_uses_custom_install_dir() {
+        let ldd = "\t/lib64/ld-linux-x86-64.so.2 => /nix/store/b/lib/ld-linux-x86-64.so.2 (0x0)\n";
+        let b = bundle_from_dir(Path::new("/x/turnoutd"), ldd, "/opt/turnout-injected");
+        assert!(b.launcher.contains(
+            "exec /opt/turnout-injected/lib/ld-linux-x86-64.so.2 --library-path /opt/turnout-injected/lib \
+             /opt/turnout-injected/bin/turnoutd \"$@\""
+        ));
+    }
+
+    #[test]
+    fn tar_dir_entry_is_valid_ustar() {
+        let mut t = Vec::new();
+        tar_dir_entry(&mut t, "opt/turnout-injected", 0o755).unwrap();
+        assert_eq!(t.len(), 512);
+        assert_eq!(t[156], b'5');
+        assert!(t.starts_with(b"opt/turnout-injected/\0"));
+        assert_eq!(&t[257..263], b"ustar\0");
     }
 
     #[test]

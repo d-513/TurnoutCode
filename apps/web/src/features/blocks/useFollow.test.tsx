@@ -16,16 +16,19 @@ class FakeResizeObserver {
   }
 }
 
-function Harness({ id = "b1" }: { id?: string }) {
+function Harness({ id = "b1", followSignal = 0 }: { id?: string; followSignal?: number }) {
   const view = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const { jumpShown, toEnd } = useFollow(view, content, id);
+  const { jumpShown, toEnd } = useFollow(view, content, id, followSignal);
   return (
     <div>
       <div ref={view} data-testid="view">
         <div ref={content} data-testid="content">
           <button type="button" aria-expanded="false">
             Tool
+          </button>
+          <button type="button" aria-expanded="true">
+            OpenTool
           </button>
         </div>
       </div>
@@ -59,6 +62,8 @@ function makeScrollable(el: HTMLElement, opts: { height: number; client: number;
   return {
     setHeight(h: number) {
       scrollHeight = h;
+      const max = Math.max(0, scrollHeight - clientHeight - clampDelta);
+      if (scrollTop > max) scrollTop = max;
       act(() => {
         resizeCallback?.([], {} as ResizeObserver);
       });
@@ -208,5 +213,74 @@ describe("useFollow", () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(scrollTop).toBe(2700);
+  });
+
+  it("reveals an opened tool near the bottom and keeps following when it fits", () => {
+    render(<Harness />);
+    const view = screen.getByTestId("view");
+    const tool = screen.getByRole("button", { name: "Tool" });
+    const scroller = makeScrollable(view, { height: 2000, client: 500 });
+    scroller.setHeight(2000);
+    expect(scroller.top).toBe(1500);
+
+    // Tool button sits near the bottom of the 500px viewport (top = 420 relative to view top 0).
+    vi.spyOn(view, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 500, height: 500 } as DOMRect);
+    vi.spyOn(tool, "getBoundingClientRect").mockReturnValue({ top: 420, bottom: 448, height: 28 } as DOMRect);
+
+    // Click to open a 200px tool body: should scroll to the new bottom (1700) and stay following.
+    fireEvent.click(tool);
+    scroller.setHeight(2200);
+    expect(scroller.top).toBe(1700);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+    // Subsequent agent output must continue auto-scrolling!
+    scroller.setHeight(2500);
+    expect(scroller.top).toBe(2000);
+  });
+
+  it("clamps scroll to keep header visible when opening a tall tool, and never detaches on collapse", () => {
+    render(<Harness />);
+    const view = screen.getByTestId("view");
+    const tool = screen.getByRole("button", { name: "Tool" });
+    const openTool = screen.getByRole("button", { name: "OpenTool" });
+    const scroller = makeScrollable(view, { height: 2000, client: 500 });
+    scroller.setHeight(2000);
+    expect(scroller.top).toBe(1500);
+
+    vi.spyOn(view, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 500, height: 500 } as DOMRect);
+    vi.spyOn(tool, "getBoundingClientRect").mockReturnValue({ top: 420, bottom: 448, height: 28 } as DOMRect);
+    vi.spyOn(openTool, "getBoundingClientRect").mockReturnValue({ top: 300, bottom: 328, height: 28 } as DOMRect);
+
+    // Collapsing an already-open tool while following must NOT detach.
+    fireEvent.click(openTool);
+    scroller.setHeight(1900);
+    expect(scroller.top).toBe(1400);
+    scroller.setHeight(2000);
+    expect(scroller.top).toBe(1500);
+
+    // Opening a 900px tool (taller than 500px viewport): scrolls down by 404px (420 - 16) so header stays at top+16.
+    fireEvent.click(tool);
+    scroller.setHeight(2900);
+    expect(scroller.top).toBe(1904);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+  });
+
+  it("jumps to latest and resumes following when followSignal increments (sending a message)", () => {
+    const { rerender } = render(<Harness followSignal={0} />);
+    const view = screen.getByTestId("view");
+    const scroller = makeScrollable(view, { height: 2000, client: 500 });
+    scroller.setHeight(2000);
+
+    // User scrolls up to read history.
+    scroller.scrollTo(600);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+
+    // User sends a prompt -> followSignal increments -> snaps to bottom and follows again.
+    rerender(<Harness followSignal={1} />);
+    expect(scroller.top).toBe(1500);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+    scroller.setHeight(2300);
+    expect(scroller.top).toBe(1800);
   });
 });

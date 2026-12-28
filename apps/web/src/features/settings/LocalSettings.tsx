@@ -376,7 +376,7 @@ export function LocalNodeSettings() {
           {role(
             "host_sandboxes",
             "Run sandboxes",
-            "Start built-in sandboxes on this computer for agents to work in: Firecracker microVMs (needs KVM), Tart macOS VMs, or containers with Podman or Docker.",
+            "Start built-in sandboxes on this computer for agents to work in: Podman or Docker containers & KVM microVMs (krun / kata-runtime), or Tart macOS VMs.",
           )}
         </Group>
 
@@ -565,7 +565,9 @@ export function LocalNodeSettings() {
               setTomlDraft(v);
               setTomlError(null);
             }}
-            placeholder={'# Example:\n# oci_cpus = 4\n# lsp_idle_secs = 900\n# harness_cmd_codex = "codex-acp"'}
+            placeholder={
+              '# Example:\n# oci_cpus = 4\n# oci_microvm_runtime = "auto" # krun / kata-runtime, or "off"\n# lsp_idle_secs = 900\n# harness_cmd_codex = "codex-acp"'
+            }
           />
           {tomlError ? <ErrorLine error={tomlError} className="mt-2 mb-0" /> : null}
           {!readOnly && tomlDirty ? (

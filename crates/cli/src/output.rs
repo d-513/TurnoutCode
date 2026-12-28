@@ -726,7 +726,7 @@ mod tests {
                 build: None,
                 runner: Some(RunnerCapabilities::default()),
                 built_in: vec![turnout_protocol::sandboxes::BuiltInCapability {
-                    kind: turnout_protocol::sandboxes::SandboxBackendKind::Firecracker,
+                    kind: turnout_protocol::sandboxes::SandboxBackendKind::Oci,
                     available: true,
                     capabilities: Default::default(),
                     detail: String::new(),
@@ -750,7 +750,7 @@ mod tests {
         assert!(lines[0].starts_with("ID"));
         assert!(lines[1].contains("laptop") && lines[1].contains("host"));
         assert!(lines[2].contains("└ vm1") && lines[2].contains("sandboxed"));
-        assert!(lines[1].contains("firecracker"));
+        assert!(lines[1].contains("oci"));
     }
 
     #[test]
@@ -774,6 +774,7 @@ mod tests {
             lines_deleted: 2,
             created_at: 1,
             updated_at: 1,
+            pinned_at: None,
             work: None,
             reconciling: false,
             task: None,

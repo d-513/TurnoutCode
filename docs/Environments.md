@@ -115,9 +115,7 @@ So:
   `DATABASE_URL`, which can point another project's tools at Turnout's database.
 
 ### Sandboxes
-Sandboxes come from two families. **Built-in**: Turnout runs them itself on one of your computers: Firecracker microVMs
-(`executor/firecracker.rs`) and OCI containers with Podman or Docker (`executor/oci.rs`). **Connected**: Incus and Docker/Podman Engine API, which the
-Hub drives through their APIs. All of them share the Fedora bootc base (`sandboxes/Containerfile`) and guest bootstrap (`turnout_protocol::sandboxes::bootstrap_script`): Incus defaults to Fedora bootc VMs (`turnout-sandbox`), Docker/Podman to `localhost/turnout-sandbox:latest`, and Firecracker to your rootfs.
+Sandboxes come from two families. **Built-in**: Turnout runs them itself on one of your computers: OCI containers and Linux KVM microVMs (`--runtime krun` / `kata-runtime`) with Podman or Docker (`executor/oci.rs`), and Apple Virtualization macOS VMs via Tart on Apple Silicon (`executor/tart.rs`). **Connected**: Incus (VMs and containers, including native OCI container pulls) and Docker/Podman Engine API, which the Hub drives through their APIs. All backends use native pullable defaults (Fedora 45 `registry.fedoraproject.org/fedora:45` for OCI, `images:fedora/45/cloud` for Incus, `ghcr.io/cirruslabs/macos-sequoia-base:latest` for Tart), respect per-repo `.turnout.toml` `[sandbox]` overrides and Hub `sandbox_default_*` settings, and either use a baked `turnoutd` (`/etc/turnout/baked-daemon`, `$PATH`, `/opt/turnout/turnoutd`) or transparently inject only `turnoutd` (`turnout_protocol::sandboxes::bootstrap_script`) without touching system packages. An optional Fedora 45 dev image template lives in `sandboxes/Containerfile` (`make sandbox-image`).
 
 Containers share the computer's kernel. They get their own network, no host folders, no `--privileged`, `no-new-privileges` and CPU,
 memory and process limits, but a kernel bug is a way out that a microVM closes. Rootless Podman keeps such an escape inside an

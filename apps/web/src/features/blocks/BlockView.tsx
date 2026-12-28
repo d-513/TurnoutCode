@@ -10,7 +10,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Rea
 import type { Block, BlockAction, BlockDetail, Node, Project, UncommittedInfo } from "../../bindings";
 import { errorMessage } from "../../api/client";
 import { requestRename } from "./RenameChat";
-import { blockAction, continueFamily, loadBlock, loadEvents, loadNodes, loadProjects, useApp } from "../../store/app";
+import { blockAction, continueFamily, loadBlock, loadEvents, loadNodes, loadProjects, pinChat, useApp } from "../../store/app";
 import { useSettled } from "../../store/settled";
 import { useFamily, useProjectChats } from "../../store/chats";
 import { harnessLabel } from "../../lib/format";
@@ -23,13 +23,14 @@ import { PaneSlot, PhoneRowSlot } from "../../components/PageBranch";
 import { createPortal } from "react-dom";
 import { PrBadge, StatusDot, Uncommitted } from "../../components/status";
 import { SyncNote } from "../../components/SyncNote";
-import { IconBranch, IconCamera, IconEdit, IconGlobe, IconGraph, IconMaximize, IconMerge, IconMonitor, IconPaneRight, IconRebase, IconSettle, IconX } from "../../components/icons";
+import { IconBranch, IconCamera, IconEdit, IconGlobe, IconGraph, IconMaximize, IconMerge, IconMonitor, IconPaneRight, IconPin, IconRebase, IconSettle, IconX } from "../../components/icons";
 import { SETTLE, settleTone, UNSETTLE } from "../../components/Settle";
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
 import { MoveToBranch } from "./MoveControls";
 import { StartedBy, StartedChats } from "./ChatFamily";
 import { PlanPanel } from "./Plan";
+import { BackgroundBar } from "./BackgroundBar";
 import type { Revising } from "./MessageActions";
 import { BringTogetherDialog } from "../graph/BringTogether";
 import { branchNames } from "../graph/NewChatView";
@@ -58,6 +59,8 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
   const nodes = useApp((s) => s.nodes);
   const [error, setError] = useState<string | null>(null);
   const [revising, setRevising] = useState<Revising | null>(null);
+  const [sentSeq, setSentSeq] = useState(0);
+  const onSent = useCallback(() => setSentSeq((n) => n + 1), []);
 
   // `?attach=`: into the message bar, and out of the address, so that Back or a reload doesn't add them again.
   const attaching = attach?.join("\n");
@@ -166,11 +169,13 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
                 tail={b.task ? <TaskEnd block={b} task={b.task} /> : gate ? <GateCard block={b} /> : b.family_paused ? <FamilyPaused block={b} /> : null}
                 task={b.task}
                 outcomes={outcomes}
+                followSignal={sentSeq}
               />
               </MediaScope>
               <StartedChats block={b} family={family} />
               <PlanPanel key={blockId} block={b} events={events} />
-              <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} next={outcomes ? nextMove(outcomes) : null} />
+              <BackgroundBar blockId={blockId} commands={detail.bg_commands ?? EMPTY} timeline={timeline} />
+              <Composer detail={detail} working={working} writing={writing} canSteer={canSteer} onEditLast={mine ? editLast : undefined} onSent={onSent} next={outcomes ? nextMove(outcomes) : null} />
         </div>
         {pane === "artifact" && artifact ? (
           <SidePaneFrame label="File">
@@ -402,6 +407,8 @@ function SessionActions({ detail, project, node }: { detail: BlockDetail; projec
   const { busy, run } = useAction(b.id);
 
   const offline = useHubLink().state === "offline";
+  const isSubagent = !!b.started_by && !b.started_by.detached;
+  const pinned = b.pinned_at != null;
   const canMerge = !!project && !!base && base !== b.branch && b.branch !== project.default_branch && !lane?.merged_into && (b.status === "completed" || b.status === "stopped");
 
   const items: MenuItem[] = [
@@ -410,6 +417,16 @@ function SessionActions({ detail, project, node }: { detail: BlockDetail; projec
       icon: <IconGraph size={14} />,
       onSelect: () => navigate({ name: "project", projectId: b.project_id, branch: b.branch }),
     },
+    ...(isSubagent
+      ? []
+      : [
+          {
+            label: pinned ? "Unpin chat" : "Pin chat",
+            icon: <IconPin size={14} fill={pinned ? "currentColor" : "none"} />,
+            disabled: offline,
+            onSelect: () => void pinChat(b.id, !pinned).catch(() => {}),
+          },
+        ]),
     isSettled(b.id)
       ? { label: UNSETTLE, icon: <IconSettle size={14} />, onSelect: () => unsettle(b.id) }
       : { label: SETTLE, icon: <IconSettle size={14} />, onSelect: () => settle(b.id) },
@@ -425,6 +442,11 @@ function SessionActions({ detail, project, node }: { detail: BlockDetail; projec
 
   return (
     <div className="flex shrink-0 items-center gap-1.5">
+      {!isSubagent ? (
+        <span className="inline-flex max-sm:hidden">
+          <PinButton blockId={b.id} pinned={pinned} offline={offline} />
+        </span>
+      ) : null}
       <span className="inline-flex max-sm:hidden">
         <SettleButton blockId={b.id} />
       </span>
@@ -442,6 +464,23 @@ function SessionActions({ detail, project, node }: { detail: BlockDetail; projec
         <BringTogetherDialog project={project} heads={[b.branch]} base={base} branches={graph ? branchNames(graph) : [b.branch, base]} onClose={() => setMerging(false)} />
       ) : null}
     </div>
+  );
+}
+
+/** Pin / unpin this chat (synced on the Hub): keeps it at the top of the sidebar and its branch. */
+function PinButton({ blockId, pinned, offline }: { blockId: string; pinned: boolean; offline: boolean }) {
+  return (
+    <IconButton
+      label={pinned ? "Unpin chat" : "Pin chat"}
+      tooltip={false}
+      title={offline ? NEEDS_HUB : pinned ? "Pinned to the top of the sidebar. Click to unpin" : "Pin this chat to the top of the sidebar"}
+      aria-pressed={pinned}
+      disabled={offline}
+      onClick={() => void pinChat(blockId, !pinned).catch(() => {})}
+      className={pinned ? "bg-fg/[0.08] text-fg" : undefined}
+    >
+      <IconPin size={15} fill={pinned ? "currentColor" : "none"} />
+    </IconButton>
   );
 }
 

@@ -29,9 +29,10 @@ import { href, navigate } from "../../lib/router";
 import { useSettled } from "../../store/settled";
 import { cx, IconButton, PeekHints, type MenuItem } from "../../components/ui";
 import { Popover } from "../../components/Popover";
-import { IconArrowRight, IconChat, IconEdit, IconMerge, IconPlus, IconSettle } from "../../components/icons";
+import { IconArrowRight, IconChat, IconEdit, IconMerge, IconPin, IconPlus, IconSettle } from "../../components/icons";
 import { SETTLE, UNSETTLE } from "../../components/Settle";
 import { useHubLink } from "../../api/hub";
+import { pinChat } from "../../store/app";
 import { requestRename } from "../blocks/RenameChat";
 import { StatusMark } from "../../components/status";
 import { BranchLabel } from "./BranchLabel";
@@ -891,8 +892,18 @@ function EndHandle({ lane: l, coarse, drag, onOpen }: { lane: LaneLayout; coarse
 /** What a chat offers on the timeline without hovering: open it, settle it or bring it back. Not for what still works. */
 function ChatMenu({ offline, at, anchor, chat, isSettled, onToggle, onClose }: { offline: boolean; at: { chat: string; x: number; y: number }; anchor: React.RefObject<HTMLSpanElement | null>; chat?: ChatLayout; isSettled: boolean; onToggle: (id: string) => void; onClose: () => void }) {
   if (!chat) return null;
+  const pinned = chat.block.pinned_at != null;
   const items: MenuItem[] = [{ label: "Open chat", icon: <IconChat size={14} />, shortcut: "O", onSelect: () => navigate({ name: "block", blockId: at.chat, tab: "session" }) }];
-  if (!chat.sub) items.push({ label: "Rename chat", icon: <IconEdit size={14} />, shortcut: "R", disabled: offline, onSelect: () => requestRename(at.chat) });
+  if (!chat.sub) {
+    items.push({
+      label: pinned ? "Unpin chat" : "Pin chat",
+      icon: <IconPin size={14} fill={pinned ? "currentColor" : "none"} />,
+      shortcut: "P",
+      disabled: offline,
+      onSelect: () => void pinChat(at.chat, !pinned).catch(() => {}),
+    });
+    items.push({ label: "Rename chat", icon: <IconEdit size={14} />, shortcut: "R", disabled: offline, onSelect: () => requestRename(at.chat) });
+  }
   if (!chat.live && !chat.sub) items.push({ label: isSettled ? UNSETTLE : SETTLE, icon: <IconSettle size={14} />, shortcut: "S", onSelect: () => onToggle(at.chat) });
   return (
     <>

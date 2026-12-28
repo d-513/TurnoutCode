@@ -264,6 +264,11 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
       return d ? { ...next, details: { ...s.details, [ev.block_id]: { ...d, ports: ev.ports } } } : next;
     }
 
+    case "bg_commands_changed": {
+      const d = s.details[ev.block_id];
+      return d ? { ...s, details: { ...s.details, [ev.block_id]: { ...d, bg_commands: ev.commands } } } : s;
+    }
+
     case "app_changed":
       return { ...s, appRevs: bump(s.appRevs, ev.run.project_id) };
 

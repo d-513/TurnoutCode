@@ -255,6 +255,7 @@ mod tests {
             lines_deleted: 0,
             created_at: now,
             updated_at: now,
+            pinned_at: None,
             work: None,
             reconciling: false,
             task: None,

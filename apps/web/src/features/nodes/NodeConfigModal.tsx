@@ -189,7 +189,9 @@ export function NodeConfigModal({ node, onClose }: { node: Node; onClose: () => 
                   className="py-2.5"
                   title="Run sandboxes"
                   description={
-                    envLocked("host_sandboxes") ? "Pinned by TURNOUT_HOST_SANDBOXES." : "Start built-in Firecracker, Tart, or OCI sandboxes here."
+                    envLocked("host_sandboxes")
+                      ? "Pinned by TURNOUT_HOST_SANDBOXES."
+                      : "Start built-in OCI (containers & KVM microVMs) or Tart macOS VM sandboxes here."
                   }
                   checked={draft.host_sandboxes}
                   disabled={saving || locked("host_sandboxes")}
@@ -294,7 +296,9 @@ export function NodeConfigModal({ node, onClose }: { node: Node; onClose: () => 
                   setToml(v);
                   setError(null);
                 }}
-                placeholder={'# Every option from docs/CONFIG.md is valid here.\n# Example:\n# oci_cpus = 4\n# lsp_idle_secs = 900'}
+                placeholder={
+                  '# Every option from docs/CONFIG.md is valid here.\n# Example:\n# oci_cpus = 4\n# oci_microvm_runtime = "auto" # krun / kata-runtime, or "off"\n# lsp_idle_secs = 900'
+                }
               />
               <p className="text-2xs text-faint">
                 Validated on {node.name} before saving. Set <span className="font-mono">allow_ui_config_edit = false</span> to lock future UI edits.

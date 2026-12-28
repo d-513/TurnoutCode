@@ -231,6 +231,27 @@ pub struct HubConfig {
     #[arg(long, env = "TURNOUT_SANDBOX_IDLE_STOP_MINS", default_value_t = 0)]
     pub sandbox_idle_stop_mins: u32,
 
+    /// Global default OCI image (Docker / Podman / krun / kata) when `.turnout.toml` and backend
+    /// settings don't override it.
+    #[arg(long, env = "TURNOUT_SANDBOX_DEFAULT_OCI_IMAGE")]
+    pub sandbox_default_oci_image: Option<String>,
+
+    /// Global default Incus VM image (`images:fedora/45/cloud` when unset).
+    #[arg(long, env = "TURNOUT_SANDBOX_DEFAULT_INCUS_VM_IMAGE")]
+    pub sandbox_default_incus_vm_image: Option<String>,
+
+    /// Global default Incus container image (`images:fedora/45/cloud` when unset).
+    #[arg(long, env = "TURNOUT_SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE")]
+    pub sandbox_default_incus_container_image: Option<String>,
+
+    /// Global default `cloud-init.user-data` for Incus instances.
+    #[arg(long, env = "TURNOUT_SANDBOX_DEFAULT_INCUS_CLOUD_INIT")]
+    pub sandbox_default_incus_cloud_init: Option<String>,
+
+    /// Global default Tart VM image (`ghcr.io/cirruslabs/macos-sequoia-base:latest` when unset).
+    #[arg(long, env = "TURNOUT_SANDBOX_DEFAULT_TART_IMAGE")]
+    pub sandbox_default_tart_image: Option<String>,
+
     /// Resolved path to `hub.toml` (not a CLI flag).
     #[arg(skip)]
     pub config_path: PathBuf,
@@ -275,6 +296,11 @@ pub const UI_SETTING_KEYS: &[&str] = &[
     "sandbox_git_name",
     "sandbox_git_email",
     "sandbox_idle_stop_mins",
+    "sandbox_default_oci_image",
+    "sandbox_default_incus_vm_image",
+    "sandbox_default_incus_container_image",
+    "sandbox_default_incus_cloud_init",
+    "sandbox_default_tart_image",
 ];
 
 fn default_data_dir() -> PathBuf {
@@ -463,6 +489,11 @@ impl HubConfig {
             sandbox_git_name: None,
             sandbox_git_email: None,
             sandbox_idle_stop_mins: 0,
+            sandbox_default_oci_image: None,
+            sandbox_default_incus_vm_image: None,
+            sandbox_default_incus_container_image: None,
+            sandbox_default_incus_cloud_init: None,
+            sandbox_default_tart_image: None,
             config_path: layered::config_home().join(FILE),
             env_overrides: vec![],
         }

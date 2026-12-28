@@ -25,6 +25,88 @@ pub struct RepoConfig {
     pub commands: Vec<AppCommand>,
     /// `[codegraph]`: optional repo-level defaults for Turnout's native Code Graph.
     pub codegraph: CodeGraphRepoConfig,
+    /// `[sandbox]`: optional per-project sandbox image, sizing, and backend overrides.
+    pub sandbox: SandboxRepoConfig,
+}
+
+/// `[sandbox]` in `.turnout.toml`: per-project sandbox image, sizing, and runtime overrides.
+///
+/// ```toml
+/// [sandbox]
+/// image = "ghcr.io/myorg/app-dev:latest"
+/// cpus = 4
+/// memory = "8GiB"
+///
+/// [sandbox.incus]
+/// image = "images:fedora/45/cloud"
+/// disk_size = "40GiB"
+/// storage_pool = "zfs-fast"
+/// cloud_init = "#cloud-config\npackages: [ripgrep]\n"
+/// config = { "security.nesting" = "true" }
+///
+/// [sandbox.tart]
+/// image = "ghcr.io/cirruslabs/macos-sequoia-xcode:latest"
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default, deny_unknown_fields)]
+pub struct SandboxRepoConfig {
+    /// Default OCI image (used by Docker, Podman, krun/kata microVMs, and Incus OCI containers).
+    pub image: Option<String>,
+    /// Prefer a VM (`true`) or container (`false`) when the backend supports both.
+    pub vm: Option<bool>,
+    /// vCPU limit hint across backends.
+    pub cpus: Option<u32>,
+    /// Memory hint (e.g. `"8GiB"`, `"4096MiB"`): passed verbatim to Incus and parsed as MiB for
+    /// OCI and Tart.
+    pub memory: Option<String>,
+    /// Incus-specific overrides (`[sandbox.incus]`).
+    pub incus: IncusRepoConfig,
+    /// OCI (Docker / Podman / krun / kata) overrides (`[sandbox.oci]`).
+    pub oci: OciRepoConfig,
+    /// Tart (macOS VM) overrides (`[sandbox.tart]`).
+    pub tart: TartRepoConfig,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default, deny_unknown_fields)]
+pub struct IncusRepoConfig {
+    /// Incus image ref (`images:fedora/45/cloud`, `oci:ghcr.io/...`, `copy:...`, local alias).
+    pub image: Option<String>,
+    /// Virtual machine (`true`) or container (`false`).
+    pub vm: Option<bool>,
+    pub cpus: Option<u32>,
+    pub memory: Option<String>,
+    pub disk_size: Option<String>,
+    pub storage_pool: Option<String>,
+    pub profile: Option<String>,
+    pub project: Option<String>,
+    /// User `cloud-init.user-data` (Turnout's own daemon bootstrap uses exec/files, never cloud-init).
+    pub cloud_init: Option<String>,
+    /// Optional `security.secureboot` toggle for VMs.
+    pub secure_boot: Option<bool>,
+    /// Extra raw Incus instance config keys (`user.turnout.*` is refused).
+    pub config: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default, deny_unknown_fields)]
+pub struct OciRepoConfig {
+    pub image: Option<String>,
+    /// Request a microVM (`krun`/`kata`) when supported by the host.
+    pub vm: Option<bool>,
+    pub cpus: Option<u32>,
+    pub mem_mib: Option<u32>,
+    pub network: Option<String>,
+    /// Explicit OCI runtime override (e.g. `"krun"`, `"kata"`).
+    pub runtime: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default, deny_unknown_fields)]
+pub struct TartRepoConfig {
+    pub image: Option<String>,
+    pub cpus: Option<u32>,
+    pub mem_mib: Option<u32>,
 }
 
 /// `[codegraph]` in `.turnout.toml`: optional repository defaults for the native Code Graph.
@@ -211,6 +293,32 @@ impl RepoConfig {
                 return Err(format!("two commands are called \"{}\"", cmd.name));
             }
         }
+        crate::sandboxes::validate_incus_extra_config(&c.sandbox.incus.config)?;
+        if let Some(net) = c
+            .sandbox
+            .oci
+            .network
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            && (net == "host" || net == "none" || net.contains(':'))
+        {
+            return Err(format!(
+                "sandbox.oci.network `{net}` is not allowed: sandboxes need their own network"
+            ));
+        }
+        if let Some(mem) = c
+            .sandbox
+            .memory
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            && crate::sandboxes::parse_memory_mib(mem).is_none()
+        {
+            return Err(format!(
+                "sandbox.memory `{mem}` is invalid (expected e.g. \"8GiB\" or \"4096MiB\")"
+            ));
+        }
         Ok(c)
     }
 
@@ -319,5 +427,49 @@ kind = "task"
         assert!(bad("[[commands]]\nname = \"a\"\nrun = \" \"").contains("empty"));
         let twice = format!("{0}\n{0}", one(""));
         assert!(bad(&twice).contains("two commands"));
+    }
+
+    #[test]
+    fn parses_sandbox_config_and_validates() {
+        let c = RepoConfig::from_toml_str(
+            r##"
+[sandbox]
+image = "ghcr.io/acme/dev:latest"
+vm = true
+cpus = 4
+memory = "8GiB"
+
+[sandbox.incus]
+image = "images:fedora/45/cloud"
+disk_size = "40GiB"
+storage_pool = "zfs-fast"
+cloud_init = "#cloud-config\npackages: [ripgrep]\n"
+config = { "security.nesting" = "true" }
+
+[sandbox.oci]
+runtime = "krun"
+network = "dev-net"
+
+[sandbox.tart]
+image = "ghcr.io/cirruslabs/macos-sequoia-xcode:latest"
+cpus = 6
+mem_mib = 8192
+"##,
+        )
+        .unwrap();
+        assert_eq!(c.sandbox.image.as_deref(), Some("ghcr.io/acme/dev:latest"));
+        assert_eq!(c.sandbox.cpus, Some(4));
+        assert_eq!(c.sandbox.incus.disk_size.as_deref(), Some("40GiB"));
+        assert_eq!(c.sandbox.incus.storage_pool.as_deref(), Some("zfs-fast"));
+        assert_eq!(c.sandbox.oci.runtime.as_deref(), Some("krun"));
+        assert_eq!(c.sandbox.tart.cpus, Some(6));
+        assert!(
+            RepoConfig::from_toml_str(
+                "[sandbox.incus]\nconfig = { \"user.turnout.node_id\" = \"x\" }"
+            )
+            .is_err()
+        );
+        assert!(RepoConfig::from_toml_str("[sandbox.oci]\nnetwork = \"host\"").is_err());
+        assert!(RepoConfig::from_toml_str("[sandbox]\nmemory = \"nope\"").is_err());
     }
 }

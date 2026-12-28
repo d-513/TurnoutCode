@@ -21,11 +21,21 @@ describe("following the end", () => {
     expect(resized(atEnd(), end(), false).to).toBeNull();
   });
 
-  it("stops at once when the user moves up, even by a pixel or two past the end", () => {
-    const s = scrolled(atEnd(), m(1497));
+  it("stops at once when the user moves up, even by a few pixels past the end", () => {
+    const s = scrolled(atEnd(), m(1495));
     expect(s.following).toBe(false);
     // The next growth leaves them where they are.
-    expect(resized(s, m(1497, 2300), true).to).toBeNull();
+    expect(resized(s, m(1495, 2300), true).to).toBeNull();
+  });
+
+  it("ignores delayed scroll events from an earlier programmatic write during rapid streaming", () => {
+    const r1 = resized(atEnd(), m(1500, 2100), true); // writes 1600
+    const r2 = resized(r1.next, m(1600, 2250), true); // writes 1750 before scroll(1600) arrives
+    const delayed = scrolled(r2.next, m(1600, 2250));
+    expect(delayed.following).toBe(true);
+    const settled = scrolled(delayed, m(1750, 2250));
+    expect(settled.following).toBe(true);
+    expect(settled.wrote).toBeNull();
   });
 
   it("stops on the wheel, a key or a finger before any scroll event", () => {
@@ -130,8 +140,10 @@ describe("jump to latest", () => {
     const s: Follow = { ...start(), following: false, unseen: true };
     expect(showJump(s, m(1500 - AT_END))).toBe(false);
     expect(showJump(s, m(1000))).toBe(true);
-    // Nothing new and less than a screen away: not yet.
-    expect(showJump({ ...s, unseen: false }, m(1300))).toBe(false);
+    // Nothing new and barely above the end: not yet.
+    expect(showJump({ ...s, unseen: false }, m(1440))).toBe(false);
+    // Scrolled noticeably above the end even while idle: shown.
+    expect(showJump({ ...s, unseen: false }, m(1300))).toBe(true);
     expect(showJump({ ...s, unseen: false }, m(500))).toBe(true);
     expect(showJump(atEnd(), m(500))).toBe(false);
   });

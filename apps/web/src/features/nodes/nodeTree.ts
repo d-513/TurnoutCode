@@ -2,7 +2,7 @@
 //
 //  * Computers: every node that is not a sandbox, whatever it does (runs chats, runs built-in
 //    sandboxes, forwards the Hub to a server, or nothing yet). Each carries its built-in sandbox
-//    providers (Docker / Podman, Firecracker MicroVMs) with the sandboxes they made, and the
+//    providers (Docker / Podman, Tart macOS VMs) with the sandboxes they made, and the
 //    connected providers it is the route of.
 //  * Connected: Incus and remote Docker / Podman servers the Hub drives through their APIs, each
 //    with its sandboxes.
@@ -96,6 +96,27 @@ export function sortedProviders(backends: SandboxBackend[]): SandboxBackend[] {
   );
 }
 
+/**
+ * Providers worth offering in a project's node selector: hides unconfigured / misconfigured
+ * backends (such as built-in runtimes that aren't installed or configured on a computer) unless
+ * already selected or already owning a sandbox for this project.
+ */
+export function selectableProviders(
+  backends: SandboxBackend[],
+  nodes: Node[],
+  projectId: ProjectId,
+  selectedBackendId?: string | null,
+): SandboxBackend[] {
+  return sortedProviders(
+    backends.filter(
+      (b) =>
+        b.status !== "misconfigured" ||
+        b.id === selectedBackendId ||
+        projectSandboxes(nodes, b.id, projectId).length > 0,
+    ),
+  );
+}
+
 /** Backends that reach their server through this computer. */
 export function routesThrough(node: Node, backends: SandboxBackend[]): SandboxBackend[] {
   return backends.filter((b) => b.route?.kind === "via_node" && b.route.node_id === node.id).sort(byName);
@@ -119,8 +140,6 @@ export function summary(nodes: Node[]): string | undefined {
 /** A built-in sandbox type in words. Kinds a newer daemon reports get their own name, capitalised. */
 export function builtinLabel(kind: string): string {
   switch (kind) {
-    case "firecracker":
-      return "MicroVMs (Firecracker)";
     case "oci":
       return "Docker / Podman";
     case "tart":

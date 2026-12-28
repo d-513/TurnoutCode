@@ -39,6 +39,7 @@ export const block = (o: Partial<Block> = {}): Block => ({
   lines_deleted: 3,
   created_at: ++n,
   updated_at: n,
+  pinned_at: null,
   reconciling: false,
   reviewer: false,
   started_by: null,

@@ -400,6 +400,10 @@ pub struct Block {
     pub created_at: i64,
     #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
+    /// When the user pinned this chat (Unix ms); `None` = not pinned.
+    #[serde(default)]
+    #[specta(optional, type = Option<specta_typescript::Number>)]
+    pub pinned_at: Option<i64>,
     /// `None`: no agent is at work.
     pub work: Option<Work>,
     /// A Reconcile step of the chat is not finished: its branch is in the middle of a merge that

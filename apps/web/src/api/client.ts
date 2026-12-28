@@ -33,6 +33,7 @@ import type {
   AgentEntryKind,
   AgentSyncReport,
   ApiError,
+  BgOutputResponse,
   Block,
   BlockAction,
   BlockDetail,
@@ -450,6 +451,10 @@ export const api = {
   stopTerminalPort: (terminal: TerminalId, port: number) => request<Terminal>("POST", `/terminals/${enc(terminal)}/ports/${port}/stop`, {}),
   /** Stop what of this chat listens on a port. */
   stopPort: (id: BlockId, port: number) => request<Block>("POST", `/blocks/${enc(id)}/ports/${port}/stop`, {}),
+  /** Tail output of a chat's ad-hoc background command (`bg_start`). */
+  bgOutput: (id: BlockId, bgId: string, lines = 200) => request<BgOutputResponse>("GET", `/blocks/${enc(id)}/bg/${enc(bgId)}/output?lines=${lines}`),
+  /** Stop a chat's ad-hoc background command (`bgId` or `"all"`). */
+  bgStop: (id: BlockId, bgId: string) => request<Block>("POST", `/blocks/${enc(id)}/bg/${enc(bgId)}/stop`, {}),
   /** Take the chat's screen over (the agent waits) or give it back; `focus` a window too. */
   takeDesktop: (id: BlockId, req: DesktopTakeRequest) => request<DesktopState>("POST", `/blocks/${enc(id)}/desktop/take`, req),
   continueFamily: (id: BlockId) => request<Block>("POST", `/blocks/${enc(id)}/family/continue`),

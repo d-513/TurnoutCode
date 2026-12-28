@@ -374,6 +374,26 @@ export type BackendTestResult = {
 	capabilities: SandboxCapabilities,
 };
 
+export type BgCommand = {
+	/**  Per-chat ID (e.g. `"bg-1"`). */
+	id: string,
+	command: string,
+	/**  Workspace-relative directory (empty when running in the workspace root). */
+	cwd?: string,
+	status: BgStatus,
+	exit_code?: number | null,
+	signal?: number | null,
+	started_at: number,
+	ended_at?: number | null,
+};
+
+export type BgOutputResponse = {
+	id: string,
+	output: string,
+};
+
+export type BgStatus = "running" | "exited" | "stopped";
+
 /**  Content address of a blob: `"blake3:<64 lowercase hex chars>"`. */
 export type BlobHash = string;
 
@@ -400,6 +420,8 @@ export type Block = {
 	lines_deleted: number,
 	created_at: number,
 	updated_at: number,
+	/**  When the user pinned this chat (Unix ms); `None` = not pinned. */
+	pinned_at?: number | null,
 	/**  `None`: no agent is at work. */
 	work?: Work | null,
 	/**
@@ -476,6 +498,8 @@ export type BlockDetail = {
 	ports?: ChatPorts | null,
 	/**  The chat's screen, while one exists (kept in the Hub's memory only). */
 	desktop?: DesktopState | null,
+	/**  The chat's ad-hoc background commands (`bg_start`…), kept in the Hub's memory only. */
+	bg_commands?: BgCommand[],
 };
 
 /**  `blocks.id` */
@@ -1514,14 +1538,6 @@ export type FileStatus = "added" | "modified" | "deleted" | "renamed" |
 /**  Gitignored but synced between nodes (`.env.local`, `include_ignored`). Never has contents. */
 "env";
 
-/**  Hub-stored overrides for Built-in Firecracker microVM backends. */
-export type FirecrackerSettings = {
-	/**  Optional override rootfs path on the host node. */
-	rootfs?: string | null,
-	/**  The Hub's address as guests reach it (overrides global `hub_guest_url`). */
-	hub_url?: string | null,
-};
-
 /**
  *  "Keep up to date with `base`": when the branch is idle and `base` moved, the Hub brings it in
  *  (rebase or merge, like "Bring in").
@@ -1777,6 +1793,22 @@ export type HubSettings = {
 	sandbox_git_email?: string | null,
 	/**  Auto-stop online sandboxes after this many idle minutes (`0` = never auto-stop). */
 	sandbox_idle_stop_mins?: number,
+	/**
+	 *  Global default OCI image (Docker / Podman / krun / kata) when `.turnout.toml` and backend
+	 *  settings don't override it.
+	 */
+	sandbox_default_oci_image?: string | null,
+	/**  Global default Incus VM image (`images:fedora/45/cloud` when unset). */
+	sandbox_default_incus_vm_image?: string | null,
+	/**  Global default Incus container image (`images:fedora/45/cloud` when unset). */
+	sandbox_default_incus_container_image?: string | null,
+	/**
+	 *  Global default `cloud-init.user-data` for Incus instances (overridable per backend and in
+	 *  `.turnout.toml`).
+	 */
+	sandbox_default_incus_cloud_init?: string | null,
+	/**  Global default Tart VM image (`ghcr.io/cirruslabs/macos-sequoia-base:latest` when unset). */
+	sandbox_default_tart_image?: string | null,
 };
 
 export type ImportAgentConfigRequest = {
@@ -1796,6 +1828,25 @@ export type Incoming = {
 	can_rebase: boolean,
 };
 
+export type IncusRepoConfig = {
+	/**  Incus image ref (`images:fedora/45/cloud`, `oci:ghcr.io/...`, `copy:...`, local alias). */
+	image?: string | null,
+	/**  Virtual machine (`true`) or container (`false`). */
+	vm?: boolean | null,
+	cpus?: number | null,
+	memory?: string | null,
+	disk_size?: string | null,
+	storage_pool?: string | null,
+	profile?: string | null,
+	project?: string | null,
+	/**  User `cloud-init.user-data` (Turnout's own daemon bootstrap uses exec/files, never cloud-init). */
+	cloud_init?: string | null,
+	/**  Optional `security.secureboot` toggle for VMs. */
+	secure_boot?: boolean | null,
+	/**  Extra raw Incus instance config keys (`user.turnout.*` is refused). */
+	config?: { [key in string]: string },
+};
+
 /**
  *  Incus settings. Without `url` the Hub talks to the Unix socket: `socket` (default
  *  `/var/lib/incus/unix.socket` or `unix.socket.user`, also for `via_node`).
@@ -1808,22 +1859,37 @@ export type IncusSettings = {
 	/**  Incus project (default `default`, or `user-<uid>` on `unix.socket.user`). */
 	project?: string | null,
 	/**
-	 *  Container image (default [`DEFAULT_INCUS_CONTAINER_IMAGE`]). Also supports
-	 *  `copy:<instance>[/<snapshot>]`, `images:<alias>`, a local alias, or a 64-hex fingerprint.
+	 *  Container image (default [`DEFAULT_INCUS_CONTAINER_IMAGE`]). Supports `images:<alias>`,
+	 *  `oci:<ref>` (or `ghcr.io/...`, `registry.fedoraproject.org/...`), `copy:<instance>[/<snapshot>]`,
+	 *  a local alias, or a 64-hex fingerprint.
 	 */
 	image?: string | null,
-	/**  VM image (default [`DEFAULT_INCUS_VM_IMAGE`], Fedora bootc VM). */
+	/**  VM image (default [`DEFAULT_INCUS_VM_IMAGE`], Fedora Cloud VM). */
 	vm_image?: string | null,
-	/**  Opinionated default: provision Fedora bootc VMs unless overridden per request. */
+	/**  Opinionated default: provision VMs unless overridden per request or `.turnout.toml`. */
 	default_vm?: boolean,
-	/**  vCPU limit for VMs (default `4`). */
+	/**  vCPU limit for VMs / containers (default `4` for VMs). */
 	cpus?: number | null,
-	/**  Memory limit for VMs (default `"4GiB"`). */
+	/**  Memory limit (default `"4GiB"` for VMs). */
 	memory?: string | null,
 	/**  Root disk size for VMs (default `"30GiB"`). */
 	disk_size?: string | null,
+	/**  Root disk storage pool override (e.g. `"zfs-fast"`). Empty = profile default. */
+	storage_pool?: string | null,
 	/**  Profile applied to new instances (default `default`). */
 	profile?: string | null,
+	/**
+	 *  Optional `cloud-init.user-data` passed to new instances (user customization; Turnout's own
+	 *  daemon injection still uses Incus exec/files, never cloud-init).
+	 */
+	cloud_init?: string | null,
+	/**  Optional `security.secureboot` setting for VMs (`None` = Incus default). */
+	secure_boot?: boolean | null,
+	/**
+	 *  Extra raw Incus instance config keys (e.g. `security.nesting`, `limits.cpu.allowance`).
+	 *  `user.turnout.*` keys are reserved and refused.
+	 */
+	extra_config?: { [key in string]: string },
 	/**  PEM certificate of the server to trust instead of the system roots (self-signed Incus). */
 	server_cert?: string | null,
 	/**  Accept any server certificate. Only for tests on a private network. */
@@ -2181,6 +2247,17 @@ export type NodeStatus = "provisioning" | "online" | "offline" | "destroying" | 
 
 export type NoticeLevel = "info" | "warn" | "error";
 
+export type OciRepoConfig = {
+	image?: string | null,
+	/**  Request a microVM (`krun`/`kata`) when supported by the host. */
+	vm?: boolean | null,
+	cpus?: number | null,
+	mem_mib?: number | null,
+	network?: string | null,
+	/**  Explicit OCI runtime override (e.g. `"krun"`, `"kata"`). */
+	runtime?: string | null,
+};
+
 /**
  *  Docker / Podman settings — used for both Connected Docker/Podman API backends and Hub-stored
  *  overrides on Built-in OCI backends.
@@ -2190,13 +2267,20 @@ export type OciSettings = {
 	url?: string | null,
 	/**  Connected only: local Unix socket path (default: Podman user socket, else `/var/run/docker.sock`). */
 	socket?: string | null,
-	/**  OCI image for new containers (default [`DEFAULT_SANDBOX_OCI_IMAGE`], shared Fedora bootc base). */
+	/**  OCI image for new sandboxes (empty: Hub global default / [`DEFAULT_SANDBOX_OCI_IMAGE`]). */
 	image?: string | null,
-	/**  CPU limit per container (default `2`). */
+	/**  Default to KVM microVMs (`--runtime krun` / `kata`) when supported by this host. */
+	default_vm?: boolean,
+	/**
+	 *  Optional explicit OCI runtime (e.g. `"krun"`, `"kata"`). Empty = runtime default (or
+	 *  auto-detected microVM runtime when `vm = true`).
+	 */
+	runtime?: string | null,
+	/**  CPU limit per sandbox (default `2`). */
 	cpus?: number | null,
-	/**  Memory limit per container in MiB (default `4096`). */
+	/**  Memory limit per sandbox in MiB (default `4096`). */
 	mem_mib?: number | null,
-	/**  Docker/Podman network to attach containers to (`host` and `none` are refused). */
+	/**  Docker/Podman network to attach sandboxes to (`host` and `none` are refused). */
 	network?: string | null,
 	/**  PEM server certificate for TLS-enabled Docker/Podman endpoints. */
 	server_cert?: string | null,
@@ -2503,6 +2587,8 @@ export type RepoConfig = {
 	commands?: AppCommand[],
 	/**  `[codegraph]`: optional repo-level defaults for Turnout's native Code Graph. */
 	codegraph?: CodeGraphRepoConfig,
+	/**  `[sandbox]`: optional per-project sandbox image, sizing, and backend overrides. */
+	sandbox?: SandboxRepoConfig,
 };
 
 /**  `POST /projects/{project_id}/branches/rewritten`. */
@@ -2668,10 +2754,10 @@ export type SandboxBackend = {
 
 export type SandboxBackendKind = "incus" | 
 /**
- *  OCI containers through Podman (preferred, rootless) or Docker, built-in on a computer or
- *  connected through the Docker/Podman HTTP API.
+ *  OCI containers and KVM microVMs (`--runtime krun` / `kata`) through Podman (preferred,
+ *  rootless) or Docker, built-in on a computer or connected through the Docker/Podman HTTP API.
  */
-"oci" | "firecracker" | 
+"oci" | 
 /**  macOS (and Linux) VMs via Tart (Apple `Virtualization.framework`), built-in on Apple Silicon Macs. */
 "tart";
 
@@ -2679,6 +2765,46 @@ export type SandboxCapabilities = {
 	containers: boolean,
 	/**  Virtual machines (own kernel). */
 	vms: boolean,
+};
+
+/**
+ *  `[sandbox]` in `.turnout.toml`: per-project sandbox image, sizing, and runtime overrides.
+ * 
+ *  ```toml
+ *  [sandbox]
+ *  image = "ghcr.io/myorg/app-dev:latest"
+ *  cpus = 4
+ *  memory = "8GiB"
+ * 
+ *  [sandbox.incus]
+ *  image = "images:fedora/45/cloud"
+ *  disk_size = "40GiB"
+ *  storage_pool = "zfs-fast"
+ *  cloud_init = "#cloud-config\npackages: [ripgrep]\n"
+ *  config = { "security.nesting" = "true" }
+ * 
+ *  [sandbox.tart]
+ *  image = "ghcr.io/cirruslabs/macos-sequoia-xcode:latest"
+ *  ```
+ */
+export type SandboxRepoConfig = {
+	/**  Default OCI image (used by Docker, Podman, krun/kata microVMs, and Incus OCI containers). */
+	image?: string | null,
+	/**  Prefer a VM (`true`) or container (`false`) when the backend supports both. */
+	vm?: boolean | null,
+	/**  vCPU limit hint across backends. */
+	cpus?: number | null,
+	/**
+	 *  Memory hint (e.g. `"8GiB"`, `"4096MiB"`): passed verbatim to Incus and parsed as MiB for
+	 *  OCI and Tart.
+	 */
+	memory?: string | null,
+	/**  Incus-specific overrides (`[sandbox.incus]`). */
+	incus?: IncusRepoConfig,
+	/**  OCI (Docker / Podman / krun / kata) overrides (`[sandbox.oci]`). */
+	oci?: OciRepoConfig,
+	/**  Tart (macOS VM) overrides (`[sandbox.tart]`). */
+	tart?: TartRepoConfig,
 };
 
 /**
@@ -2745,6 +2871,8 @@ export type ServerEvent =
 { type: "hello"; hub_version: string } | { type: "block_upserted"; block: Block } | { type: "block_deleted"; block_id: BlockId } | 
 /**  A chat's ports changed ([`crate::ports::ChatPorts`]); `None` = none. */
 { type: "ports_changed"; block_id: BlockId; ports?: ChatPorts | null } | 
+/**  A chat's ad-hoc background commands changed ([`crate::bg::BgCommand`]). */
+{ type: "bg_commands_changed"; block_id: BlockId; commands: BgCommand[] } | 
 /**  A run of a command changed (started, ended, ports found): the whole run ([`crate::apps`]). */
 { type: "app_changed"; run: AppRun } | 
 /**  A run is gone: forgotten by the user, or its node disconnected. */
@@ -3087,9 +3215,15 @@ export type SyncProgress = {
 	error?: string | null,
 };
 
+export type TartRepoConfig = {
+	image?: string | null,
+	cpus?: number | null,
+	mem_mib?: number | null,
+};
+
 /**  Hub-stored overrides for Built-in Tart macOS VM backends (Apple Silicon Macs). */
 export type TartSettings = {
-	/**  Base Tart VM image name or OCI reference (default [`DEFAULT_TART_IMAGE`]). */
+	/**  Base Tart VM image name or OCI reference (empty: Hub global default / [`DEFAULT_TART_IMAGE`]). */
 	image?: string | null,
 	/**  vCPU limit per VM (default `4`). */
 	cpus?: number | null,
@@ -3304,6 +3438,8 @@ export type UpdateBlockRequest = {
 	effort?: Effort | null,
 	use_browser?: boolean | null,
 	use_desktop?: boolean | null,
+	/**  `Some(true)` pins the chat, `Some(false)` unpins it, `None` leaves it unchanged. */
+	pinned?: boolean | null,
 };
 
 /**  `PATCH /projects/{project_id}/codegraph`. */
@@ -3346,6 +3482,11 @@ export type UpdateHubSettingsRequest = {
 	sandbox_git_email?: string | null,
 	/**  `0` = never auto-stop idle sandboxes. */
 	sandbox_idle_stop_mins?: number | null,
+	sandbox_default_oci_image?: string | null,
+	sandbox_default_incus_vm_image?: string | null,
+	sandbox_default_incus_container_image?: string | null,
+	sandbox_default_incus_cloud_init?: string | null,
+	sandbox_default_tart_image?: string | null,
 };
 
 /**

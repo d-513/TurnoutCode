@@ -6,7 +6,7 @@
 //! virtual display), support piped `stdin`, and are automatically stopped when the chat stops,
 //! cancels, fails, or moves nodes.
 
-use super::{Runner, ports::Ports, procs};
+use super::{HubLink, Runner, ports::Ports, procs};
 use std::collections::HashMap;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -17,9 +17,11 @@ use tokio::process::ChildStdin;
 use tokio::sync::{Notify, watch};
 use turnout_protocol::{
     apps::strip_escapes,
+    bg::{BgCommand, BgStatus},
     ids::BlockId,
     model::{PermissionMode, StepKind},
     now_ms,
+    rpc::DaemonEvent,
 };
 
 /// Bounded output buffer per background command (256 KiB).
@@ -98,6 +100,7 @@ type SharedStdin = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
 struct BgProc {
     id: String,
     command: String,
+    cwd_rel: String,
     #[allow(dead_code)]
     cwd: PathBuf,
     pid: i32,
@@ -109,6 +112,26 @@ struct BgProc {
     notify: Arc<Notify>,
     stdin: SharedStdin,
     over: watch::Sender<bool>,
+}
+
+impl BgProc {
+    fn to_dto(&self) -> BgCommand {
+        let (status, exit_code, signal) = match self.state {
+            BgState::Running => (BgStatus::Running, None, None),
+            BgState::Exited { code, signal } => (BgStatus::Exited, code, signal),
+            BgState::Stopped => (BgStatus::Stopped, None, None),
+        };
+        BgCommand {
+            id: self.id.clone(),
+            command: self.command.clone(),
+            cwd: self.cwd_rel.clone(),
+            status,
+            exit_code,
+            signal,
+            started_at: self.started_at,
+            ended_at: self.ended_at,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -128,14 +151,16 @@ pub struct StartedBg {
 
 pub struct BgProcesses {
     ports: Option<Arc<Ports>>,
+    link: Option<HubLink>,
     local_groups: procs::Groups,
     chats: Mutex<HashMap<BlockId, ChatBg>>,
 }
 
 impl BgProcesses {
-    pub(super) fn new(ports: Arc<Ports>) -> Arc<Self> {
+    pub(super) fn new(ports: Arc<Ports>, link: HubLink) -> Arc<Self> {
         Arc::new(Self {
             ports: Some(ports),
+            link: Some(link),
             local_groups: procs::Groups::default(),
             chats: Default::default(),
         })
@@ -145,9 +170,79 @@ impl BgProcesses {
     pub(crate) fn standalone() -> Arc<Self> {
         Arc::new(Self {
             ports: None,
+            link: None,
             local_groups: procs::Groups::default(),
             chats: Default::default(),
         })
+    }
+
+    fn snapshot_chat(&self, chat: BlockId) -> Vec<BgCommand> {
+        let chats = self.chats.lock().unwrap();
+        let Some(entry) = chats.get(&chat) else {
+            return Vec::new();
+        };
+        entry
+            .order
+            .iter()
+            .filter_map(|id| entry.procs.get(id).map(BgProc::to_dto))
+            .collect()
+    }
+
+    async fn emit(&self, chat: BlockId) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        let commands = self.snapshot_chat(chat);
+        link.emit(DaemonEvent::BgCommands {
+            block_id: chat,
+            commands,
+        })
+        .await;
+    }
+
+    fn spawn_emit(self: &Arc<Self>, chat: BlockId) {
+        if self.link.is_none() {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.emit(chat).await;
+        });
+    }
+
+    /// Resend all chats' background commands to the Hub after reconnecting.
+    pub async fn report_all(&self) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        let all: Vec<(BlockId, Vec<BgCommand>)> = {
+            let chats = self.chats.lock().unwrap();
+            chats
+                .iter()
+                .map(|(chat, entry)| {
+                    let cmds = entry
+                        .order
+                        .iter()
+                        .filter_map(|id| entry.procs.get(id).map(BgProc::to_dto))
+                        .collect();
+                    (*chat, cmds)
+                })
+                .collect()
+        };
+        for (block_id, commands) in all {
+            link.emit(DaemonEvent::BgCommands { block_id, commands })
+                .await;
+        }
+    }
+
+    /// Raw tail output for the Hub UI (no agent-only preamble).
+    pub fn tail_output(&self, chat: BlockId, id: &str, lines: usize) -> anyhow::Result<String> {
+        let chats = self.chats.lock().unwrap();
+        let p = chats
+            .get(&chat)
+            .and_then(|c| c.procs.get(id))
+            .ok_or_else(|| anyhow::anyhow!("no background command \"{id}\" in this chat"))?;
+        Ok(p.ring.tail(lines).to_owned())
     }
 
     fn register_group(&self, chat: BlockId, pgid: i32) {
@@ -221,6 +316,7 @@ impl BgProcesses {
                 BgProc {
                     id: id.clone(),
                     command: cmd.to_owned(),
+                    cwd_rel: cwd_rel.map(str::trim).unwrap_or_default().to_owned(),
                     cwd: cwd.clone(),
                     pid,
                     started_at: now_ms(),
@@ -235,6 +331,7 @@ impl BgProcesses {
             );
         }
 
+        self.spawn_emit(chat);
         tokio::spawn(self.clone().drive(chat, id.clone(), child, rx, notify));
 
         tracing::debug!(%chat, %id, pid, "background command started");
@@ -281,6 +378,7 @@ impl BgProcesses {
         }
         notify.notify_waiters();
         self.kick_ports();
+        self.emit(chat).await;
     }
 
     async fn read(
@@ -548,6 +646,7 @@ impl BgProcesses {
         if self.ports.is_none() {
             self.local_groups.stop(chat);
         }
+        self.emit(chat).await;
     }
 
     /// Stop all background commands across all chats (used on daemon shutdown).

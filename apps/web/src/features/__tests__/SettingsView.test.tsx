@@ -416,6 +416,59 @@ describe("SettingsView — Hub", () => {
     });
   });
 
+  it("displays and saves Hub sandbox default images and Incus cloud-init", async () => {
+    let now: HubSettings = {
+      ...hub,
+      sandbox_default_oci_image: null,
+      sandbox_default_incus_vm_image: "images:debian/13/cloud",
+      sandbox_default_incus_container_image: null,
+      sandbox_default_incus_cloud_init: null,
+      sandbox_default_tart_image: null,
+      env_overrides: ["sandbox_default_tart_image"],
+    };
+    const fetch = mockFetch({
+      "GET /settings": () => now,
+      "GET /git-hosts": () => [],
+      "GET /git-ssh-key": () => null,
+      "PATCH /settings": (b) => {
+        const p = b as Partial<HubSettings>;
+        now = {
+          ...now,
+          ...(p.sandbox_default_oci_image !== undefined ? { sandbox_default_oci_image: p.sandbox_default_oci_image } : {}),
+          ...(p.sandbox_default_incus_vm_image !== undefined ? { sandbox_default_incus_vm_image: p.sandbox_default_incus_vm_image } : {}),
+          ...(p.sandbox_default_incus_container_image !== undefined ? { sandbox_default_incus_container_image: p.sandbox_default_incus_container_image } : {}),
+          ...(p.sandbox_default_incus_cloud_init !== undefined ? { sandbox_default_incus_cloud_init: p.sandbox_default_incus_cloud_init } : {}),
+          ...(p.sandbox_default_tart_image !== undefined ? { sandbox_default_tart_image: p.sandbox_default_tart_image } : {}),
+        };
+        return now;
+      },
+    });
+    render(<SettingsView tab="hub" />);
+    const oci = (await screen.findByLabelText("Default OCI image")) as HTMLInputElement;
+    const incusVm = screen.getByLabelText("Default Incus VM image") as HTMLInputElement;
+    const incusCt = screen.getByLabelText("Default Incus container image") as HTMLInputElement;
+    const cloudInit = screen.getByLabelText("Default Incus cloud-init") as HTMLTextAreaElement;
+    const tart = screen.getByLabelText("Default Tart image") as HTMLInputElement;
+
+    expect(incusVm.value).toBe("images:debian/13/cloud");
+    expect(tart.disabled).toBe(true);
+    expect(screen.getByText(/Pinned by TURNOUT_SANDBOX_DEFAULT_TART_IMAGE/)).toBeTruthy();
+
+    await userEvent.type(oci, "ghcr.io/acme/dev:latest");
+    await userEvent.clear(incusVm);
+    await userEvent.type(incusCt, "oci:registry.fedoraproject.org/fedora:45");
+    await userEvent.type(cloudInit, "#cloud-config\npackages:\n  - ripgrep");
+    await userEvent.click(screen.getByRole("button", { name: "Save Hub settings" }));
+
+    await waitFor(() => expect(appStore.get().notices.at(-1)?.message).toBe("Hub settings saved"));
+    expect(callBody(fetch, "PATCH /settings")).toMatchObject({
+      sandbox_default_oci_image: "ghcr.io/acme/dev:latest",
+      sandbox_default_incus_vm_image: null,
+      sandbox_default_incus_container_image: "oci:registry.fedoraproject.org/fedora:45",
+      sandbox_default_incus_cloud_init: "#cloud-config\npackages:\n  - ripgrep",
+    });
+  });
+
   it("chooses the agent and model for small jobs; a model needs an agent and is suggested from what the agent offered", async () => {
     let now = hub;
     const fetch = mockFetch({

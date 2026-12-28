@@ -219,6 +219,27 @@ describe("BlockView", () => {
     expect(screen.getByRole("button", { name: "Settle chat" })).toBeTruthy();
   });
 
+  it("pins and unpins the chat from the session header", async () => {
+    const { b, fetch } = setup();
+    const was = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/blocks/b1") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { pinned?: boolean };
+        return new Response(JSON.stringify({ ...b, pinned_at: body.pinned ? 12345 : null }), { headers: { "Content-Type": "application/json" } });
+      }
+      return was(url, init);
+    });
+    render(<BlockView blockId="b1" tab="session" />);
+    await screen.findByText("Add login");
+    const pin = screen.getByRole("button", { name: "Pin chat" });
+    expect(pin.getAttribute("aria-pressed")).toBe("false");
+    await userEvent.click(pin);
+    await waitFor(() => expect(callBody(fetch, "PATCH /blocks/b1")).toEqual({ pinned: true }));
+    expect(screen.getByRole("button", { name: "Unpin chat" }).getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(screen.getByRole("button", { name: "Unpin chat" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Pin chat" }).getAttribute("aria-pressed")).toBe("false"));
+  });
+
   it("sends prompts from the composer", async () => {
     const { fetch } = setup();
     render(<BlockView blockId="b1" tab="session" />);

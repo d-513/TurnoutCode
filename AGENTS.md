@@ -21,7 +21,7 @@ Installing it (Nix, NixOS, container): [`docs/Install.md`](docs/Install.md); eve
 ## 1. What it is
 
 A self-hosted, multi-user (strict per-user isolation, no cross-user sharing yet) control plane for coding agents that keeps **state** (chats, diffs, uncommitted files, branches, PRs) apart
-from **compute** (this PC, servers, Incus, Firecracker, Podman/Docker). Branch, agent, node and device (desktop or phone) can change
+from **compute** (this PC, servers, Incus, Podman/Docker containers & krun/kata microVMs, Tart). Branch, agent, node and device (desktop or phone) can change
 without losing state.
 
 ```
@@ -34,7 +34,7 @@ without losing state.
 * **Hub** (`crates/hub`, bin `turnout-hub`): SQLite state, bare Git mirrors (`<data_dir>/repos/<project>.git`), BLAKE3 vault
   (`<data_dir>/vault`), git hosts, scheduler, HTTP/WS API, previews, connected sandbox backends (Incus, Docker/Podman).
 * **Node** (`crates/daemon`, bin `turnoutd`): a *runner* (folders, Git/CAS sync, agents over ACP, terminals, ports), an *executor*
-  (built-in sandboxes: Podman/Docker, Firecracker) and/or a *route* the Hub reaches Incus or remote Docker/Podman through. Always dials out to the Hub.
+  (built-in sandboxes: Podman/Docker containers & krun/kata microVMs, Tart) and/or a *route* the Hub reaches Incus or remote Docker/Podman through. Always dials out to the Hub.
 * **Chat** = `Block` in code (UI says chat / session / branch / node, never block or machine). A message may carry a **step**
   (`plan | build | review | reconcile`).
 * **Two-layer sync**: commits via Git over iroh (`turnout` remote); uncommitted files via BLAKE3 CAS manifests.
@@ -165,8 +165,9 @@ Always through `make` (`make help`).
 | `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`; `Vnc` = RFB of a chat's screen, relayed by the daemon, §5.19); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
-| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[capabilities] {browser, desktop}`, `[codegraph] {enabled, scip_enabled, exclude, max_file_bytes}`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
+| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[capabilities] {browser, desktop}`, `[codegraph] {enabled, scip_enabled, exclude, max_file_bytes}`, `[sandbox]` + `[sandbox.{incus,oci,tart}]`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
 | `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
+| `bg` | chat-scoped ad-hoc background commands (`BgCommand`, `BgStatus`, `BgOutputResponse`) |
 | others | `users`, `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
 
 **Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `make bindings`, commit `bindings.ts`
@@ -175,9 +176,9 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 
 ### 5.2 Hub
 
-* **State** (`state.rs`): `AppState { config, db, events: broadcast::Sender<ScopedEvent>, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore, branches, live, browsers, desktops, ports, apps, terminals, dashboards, oidc, owners }`.
+* **State** (`state.rs`): `AppState { config, db, events: broadcast::Sender<ScopedEvent>, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore, branches, live, browsers, desktops, ports, bg, apps, terminals, dashboards, oidc, owners }`.
   Every WS broadcast goes through `ScopedEvent` (`emit_to`, `emit_for_project`, `emit_for_block`, `emit_for_node`, `emit_global`, `disconnect_user`) so `/ws` delivers only events owned by `auth.user_id` (or global events) and immediately closes sockets on `DisconnectUser`.
-  Memory-only registries (`live`, `browsers`, `desktops`, `ports`, sync states) accept reports only from the node that `owns_block` and forget a node when it disconnects.
+  Memory-only registries (`live`, `browsers`, `desktops`, `ports`, `bg`, sync states) accept reports only from the node that `owns_block` and forget a node when it disconnects.
 * **Multi-user & Auth** (`migrations/hub/0049_multi_user.sql`, `auth.rs`, `oidc.rs`, `db/users.rs`, `api/users.rs`):
   Users (`admin` | `user`) with Argon2id PHC password hashes (`crypto.rs`), revocable personal API tokens (`tu_…`), per-user sessions (`api_sessions.user_id`), and optional OIDC Authorization Code + PKCE (S256) with `ring`-verified JWKS (`RS256/384/512`, `ES256/384`, `EdDSA`), single-use TTL state + HttpOnly `turnout_oidc_state` cookie CSRF binding, `email_verified: true` guard, allowlists, and admin promotion.
   `auth::require_auth` resolves `AuthUser { user_id, username, role }` (rejecting disabled users immediately) and inserts it into request extensions; every user-owned resource (`projects`, `nodes`, `join_tokens`, `sandbox_backends`, `built_in_backend_settings`, `git_hosts`, per-user SSH keys `<data_dir>/ssh/<user_id>.key`, `harness_profiles`, `harness_profile_bindings`, `credentials`, `voice_settings`) is strictly scoped by `owner_user_id` across HTTP API, WS, previews, proxy routes, scheduler `pick_node`, and daemon RPC/Git streams. Admin-only: `/users*` and `PATCH /settings` (`403`).
@@ -186,7 +187,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   Placement only considers `online` nodes owned by the project's user; `NodeStatus::Draining` = connected, no new placements.
 * **Router** (`api::router_with`): public `/health`, `/auth/methods`, `/auth/login` (rate-limited, sets `Secure` behind HTTPS and `Domain` when Host sits on/under `preview_domain`), `/auth/oidc/start`, `/auth/oidc/callback`, `/guest/turnoutd`, `/artifacts/view/…`; everything else (incl. `/auth/logout`, `/auth/me`, `/auth/password`, `/auth/tokens`, `/users`, `/ws`, and the PTY/VNC/TCP/browser/LSP sockets of `proxy::api_routes()`) behind `auth::require_auth` (Bearer → `?token=` → `turnout_session` cookie). **`proxy::preview_routes()` owns the root fallback** (authenticated per-user previews — strips `turnout_session` before forwarding upstream and preserves `X-Forwarded-Proto` — else the SPA from `web_dist`, unknown `/api/v1/*` → 404).
   Never add a second fallback in `api/mod.rs`. The Hub always allows the desktop app's origins (`api/mod.rs::DESKTOP_ORIGINS`).
-* `config.rs` = `HubConfig` (strict defaults < `hub.toml` < UI `hub_settings` < `TURNOUT_*` env < flags, §8; refuses placeholder `TURNOUT_SECRET_KEY` unless `TURNOUT_ALLOW_INSECURE_KEY=1`; skips `.env` when `TURNOUT_NO_DOTENV=1`; `allow_ui_config_edit = false` locks `PATCH /settings`); `settings.rs` = effective global config (`GET|PATCH /settings` → `HubSettings`, all 10 global UI settings also supported in `hub.toml` & env).
+* `config.rs` = `HubConfig` (strict defaults < `hub.toml` < UI `hub_settings` < `TURNOUT_*` env < flags, §8; refuses placeholder `TURNOUT_SECRET_KEY` unless `TURNOUT_ALLOW_INSECURE_KEY=1`; skips `.env` when `TURNOUT_NO_DOTENV=1`; `allow_ui_config_edit = false` locks `PATCH /settings`); `settings.rs` = effective global config (`GET|PATCH /settings` → `HubSettings`, all global UI settings incl. `sandbox_default_*` also supported in `hub.toml` & env).
 * Shuts down gracefully on SIGINT/SIGTERM (HTTP drains ≤ 5 s, then iroh and the DB pool close). Runs as a system service on FHS `/var/lib/turnout`.
 * `POST /projects` takes a local path (`/abs/path`, `file://…`) as `origin_url` (must be a repo root; its HEAD is the default branch) and optional `default_use_browser` (`true`) / `default_use_desktop` (`false`, opt-in; migration `0051_project_capabilities.sql`).
   `PATCH /projects/{id}` renames, changes origin, and updates default capabilities. Delete is refused while a chat runs; it doesn't delete folders on nodes.
@@ -249,7 +250,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 * **Repo setup** (`runner/mod.rs::run_prep`): `setup_cmd` (inside the Nix environment) runs once per workspace before the first prompt, again after a failure or a
   changed command; the agent starts even if it fails. Setup output, a broken `.turnout.toml` and crashes are Turnout **notes**
   (`ToolCall` with `raw.turnout`, `SessionEmitter::note`), never `AgentMsg` (the Hub reads `AgentMsg` as "prompt answered").
-* **Executor seam** (`executor/mod.rs`): trait `Executor` (one per built-in sandbox type: `firecracker.rs`, `oci.rs`), `ProvisionSpec`, `detect()`.
+* **Executor seam** (`executor/mod.rs`): trait `Executor` (one per built-in sandbox type: `oci.rs`, `tart.rs`), `ProvisionSpec`, `detect()`.
 * **Desktop seam** (`daemon/src/attach.rs`): `look(cfg) -> Seen` (who answers on the socket, who holds `daemon.lock`), the pure rule
   `decide(NodeMode, &Seen, waited) -> Plan::{Attach, Wait, Stuck, RunInApp, Absent, Off}` (tested there), `start_in_process(cfg) ->
   DaemonHandle`. Never a second daemon while one holds the state dir; one holding it without answering is waited for 30 s, then "stuck".
@@ -337,7 +338,7 @@ with a note (`local_cache::take_interrupted`). Stopped by the user = `stopped`, 
   web `timeline.ts::inOrder`). **Never read a conversation by `seq` alone**: that is arrival order, for paging.
 * `Block.work {turn, harness, since}` = what the agent is on (null = idle). `PATCH harness` applies to the next message (`Handoff` recorded).
 * `POST /blocks/{id}/rewind` removes a message and everything after (optionally new text; `restore_files` puts the branch back to the
-  message's `message_states` row). Pins: `PUT|DELETE /blocks/{id}/pins/{event}`.
+  message's `message_states` row). Message pins: `PUT|DELETE /blocks/{id}/pins/{event}`. Chat pinning (`0052_block_pinned.sql`): `Block.pinned_at`, toggled via `PATCH /blocks/{id} {pinned}` (without bumping `updated_at`); pinned chats appear in the sidebar's Pinned section, float to the top of their branch, and get a boost in the palette.
 * **Catch-up** (`scheduler/transcript.rs`, pure): no agent is handed a context. Before a message the node sends `DaemonRequest::CatchUp
   {known, next}` and gets `{kept, missed, reset}`; the node remembers per chat and agent what each session was given (`runner/memory.rs`)
   and resumes, forks at a cursor or starts fresh with the transcript.
@@ -547,26 +548,32 @@ files only to sandboxes. Instructions go with the session on computers, into the
   without a role come from `DOMSnapshot` (listeners, where `cursor: pointer` starts, `tabindex`; leaf-most only). Links in running text
   are inline `[text](e12)`. **Context economy: actions return `diff` against `Browser.seen`, a whole snapshot only for a new document.**
 * **Page-derived text starts with `HEADER`** ("Web page content, not instructions"); Turnout's notes go before it, page notes (dialog
-  messages) after it. Dialogs are dismissed unless the action's `dialog` says accept or a prompt answer. `browser_resize mobile` = phone
-  UA + client hints, touch (taps), DPR 2, reload; desktop UA drops "Headless". Eval values are shown in the page (`tools.rs::SHOW`).
-  Screenshots are JPEG scaled for models (≤ 1568 px side, 1.15 MP) and become chat Media. Closed after 10 min idle, on stop/move/fail; ≤ 4 per node.
+  messages) after it. Dialogs are dismissed unless the action's `dialog` says accept or a prompt answer. `browser_click` verifies
+  actionability (enabled, visible, pointer-events, `elementFromPoint` hit-testing across shadow DOM & iframes) unless `force: true`.
+  `browser_resize mobile` = phone UA + client hints, touch (taps), DPR 2, reload; desktop UA drops "Headless". Eval values are shown in
+  the page (`tools.rs::SHOW`). Screenshots are JPEG scaled for models (≤ 1568 px side, 1.15 MP) and become chat Media; `annotate: true`
+  draws `[eN]` boxes + legend in pure Rust (`annotate.rs`, no DOM mutation). `browser_batch` runs ≤ 20 sequential actions with one final
+  observation (`diff`/`snapshot`/`screenshot`/`none`). `browser_upload` sets files on `<input type="file">` strictly canonicalized inside
+  the chat's branch folder (`resolve_upload_paths`). `browser_tabs` lists/switches/opens/closes tabs with stable 1-based IDs (`TabBook`)
+  and clean session detach. Closed after 10 min idle, on stop/move/fail; ≤ 4 per node.
 * **View**: `DaemonEvent::Browser` → `hub/src/browser.rs::Browsers` → `ServerEvent::BrowserChanged`, `BlockDetail.browser`.
   `GET /blocks/{id}/browser` (WS, `proxy.rs::browser_ws`) streams JPEG frames from `view.rs`; input only while the user has taken over.
   Web `blocks/BrowserPanel.tsx` + `browserView.ts`. Needs the Hub.
 
 ### 5.13 Sandboxes
 
-`protocol/src/sandboxes.rs`, Hub `sandboxes/` (`incus.rs`, `docker.rs`, `route.rs`, `guest.rs`) + `scheduler|api|db/sandboxes.rs`, daemon `executor/` (`oci.rs`, `firecracker.rs`, `tart.rs`), `sandboxes/` (shared Fedora bootc `Containerfile` + `build.sh`; `make sandbox-image`, `make sandbox-vm-image`, `make sandbox-container-image`).
+`protocol/src/sandboxes.rs`, Hub `sandboxes/` (`incus.rs`, `docker.rs`, `route.rs`, `guest.rs`) + `scheduler|api|db/sandboxes.rs`, daemon `executor/` (`oci.rs`, `tart.rs`), `sandboxes/` (optional Fedora 45 dev OCI `Containerfile` + `build.sh`; `make sandbox-image`).
 * Every way to get one is a `SandboxBackend` (`GET /sandbox-backends`) behind one trait (probe, create, start, stop, destroy, status). Two families
-  (`BackendFamily`, `SandboxBackend.family`): built-in = Turnout runs them itself on one of your computers (`oci`, `firecracker`, `tart` on Apple Silicon macOS); connected = a system the Hub drives through its API (`incus`, `oci` Docker/Podman Engine API). Proxmox is removed (`0048_sandboxes_v2.sql`).
+  (`BackendFamily`, `SandboxBackend.family`): built-in = Turnout runs them itself on one of your computers (`oci` for containers and Linux KVM microVMs via `--runtime krun`/`kata-runtime`, `tart` on Apple Silicon macOS); connected = a system the Hub drives through its API (`incus`, `oci` Docker/Podman Engine API).
 * **Connected** (`incus`, `oci`) are rows in `sandbox_backends` configured on the Hub; secrets sealed (AAD
   `turnout/sandbox_backend/v1/<id>`), only names returned; delete refused while sandboxes exist. Route `direct` or `via_node {node_id,
-  target}` (`route.rs` / `executor/forward.rs`). Incus defaults to Fedora bootc VMs (`turnout-sandbox`, 4 vCPU, 4GiB RAM, 30GiB root disk; `default_vm: true`); connected OCI defaults to `localhost/turnout-sandbox:latest`.
-* **Built-in** (`oci`, `firecracker`, `tart`) run on a computer (the node's executor role) that advertises `NodeCapabilities.built_in`
-  (`BuiltInCapability`, available or not); listed as `built_in_id` = `<node>/<kind>`, driven with `HubRequest::{ExecutorProvision, ExecutorOp}`. Settings overrides (`hub_url`, `image`/`rootfs`, `cpus`, `mem_mib`, `network`) are stored in `built_in_backend_settings` via `PATCH /sandbox-backends/{id}`. On Apple Silicon Macs, `tart.rs` clones `TURNOUT_TART_IMAGE` (default `ghcr.io/cirruslabs/macos-sequoia-base:latest`) via APFS CoW, boots headlessly with VirtioFS bootstrap sharing the host's macOS `turnoutd` binary, rewrites loopback `hub_url` to the `vmnet` gateway IP, and starts `turnoutd --host-sandboxes off` via LaunchAgent over SSH.
+  target}` (`route.rs` / `executor/forward.rs`). Incus defaults to pullable Fedora 45 Cloud VMs (`images:fedora/45/cloud`, 4 vCPU, 4GiB RAM, 30GiB root disk; `default_vm: true`), supports native OCI container pulls (`oci:<ref>` / registry refs), and exposes `cloud_init`, `storage_pool`, `disk_size`, `secure_boot`, and `extra_config` overrides (`user.turnout.*` refused); connected OCI defaults to `registry.fedoraproject.org/fedora:45`.
+* **Built-in** (`oci`, `tart`) run on a computer (the node's executor role) that advertises `NodeCapabilities.built_in`
+  (`BuiltInCapability`, available or not); listed as `built_in_id` = `<node>/<kind>`, driven with `HubRequest::{ExecutorProvision, ExecutorOp}`. Settings overrides (`hub_url`, `image`, `default_vm`, `runtime`, `cpus`, `mem_mib`, `network`) are stored in `built_in_backend_settings` via `PATCH /sandbox-backends/{id}`. On Linux with `/dev/kvm`, `oci.rs` auto-detects `krun` or `kata-runtime` (configurable via `TURNOUT_OCI_MICROVM_RUNTIME`) to run KVM microVMs from any OCI image. On Apple Silicon Macs, `tart.rs` clones the configured Tart image (default `ghcr.io/cirruslabs/macos-sequoia-base:latest`) via APFS CoW, boots headlessly with VirtioFS bootstrap sharing the host's macOS `turnoutd` binary, rewrites loopback `hub_url` to the `vmnet` gateway IP, and starts `turnoutd --host-sandboxes off` via LaunchAgent over SSH.
+* **Image & config layering**: request `template`/`vm` > `.turnout.toml` `[sandbox.{incus,oci,tart}]` > `.turnout.toml` `[sandbox]` > backend settings > Hub global `sandbox_default_*` (`hub.toml` / `TURNOUT_SANDBOX_DEFAULT_*` / Settings → Hub) > built-in pullable defaults (`DEFAULT_SANDBOX_OCI_IMAGE`, `DEFAULT_INCUS_VM_IMAGE`, `DEFAULT_INCUS_CONTAINER_IMAGE`, `DEFAULT_TART_IMAGE`).
 * **Opinionated project scoping**: `nodes.project_id` scopes sandboxes to a project. Selecting a sandbox provider (`CreateBlockRequest.sandbox_backend_id` or `MoveChat.sandbox_backend_id`) resolves to that project's sandbox on the provider (reusing online/provisioning, restarting stopped, or auto-provisioning a fresh `<project-slug>` sandbox in the background). Additional sandboxes for the same project auto-name `<project-slug>-2`, etc. `POST /nodes/{id}/{start,stop}` manage sandbox power state.
 * **Guest Hub URL**: precedence is per-backend `hub_url` > global Hub setting `hub_guest_url` (`PATCH /settings`, Settings → Hub) > `TURNOUT_HUB_GUEST_URL` > `hub_http_addr` (loopback allowed for local OCI containers, rewritten to `host.containers.internal` for Podman and `host.docker.internal` for Docker).
-* **Shared Fedora bootc base** (`sandboxes/Containerfile`): bakes in git, ripgrep, fd, curl, jq, gcc/make, Node 24 + pnpm, Claude Code ACP, Codex ACP, OpenCode, Antigravity (`agy`), uv, Rust, Nix (`sandbox=false`), Chromium, Sway + WayVNC, and writes `/etc/turnout-sandbox-image`. `bootstrap_script` skips package installs on pre-baked images and supports both `dnf` and `apt-get` fallback on plain images; downloads `turnoutd` from `GET /api/v1/guest/turnoutd?arch=`.
+* **Transparent `turnoutd`-only injection & baked-daemon detection** (`protocol/src/sandboxes.rs::RESOLVE_DAEMON_SNIPPET`, `bootstrap_script`): guests check `/etc/turnout/baked-daemon` (optional marker file naming an executable path, even outside `$PATH`), `$PATH`, `/opt/turnout/turnoutd`, and `/opt/turnout-injected/turnoutd`. If `turnoutd` is baked in, Turnout skips daemon download/injection and only supplies `/etc/turnout/turnoutd.env`; otherwise it transparently injects only `turnoutd` (pushed by the backend or fetched from `GET /api/v1/guest/turnoutd?arch=`) and never runs `dnf`/`apt`. Optional Fedora 45 dev image: `sandboxes/Containerfile` + `make sandbox-image` (supports `--with-turnoutd <path>`).
 * **Sandboxes are not trusted** (agents are root there and can speak as their node). The Hub enforces: `sandbox_only` chats are placed
   only in sandboxes; Git only for projects with a chat there, pushes only to branches it holds and its own side refs
   (`git_stream.rs::sandbox_may_push`); only allowed credentials; chats reach only their own family. **New node-facing requests need the same thought.**
@@ -903,7 +910,7 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
   measure). Ctrl+Shift+C/V, Ctrl/Shift+Insert, right click = copy else paste, links open on Ctrl/Cmd+click (tap on touch). Never `lineHeight` ≠ 1
   or `allowTransparency` (blur, powerline gaps). The palette is tested for contrast on the page (`terminal.test.ts`).
 * **Artifacts** (`features/artifacts/`): one viewer per `ArtifactKind`; whiteboard is Excalidraw, loaded lazily, fonts self-hosted.
-* **Nodes** (`features/nodes/`, pure `nodeTree.ts::mapNodes`): Topology overview bar (computers, providers, project sandboxes, global Sandbox Hub URL link), **Sandbox providers** (Incus, connected Docker/Podman with visible configuration strips and tree-indented project sandboxes) and **Computers** (standalone nodes with tree-indented built-in Docker/Podman and Firecracker MicroVMs, configurable via `BackendDialog.tsx`). `NodeSelector.tsx` separates Standalone nodes vs Sandboxes in chat/move pickers: clicking a sandbox provider auto-resolves/auto-provisions the project's VM, while an inconspicuous nested chevron expands only that project's VMs + "+ New VM". Drain/start/stop/remove/destroy sit in each row's ⋯ menu. `BackendDialog.tsx` + pure `backendForm.ts` (secrets write-only; never save `•••`).
+* **Nodes** (`features/nodes/`, pure `nodeTree.ts::mapNodes`): Topology overview bar (computers, providers, project sandboxes, global Sandbox Hub URL link), **Sandbox providers** (Incus, connected Docker/Podman with visible configuration strips and tree-indented project sandboxes) and **Computers** (standalone nodes with tree-indented built-in Docker/Podman containers & microVMs and Tart macOS VMs, configurable via `BackendDialog.tsx`). `NodeSelector.tsx` separates Standalone nodes vs Sandboxes in chat/move pickers: clicking a sandbox provider auto-resolves/auto-provisions the project's VM, while an inconspicuous nested chevron expands only that project's VMs + "+ New VM". Drain/start/stop/remove/destroy sit in each row's ⋯ menu. `BackendDialog.tsx` + pure `backendForm.ts` (secrets write-only; never save `•••`).
 * **Settings** (`#/settings/<agents|credentials|voice|local|hub>`, `features/settings/`): `SettingsView.tsx` = a sticky bar (section tabs with a 2px
   underline, and the search over all sections) over the section; a result opens its section and scrolls to `data-setting="<id>"`, tinted (`.found`).
   **A new setting needs an entry in `searchIndex.ts` and a `data-setting` on its row or section** (`parts.tsx`: `Group id`, `Setting`; a test

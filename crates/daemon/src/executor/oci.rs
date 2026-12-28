@@ -1,30 +1,31 @@
-//! Built-in OCI containers: one long-lived container per sandbox, run with Podman (preferred,
-//! rootless) or Docker on this computer. Linux (and anywhere the runtime's CLI works).
+//! Built-in OCI containers and KVM microVMs: one long-lived container or microVM per sandbox,
+//! run with Podman (preferred, rootless) or Docker on this computer.
 //!
-//! Configuration (env, read by [`OciConfig::from_lookup`]):
+//! Configuration (env or `node.toml`, read by [`OciConfig::from_lookup`]):
 //!
 //! | Var | Meaning |
 //! |---|---|
 //! | `TURNOUT_OCI_RUNTIME` | `podman`, `docker`, a path to either, or `off` (default: `podman`, else `docker` on `$PATH`) |
-//! | `TURNOUT_OCI_IMAGE` | image for new sandboxes (default [`DEFAULT_IMAGE`], Fedora bootc); a request's `template` replaces it |
-//! | `TURNOUT_OCI_CPUS` / `TURNOUT_OCI_MEM_MIB` | limits per container (default 2 / 4096) |
+//! | `TURNOUT_OCI_MICROVM_RUNTIME` | OCI microVM runtime (`krun`, `crun-krun`, `kata-runtime`, a path, or `off`/`none`/`0`/`false`; unset = auto-detect on Linux with `/dev/kvm`) |
+//! | `TURNOUT_OCI_CPUS` / `TURNOUT_OCI_MEM_MIB` | limits per sandbox (default 2 / 4096) |
 //! | `TURNOUT_OCI_NETWORK` | a network of the runtime to attach to (default: the runtime's own per-container network; `host` is refused) |
 //!
-//! What a container gets: its own network namespace (it dials out to the Hub like any node), no
+//! What a sandbox gets: its own network namespace (it dials out to the Hub like any node), no
 //! host mounts, no `--privileged`, `no-new-privileges`, CPU / memory / process limits, an init
 //! process that reaps orphans, and `--restart unless-stopped`. Its command is
-//! [`container_script`]: write the guest env file, run the shared guest bootstrap
-//! (`turnout_protocol::sandboxes::bootstrap_script`) once, then `exec turnoutd`. The join token
-//! is part of that command, so it shows in `inspect` to whoever runs the runtime on this computer
-//! (the same user as `turnoutd`); it is single-use.
+//! [`turnout_protocol::sandboxes::container_script`]: write the guest env file, run the shared
+//! guest bootstrap once (skipping any download when `turnoutd` is baked into the image), then
+//! `exec "$TURNOUTD_BIN"`. The join token is part of that command, so it shows in `inspect` to
+//! whoever runs the runtime on this computer (the same user as `turnoutd`); it is single-use.
 //!
-//! Containers share this computer's kernel: a kernel bug lets an agent out, which a microVM
-//! (Firecracker) prevents. Rootless Podman keeps such an escape inside an unprivileged user.
+//! Standard containers share this computer's kernel; rootless Podman keeps an escape inside an
+//! unprivileged user. On Linux with `/dev/kvm` and `krun`/`crun-krun` or `kata-runtime`, setting
+//! `vm = true` runs the same OCI image inside a KVM microVM with its own kernel.
 //!
 //! Turnout's containers carry the label [`LABEL_SANDBOX`]; status, stop and destroy refuse any
 //! container without it, so a user's container with the same name is never touched.
 
-use super::{Executor, ProvisionSpec, Unavailable, firecracker::which};
+use super::{Executor, ProvisionSpec, Unavailable, which};
 use anyhow::{Context, anyhow, bail};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -32,20 +33,16 @@ use std::time::Duration;
 use turnout_protocol::{
     model::NodeStatus,
     sandboxes::{
-        DEFAULT_SANDBOX_OCI_IMAGE, GUEST_ENV_FILE, GUEST_PATH, GuestBootstrap, GuestStart,
-        SandboxBackendKind, SandboxCapabilities, bootstrap_script, instance_name, sanitize_label,
+        DEFAULT_SANDBOX_OCI_IMAGE, SandboxBackendKind, SandboxCapabilities, container_script,
+        instance_name, sanitize_label,
     },
 };
 
-/// Shared Fedora bootc base image (`make sandbox-image`).
-pub const DEFAULT_IMAGE: &str = DEFAULT_SANDBOX_OCI_IMAGE;
 /// On every container Turnout makes.
 pub const LABEL_SANDBOX: &str = "dev.turnout.sandbox";
 /// The sandbox's node id.
 pub const LABEL_NODE: &str = "dev.turnout.node";
 const PIDS_LIMIT: u32 = 4096;
-/// Set once the guest bootstrap has finished inside a container.
-const DONE_MARKER: &str = "/var/lib/turnout/.bootstrapped";
 /// How long a CLI call may take (pulls are part of `run`, so that one has more).
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const RUN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -76,10 +73,52 @@ impl Flavor {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OciConfig {
     pub runtime: PathBuf,
-    pub image: String,
+    pub microvm_runtime: Option<String>,
     pub cpus: u32,
     pub mem_mib: u32,
     pub network: Option<String>,
+}
+
+/// Resolve the microVM OCI runtime from `TURNOUT_OCI_MICROVM_RUNTIME`, or auto-detect on Linux
+/// when `/dev/kvm` exists and the setting is unset/empty.
+pub fn resolve_microvm_runtime(
+    raw: Option<&str>,
+    flavor: Flavor,
+    has_kvm: bool,
+    find_bin: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<String> {
+    if let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        if matches!(
+            val.to_ascii_lowercase().as_str(),
+            "off" | "none" | "0" | "false"
+        ) {
+            return None;
+        }
+        return Some(val.to_owned());
+    }
+    if !has_kvm {
+        return None;
+    }
+    match flavor {
+        Flavor::Podman => {
+            if find_bin("krun").is_some() {
+                Some("krun".into())
+            } else if find_bin("crun-krun").is_some() {
+                Some("crun-krun".into())
+            } else if find_bin("kata-runtime").is_some() {
+                Some("kata-runtime".into())
+            } else {
+                None
+            }
+        }
+        Flavor::Docker => {
+            if find_bin("kata-runtime").is_some() {
+                Some("kata-runtime".into())
+            } else {
+                None
+            }
+        }
+    }
 }
 
 impl OciConfig {
@@ -126,9 +165,27 @@ impl OciConfig {
                  reaches the Hub"
             ));
         }
+        let flavor = flavor_of(&runtime.display().to_string());
+        let has_kvm = cfg!(target_os = "linux") && Path::new("/dev/kvm").exists();
+        let microvm_runtime = resolve_microvm_runtime(
+            get("TURNOUT_OCI_MICROVM_RUNTIME").as_deref(),
+            flavor,
+            has_kvm,
+            &find_bin,
+        );
+        if let Some(rt) = &microvm_runtime
+            && (rt.starts_with('-')
+                || rt
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace()))
+        {
+            return Err(format!(
+                "TURNOUT_OCI_MICROVM_RUNTIME `{rt}` is not a valid runtime name or path"
+            ));
+        }
         Ok(Some(Self {
             runtime,
-            image: get("TURNOUT_OCI_IMAGE").unwrap_or_else(|| DEFAULT_IMAGE.into()),
+            microvm_runtime,
             cpus: num("TURNOUT_OCI_CPUS", 2)?,
             mem_mib: num("TURNOUT_OCI_MEM_MIB", 4096)?,
             network,
@@ -157,32 +214,38 @@ pub fn rootless_from_info(info: &Value) -> bool {
         })
 }
 
-/// The shell command a sandbox container runs (as root, inside it). `guest` values are checked
-/// by `env_file`, so they can't end the here-document.
-pub fn container_script(guest: &GuestBootstrap) -> anyhow::Result<String> {
-    let env = guest.env_file().map_err(|e| anyhow!(e))?;
-    let setup = bootstrap_script(guest, GuestStart::Caller);
-    Ok(format!(
-        r#"set -e
-export PATH="{GUEST_PATH}:$PATH"
-mkdir -p /etc/turnout /run/turnout /var/lib/turnout
-chmod 700 /run/turnout /etc/turnout
-cat > {GUEST_ENV_FILE} <<'TURNOUT_ENV_END'
-{env}TURNOUT_ENV_END
-chmod 600 {GUEST_ENV_FILE}
-if [ ! -e {DONE_MARKER} ]; then
-  if ! ( {setup} ); then
-    echo "turnout: setting up the sandbox failed; trying again in 30 s" >&2
-    sleep 30
-    exit 1
-  fi
-  touch {DONE_MARKER}
-fi
-set -a; . {GUEST_ENV_FILE}; set +a
-export HOME=/root IS_SANDBOX=1 RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
-exec /usr/local/bin/turnoutd --host-sandboxes off
-"#
-    ))
+/// Determine the effective `--runtime` value for `spec`.
+pub fn effective_runtime<'a>(
+    cfg: &'a OciConfig,
+    spec: &'a ProvisionSpec,
+) -> anyhow::Result<Option<&'a str>> {
+    let requested = spec
+        .runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(rt) = requested
+        && (rt.starts_with('-')
+            || rt
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace()))
+    {
+        bail!("invalid OCI runtime {rt:?}");
+    }
+    if spec.vm {
+        let rt = requested
+            .or(cfg.microvm_runtime.as_deref())
+            .ok_or_else(|| {
+                anyhow!(
+                    "OCI microVMs require a KVM runtime (`krun`, `crun-krun`, or `kata-runtime`): \
+                     install one on a Linux host with /dev/kvm, or set \
+                     `TURNOUT_OCI_MICROVM_RUNTIME` / `[sandbox].runtime` in `.turnout.toml`"
+                )
+            })?;
+        Ok(Some(rt))
+    } else {
+        Ok(requested)
+    }
 }
 
 /// The Hub URL as the container must use it: a Hub on this very computer (loopback or a local
@@ -228,21 +291,22 @@ async fn hub_is_here(url: &str) -> bool {
     })
 }
 
-/// `run` arguments for a new sandbox container.
+/// `run` arguments for a new sandbox container or microVM.
 pub fn run_args(
     cfg: &OciConfig,
     flavor: Flavor,
     spec: &ProvisionSpec,
     instance: &str,
     script: &str,
-) -> Vec<String> {
+) -> anyhow::Result<Vec<String>> {
+    let oci_runtime = effective_runtime(cfg, spec)?;
     let image = spec
         .template
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| cfg.image.clone());
+        .unwrap_or(DEFAULT_SANDBOX_OCI_IMAGE)
+        .to_owned();
     let cpus = spec.cpus.filter(|&c| c > 0).unwrap_or(cfg.cpus);
     let mem_mib = spec.mem_mib.filter(|&m| m > 0).unwrap_or(cfg.mem_mib);
     let network = spec
@@ -255,38 +319,51 @@ pub fn run_args(
         let h = sanitize_label(&spec.name);
         if h.is_empty() { "sandbox".into() } else { h }
     };
-    let mut a: Vec<String> = [
-        "run",
-        "--detach",
-        "--name",
-        instance,
-        "--hostname",
-        &hostname,
-        "--label",
-        &format!("{LABEL_SANDBOX}=1"),
-        "--label",
-        &format!("{LABEL_NODE}={}", spec.child_node_id),
-        "--cpus",
-        &cpus.to_string(),
-        "--memory",
-        &format!("{mem_mib}m"),
-        "--pids-limit",
-        &PIDS_LIMIT.to_string(),
-        "--security-opt",
-        "no-new-privileges",
-        "--cap-drop",
-        "NET_RAW",
-        "--cap-drop",
-        "MKNOD",
-        "--init",
-        "--restart",
-        "unless-stopped",
-        "--pull",
-        "missing",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let mut a: Vec<String> = Vec::new();
+    if flavor == Flavor::Podman
+        && let Some(rt) = oci_runtime
+    {
+        // Podman accepts `--runtime` as a global flag before `run`.
+        a.extend(["--runtime".into(), rt.to_owned()]);
+    }
+    a.extend(
+        [
+            "run",
+            "--detach",
+            "--name",
+            instance,
+            "--hostname",
+            &hostname,
+            "--label",
+            &format!("{LABEL_SANDBOX}=1"),
+            "--label",
+            &format!("{LABEL_NODE}={}", spec.child_node_id),
+            "--cpus",
+            &cpus.to_string(),
+            "--memory",
+            &format!("{mem_mib}m"),
+            "--pids-limit",
+            &PIDS_LIMIT.to_string(),
+            "--security-opt",
+            "no-new-privileges",
+            "--cap-drop",
+            "NET_RAW",
+            "--cap-drop",
+            "MKNOD",
+            "--init",
+            "--restart",
+            "unless-stopped",
+            "--pull",
+            "missing",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    if flavor == Flavor::Docker
+        && let Some(rt) = oci_runtime
+    {
+        a.extend(["--runtime".into(), rt.to_owned()]);
+    }
     if let Some(n) = network {
         a.extend(["--network".into(), n.to_owned()]);
     }
@@ -304,7 +381,7 @@ pub fn run_args(
         "-c".into(),
         script.to_owned(),
     ]);
-    a
+    Ok(a)
 }
 
 /// What `inspect` says about one container.
@@ -476,7 +553,8 @@ impl OciProvider {
         Ok(())
     }
 
-    /// Start a container with `script` as its command (`provision` passes [`container_script`]).
+    /// Start a container or microVM with `script` as its command (`provision` passes
+    /// [`turnout_protocol::sandboxes::container_script`]).
     pub async fn run(
         &self,
         spec: &ProvisionSpec,
@@ -487,12 +565,8 @@ impl OciProvider {
         if self.inspect(instance).await?.is_some() {
             bail!("a sandbox container {instance} already exists");
         }
-        let o = self
-            .cli(
-                run_args(&self.cfg, self.flavor, spec, instance, script),
-                RUN_TIMEOUT,
-            )
-            .await?;
+        let args = run_args(&self.cfg, self.flavor, spec, instance, script)?;
+        let o = self.cli(args, RUN_TIMEOUT).await?;
         if !o.ok {
             // `run` may have made the container before failing to start it.
             let _ = self.simple(&["rm", "--force", "--volumes"], instance).await;
@@ -547,31 +621,34 @@ impl Executor for OciProvider {
     fn capabilities(&self) -> SandboxCapabilities {
         SandboxCapabilities {
             containers: true,
-            vms: false,
+            vms: self.cfg.microvm_runtime.is_some(),
         }
     }
 
     fn detail(&self) -> String {
-        format!(
-            "{} {} ({}) at {}",
-            self.flavor.name(),
-            self.version,
-            if self.rootless {
-                "rootless"
-            } else {
-                "runs as root: a container escape is root on this computer"
-            },
-            self.cfg.runtime.display()
-        )
+        let mode = if self.rootless {
+            "rootless"
+        } else {
+            "runs as root: a container escape is root on this computer"
+        };
+        match &self.cfg.microvm_runtime {
+            Some(rt) => format!(
+                "{} {} ({mode}, microVM: {rt}) at {}",
+                self.flavor.name(),
+                self.version,
+                self.cfg.runtime.display()
+            ),
+            None => format!(
+                "{} {} ({mode}) at {}",
+                self.flavor.name(),
+                self.version,
+                self.cfg.runtime.display()
+            ),
+        }
     }
 
     async fn provision(&self, spec: &ProvisionSpec) -> anyhow::Result<String> {
-        if spec.vm {
-            bail!(
-                "containers only: {} can't make virtual machines",
-                self.flavor.name()
-            );
-        }
+        let oci_runtime = effective_runtime(&self.cfg, spec)?;
         let id = instance_name(&spec.name, spec.child_node_id);
         let mut guest = spec.guest.clone();
         guest.hub_url = guest_hub_url(
@@ -579,9 +656,16 @@ impl Executor for OciProvider {
             self.flavor,
             hub_is_here(&guest.hub_url).await,
         );
-        let script = container_script(&guest)?;
+        let script = container_script(&guest).map_err(anyhow::Error::msg)?;
         self.run(spec, &id, &script).await?;
-        tracing::info!(instance = %id, child = %spec.child_node_id, runtime = self.flavor.name(), "sandbox container started");
+        tracing::info!(
+            instance = %id,
+            child = %spec.child_node_id,
+            runtime = self.flavor.name(),
+            vm = spec.vm,
+            ?oci_runtime,
+            "sandbox container started"
+        );
         Ok(id)
     }
 
@@ -619,6 +703,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use turnout_protocol::ids::NodeId;
+    use turnout_protocol::sandboxes::GuestBootstrap;
 
     fn spec(template: Option<&str>) -> ProvisionSpec {
         ProvisionSpec {
@@ -637,6 +722,7 @@ mod tests {
             cpus: None,
             mem_mib: None,
             network: None,
+            runtime: None,
         }
     }
 
@@ -657,8 +743,8 @@ mod tests {
             "docker when no podman"
         );
         assert_eq!(
-            (c.cpus, c.mem_mib, c.image.as_str()),
-            (2, 4096, DEFAULT_IMAGE)
+            (c.cpus, c.mem_mib, c.microvm_runtime.as_deref()),
+            (2, 4096, None)
         );
         assert_eq!(cfg(&[("TURNOUT_OCI_RUNTIME", "off")]), Ok(None));
         assert_eq!(
@@ -668,7 +754,7 @@ mod tests {
         );
         let c = cfg(&[
             ("TURNOUT_OCI_RUNTIME", "/opt/podman/bin/podman"),
-            ("TURNOUT_OCI_IMAGE", "localhost/base:1"),
+            ("TURNOUT_OCI_MICROVM_RUNTIME", "krun"),
             ("TURNOUT_OCI_CPUS", "4"),
             ("TURNOUT_OCI_MEM_MIB", "8192"),
             ("TURNOUT_OCI_NETWORK", "sandboxes"),
@@ -676,19 +762,96 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(c.runtime, PathBuf::from("/opt/podman/bin/podman"));
+        assert_eq!(c.microvm_runtime.as_deref(), Some("krun"));
         assert_eq!((c.cpus, c.mem_mib), (4, 8192));
         assert_eq!(c.network.as_deref(), Some("sandboxes"));
         assert!(cfg(&[("TURNOUT_OCI_RUNTIME", "lxc")]).is_err());
         assert!(cfg(&[("TURNOUT_OCI_CPUS", "0")]).is_err());
+        assert!(cfg(&[("TURNOUT_OCI_MICROVM_RUNTIME", "--bad")]).is_err());
         for n in ["host", "container:x", "none"] {
             assert!(cfg(&[("TURNOUT_OCI_NETWORK", n)]).is_err(), "{n}");
         }
     }
 
     #[test]
+    fn microvm_runtime_parsing_and_autodetect() {
+        let has = |bins: &'static [&'static str]| {
+            move |b: &str| {
+                bins.contains(&b)
+                    .then(|| PathBuf::from(format!("/usr/bin/{b}")))
+            }
+        };
+        for off in ["off", "OFF", "none", "None", "0", "false", "FALSE"] {
+            assert_eq!(
+                resolve_microvm_runtime(Some(off), Flavor::Podman, true, has(&["krun"])),
+                None,
+                "{off}"
+            );
+        }
+        assert_eq!(
+            resolve_microvm_runtime(Some("kata"), Flavor::Docker, false, has(&[])),
+            Some("kata".into())
+        );
+        assert_eq!(
+            resolve_microvm_runtime(
+                Some("  /usr/bin/crun-krun  "),
+                Flavor::Podman,
+                false,
+                has(&[])
+            ),
+            Some("/usr/bin/crun-krun".into())
+        );
+        // Without /dev/kvm, unset/empty auto-detect yields None.
+        assert_eq!(
+            resolve_microvm_runtime(None, Flavor::Podman, false, has(&["krun", "kata-runtime"])),
+            None
+        );
+        assert_eq!(
+            resolve_microvm_runtime(Some("  "), Flavor::Docker, false, has(&["kata-runtime"])),
+            None
+        );
+        // Podman on Linux + /dev/kvm: krun > crun-krun > kata-runtime.
+        assert_eq!(
+            resolve_microvm_runtime(
+                None,
+                Flavor::Podman,
+                true,
+                has(&["krun", "crun-krun", "kata-runtime"])
+            ),
+            Some("krun".into())
+        );
+        assert_eq!(
+            resolve_microvm_runtime(
+                None,
+                Flavor::Podman,
+                true,
+                has(&["crun-krun", "kata-runtime"])
+            ),
+            Some("crun-krun".into())
+        );
+        assert_eq!(
+            resolve_microvm_runtime(None, Flavor::Podman, true, has(&["kata-runtime"])),
+            Some("kata-runtime".into())
+        );
+        assert_eq!(
+            resolve_microvm_runtime(None, Flavor::Podman, true, has(&[])),
+            None
+        );
+        // Docker on Linux + /dev/kvm: kata-runtime only.
+        assert_eq!(
+            resolve_microvm_runtime(None, Flavor::Docker, true, has(&["krun", "crun-krun"])),
+            None
+        );
+        assert_eq!(
+            resolve_microvm_runtime(None, Flavor::Docker, true, has(&["kata-runtime"])),
+            Some("kata-runtime".into())
+        );
+    }
+
+    #[test]
     fn run_args_isolate_and_label() {
         let c = cfg(&[]).unwrap().unwrap();
-        let a = run_args(&c, Flavor::Podman, &spec(None), "tc-x-0a0b0c0d", "echo hi");
+        let a = run_args(&c, Flavor::Podman, &spec(None), "tc-x-0a0b0c0d", "echo hi").unwrap();
         let s = a.join(" ");
         assert!(s.starts_with("run --detach --name tc-x-0a0b0c0d --hostname feat-auth "));
         assert!(s.contains("--label dev.turnout.sandbox=1"));
@@ -702,6 +865,7 @@ mod tests {
             "-v",
             "--mount",
             "--network",
+            "--runtime",
             "host",
         ] {
             assert!(!a.iter().any(|x| x == bad), "{bad}");
@@ -709,7 +873,13 @@ mod tests {
         assert!(!s.contains("--add-host"), "podman names the host itself");
         assert_eq!(
             &a[a.len() - 5..],
-            ["--entrypoint", "/bin/sh", DEFAULT_IMAGE, "-c", "echo hi"]
+            [
+                "--entrypoint",
+                "/bin/sh",
+                DEFAULT_SANDBOX_OCI_IMAGE,
+                "-c",
+                "echo hi"
+            ]
         );
         let a = run_args(
             &c,
@@ -717,7 +887,8 @@ mod tests {
             &spec(Some("localhost/img:2")),
             "tc-x-1",
             "x",
-        );
+        )
+        .unwrap();
         assert!(
             a.join(" ")
                 .contains("--add-host host.docker.internal:host-gateway")
@@ -726,18 +897,55 @@ mod tests {
     }
 
     #[test]
+    fn run_args_runtime_and_microvm_behaviour() {
+        let mut c = cfg(&[]).unwrap().unwrap();
+        // vm = true without any runtime errors clearly.
+        let mut vm_spec = spec(None);
+        vm_spec.vm = true;
+        let err = run_args(&c, Flavor::Podman, &vm_spec, "tc-x-1", "x").unwrap_err();
+        assert!(
+            err.to_string().contains("TURNOUT_OCI_MICROVM_RUNTIME"),
+            "{err}"
+        );
+
+        // Configured microvm_runtime is used only when vm = true.
+        c.microvm_runtime = Some("krun".into());
+        let ctr = run_args(&c, Flavor::Podman, &spec(None), "tc-x-1", "x").unwrap();
+        assert!(!ctr.iter().any(|x| x == "--runtime"));
+
+        let vm_podman = run_args(&c, Flavor::Podman, &vm_spec, "tc-x-1", "x").unwrap();
+        assert_eq!(&vm_podman[..3], ["--runtime", "krun", "run"]);
+
+        // Docker receives --runtime after `run`.
+        let vm_docker = run_args(&c, Flavor::Docker, &vm_spec, "tc-x-1", "x").unwrap();
+        assert_eq!(vm_docker[0], "run");
+        assert!(vm_docker.windows(2).any(|w| w == ["--runtime", "krun"]));
+
+        // Explicit spec.runtime overrides microvm_runtime, and works for vm = false too.
+        vm_spec.runtime = Some("kata-runtime".into());
+        let overridden = run_args(&c, Flavor::Podman, &vm_spec, "tc-x-1", "x").unwrap();
+        assert_eq!(&overridden[..3], ["--runtime", "kata-runtime", "run"]);
+
+        let mut ctr_with_rt = spec(None);
+        ctr_with_rt.runtime = Some("crun".into());
+        let a = run_args(&c, Flavor::Docker, &ctr_with_rt, "tc-x-1", "x").unwrap();
+        assert!(a.windows(2).any(|w| w == ["--runtime", "crun"]));
+    }
+
+    #[test]
     fn script_writes_env_bootstraps_once_and_execs() {
         let s = container_script(&spec(None).guest).unwrap();
         assert!(s.contains("TURNOUT_JOIN_TOKEN=tj_tok-1\n"));
         assert!(s.contains("TURNOUT_HUB_URL=http://10.0.0.1:7878\n"));
         assert!(s.contains("TURNOUT_ENV_END\nchmod 600 /etc/turnout/turnoutd.env"));
+        assert!(s.contains("/etc/turnout/baked-daemon"));
         assert!(s.contains("api/v1/guest/turnoutd?arch=$(uname -m)"));
         assert!(s.contains("user.name 'Ada'"));
         assert!(!s.contains("systemctl"), "containers have no systemd");
         assert!(s.contains("if [ ! -e /var/lib/turnout/.bootstrapped ]"));
         assert!(
             s.trim_end()
-                .ends_with("exec /usr/local/bin/turnoutd --host-sandboxes off")
+                .ends_with("exec \"$TURNOUTD_BIN\" --host-sandboxes off")
         );
         let syntax = std::process::Command::new("sh")
             .args(["-n", "-c", &s])
@@ -837,7 +1045,7 @@ mod tests {
             assert_eq!(OciConfig::from_lookup(|_| None, |_| None), Ok(None));
             let missing = OciConfig {
                 runtime: "/nonexistent/podman".into(),
-                image: DEFAULT_IMAGE.into(),
+                microvm_runtime: None,
                 cpus: 1,
                 mem_mib: 256,
                 network: None,
@@ -848,7 +1056,7 @@ mod tests {
         };
         let cfg = OciConfig {
             runtime: podman.clone(),
-            image: String::new(),
+            microvm_runtime: None,
             cpus: 1,
             mem_mib: 256,
             network: None,

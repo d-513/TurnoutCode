@@ -27,7 +27,7 @@ beforeEach(() => {
   resetAppStore();
 });
 
-const fc = { kind: "firecracker" as const, available: true, capabilities: { containers: false, vms: true }, detail: "/usr/bin/firecracker" };
+const tartCap = { kind: "tart" as const, available: true, capabilities: { containers: false, vms: true }, detail: "/opt/homebrew/bin/tart" };
 const ociCap = { kind: "oci" as const, available: true, capabilities: { containers: true, vms: false }, detail: "Podman 5.8.11 (rootless)" };
 
 const backend = (o: Partial<SandboxBackend> = {}): SandboxBackend => ({
@@ -48,7 +48,7 @@ const backend = (o: Partial<SandboxBackend> = {}): SandboxBackend => ({
   ...o,
 });
 
-const hostOnly = node({ id: "h1", name: "micro-host", capabilities: { runner: null, built_in: [fc] } });
+const hostOnly = node({ id: "h1", name: "micro-host", capabilities: { runner: null, built_in: [tartCap] } });
 const gw = node({ id: "gw", name: "gateway" });
 const off = node({ id: "o1", name: "old-box", status: "offline" });
 const bare = node({ id: "b1", name: "bare", capabilities: { runner: null, built_in: [] } });
@@ -58,14 +58,26 @@ const dockerVia = backend({
   name: "podman-lan",
   kind: "oci",
   route: { kind: "via_node", node_id: "gw", target: "10.0.0.2:2376" },
-  settings: { url: null, socket: null, image: "localhost/turnout-sandbox:latest", cpus: 4, mem_mib: 8192, network: null, server_cert: null, insecure_tls: false, hub_url: null },
+  settings: {
+    url: null,
+    socket: null,
+    image: "registry.fedoraproject.org/fedora:45",
+    default_vm: false,
+    runtime: null,
+    cpus: 4,
+    mem_mib: 8192,
+    network: null,
+    server_cert: null,
+    insecure_tls: false,
+    hub_url: null,
+  },
   secrets_set: ["client_cert", "client_key"],
   capabilities: { containers: true, vms: false },
 });
 const micro = backend({
-  id: "h1/firecracker",
-  name: "MicroVMs (Firecracker) on micro-host",
-  kind: "firecracker",
+  id: "h1/tart",
+  name: "macOS VMs (Tart) on micro-host",
+  kind: "tart",
   family: "built_in",
   route: null,
   host_node: "h1",
@@ -79,7 +91,7 @@ const box = node({
   provider_instance: "tc-api-0001",
   project_id: "p1",
 });
-const vm = node({ id: "c2", name: "vm-1", isolation_tier: "sandboxed", sandbox_backend: "h1/firecracker" });
+const vm = node({ id: "c2", name: "vm-1", isolation_tier: "sandboxed", sandbox_backend: "h1/tart" });
 const lost = node({ id: "l1", name: "lost", isolation_tier: "sandboxed", sandbox_backend: "gone" });
 
 describe("links", () => {
@@ -113,7 +125,7 @@ describe("node map", () => {
     const g = mapNodes([off, lost, box, vm, hostOnly, gw, bare], [micro, dockerVia, lab]);
     expect(g.computers.map((c) => c.node.name)).toEqual(["bare", "gateway", "micro-host", "old-box"]);
     const host = g.computers.find((c) => c.node.id === "h1")!;
-    expect(host.builtins.map((b) => [b.kind, b.backend?.id, b.sandboxes.map((n) => n.name)])).toEqual([["firecracker", "h1/firecracker", ["vm-1"]]]);
+    expect(host.builtins.map((b) => [b.kind, b.backend?.id, b.sandboxes.map((n) => n.name)])).toEqual([["tart", "h1/tart", ["vm-1"]]]);
     expect(g.computers.find((c) => c.node.id === "gw")!.routes.map((b) => b.id)).toEqual(["dk"]);
     expect(g.connected.map((a) => [a.backend.name, a.sandboxes.map((n) => n.name)])).toEqual([
       ["lab", ["api"]],
@@ -133,13 +145,13 @@ describe("node map", () => {
 
   it("shows a built-in type the computer can't use, and labels kinds clearly", () => {
     const unavailable = { ...ociCap, available: false, detail: "No podman", hint: null };
-    const pc = node({ id: "h1", name: "pc", capabilities: { runner: null, built_in: [unavailable, fc] } });
+    const pc = node({ id: "h1", name: "pc", capabilities: { runner: null, built_in: [unavailable, tartCap] } });
     const [c] = mapNodes([pc], [micro]).computers;
     expect(c.builtins.map((b) => [b.kind, !!b.backend, b.capability?.detail])).toEqual([
-      ["firecracker", true, "/usr/bin/firecracker"],
+      ["tart", true, "/opt/homebrew/bin/tart"],
       ["oci", false, "No podman"],
     ]);
-    expect(["firecracker", "oci", "wasm"].map(builtinLabel)).toEqual(["MicroVMs (Firecracker)", "Docker / Podman", "Wasm"]);
+    expect(["oci", "tart", "wasm"].map(builtinLabel)).toEqual(["Docker / Podman", "macOS VMs (Tart)", "Wasm"]);
   });
 
   it("without backends every sandbox is unlinked", () => {
@@ -206,7 +218,7 @@ describe("node map", () => {
 });
 
 describe("backend form", () => {
-  it("builds a direct Incus backend with Fedora bootc VM defaults", () => {
+  it("builds a direct Incus backend with VM defaults", () => {
     const d = { ...emptyDraft("incus"), name: " lab " };
     expect(draftErrors(d)).toEqual({});
     expect(createBody(d)).toEqual({
@@ -224,6 +236,10 @@ describe("backend form", () => {
         cpus: null,
         memory: null,
         disk_size: null,
+        storage_pool: null,
+        cloud_init: null,
+        secure_boot: null,
+        extra_config: {},
         server_cert: null,
         insecure_tls: false,
         hub_url: null,
@@ -232,13 +248,77 @@ describe("backend form", () => {
     });
   });
 
-  it("builds a connected Docker/Podman backend and rejects host network", () => {
-    const d = { ...emptyDraft("oci"), name: "podman", oci: { ...emptyDraft("oci").oci, hub_url: "http://10.0.0.1:7878", cpus: "4", mem_mib: "8192" } };
+  it("round-trips Incus storage_pool, cloud_init, secure_boot, and extra_config and rejects user.turnout.*", () => {
+    const incusBackend = backend({
+      settings: {
+        default_vm: true,
+        storage_pool: "zfs-fast",
+        cloud_init: "#cloud-config\npackages:\n  - ripgrep\n",
+        secure_boot: false,
+        extra_config: {
+          "limits.cpu.allowance": "80%",
+          "security.nesting": "true",
+        },
+      },
+    });
+    const d = draftOf(incusBackend);
+    expect(d.incus.storage_pool).toBe("zfs-fast");
+    expect(d.incus.cloud_init).toBe("#cloud-config\npackages:\n  - ripgrep\n");
+    expect(d.incus.secure_boot).toBe("disabled");
+    expect(d.incus.extra_config).toBe("limits.cpu.allowance=80%\nsecurity.nesting=true");
+    expect(draftErrors(d)).toEqual({});
+    expect(updateBody(d, incusBackend).settings).toMatchObject({
+      storage_pool: "zfs-fast",
+      cloud_init: "#cloud-config\npackages:\n  - ripgrep\n",
+      secure_boot: false,
+      extra_config: {
+        "limits.cpu.allowance": "80%",
+        "security.nesting": "true",
+      },
+    });
+
+    // Rejects reserved user.turnout.* keys and malformed lines.
+    const reserved = { ...d, incus: { ...d.incus, extra_config: "user.turnout.owner=me" } };
+    expect(draftErrors(reserved).extra_config).toMatch(/reserved/i);
+    const malformed = { ...d, incus: { ...d.incus, extra_config: "not-a-pair" } };
+    expect(draftErrors(malformed).extra_config).toMatch(/key=value/);
+
+    // Secure Boot enabled / inherit round-trip.
+    const enabled = { ...d, incus: { ...d.incus, secure_boot: "enabled" as const } };
+    expect((updateBody(enabled, incusBackend).settings as { secure_boot: boolean | null }).secure_boot).toBe(true);
+    const inherit = { ...d, incus: { ...d.incus, secure_boot: "inherit" as const } };
+    expect((updateBody(inherit, incusBackend).settings as { secure_boot: boolean | null }).secure_boot).toBeNull();
+  });
+
+  it("round-trips OCI default_vm and runtime and rejects host network", () => {
+    const ociBackend = backend({
+      id: "oci-1",
+      name: "podman",
+      kind: "oci",
+      settings: {
+        image: "ghcr.io/acme/dev:latest",
+        default_vm: true,
+        runtime: "krun",
+        cpus: 4,
+        mem_mib: 8192,
+        hub_url: "http://10.0.0.1:7878",
+      },
+    });
+    const d = draftOf(ociBackend);
+    expect(d.oci.default_vm).toBe(true);
+    expect(d.oci.runtime).toBe("krun");
     expect(draftErrors(d)).toEqual({});
     expect(createBody(d)).toMatchObject({
       name: "podman",
       kind: "oci",
-      settings: { cpus: 4, mem_mib: 8192, hub_url: "http://10.0.0.1:7878" },
+      settings: {
+        image: "ghcr.io/acme/dev:latest",
+        default_vm: true,
+        runtime: "krun",
+        cpus: 4,
+        mem_mib: 8192,
+        hub_url: "http://10.0.0.1:7878",
+      },
     });
     expect(draftErrors({ ...d, oci: { ...d.oci, network: "host" } }).network).toBeTruthy();
   });
@@ -262,11 +342,15 @@ describe("backend form", () => {
     const d = draftOf(ociBuiltIn);
     d.oci.hub_url = "http://10.0.0.5:7878";
     d.oci.image = "localhost/custom:1";
+    d.oci.default_vm = true;
+    d.oci.runtime = "kata-runtime";
     expect(updateBody(d, ociBuiltIn)).toEqual({
       settings: {
         url: null,
         socket: null,
         image: "localhost/custom:1",
+        default_vm: true,
+        runtime: "kata-runtime",
         cpus: null,
         mem_mib: null,
         network: null,
@@ -278,12 +362,20 @@ describe("backend form", () => {
   });
 
   it("summarizes Incus and OCI config cleanly for the Nodes page", () => {
-    const items = configSummary(lab);
-    expect(items.some((i) => i.label === "Default" && i.value === "Fedora bootc VM")).toBe(true);
-    expect(items.some((i) => i.label === "Image" && i.value === "turnout-sandbox")).toBe(true);
+    const items = configSummary(backend({ settings: { default_vm: true, storage_pool: "zfs-fast", hub_url: "http://10.169.184.1:7878" } }));
+    expect(items.some((i) => i.label === "Default" && i.value === "VM")).toBe(true);
+    expect(items.some((i) => i.label === "Image" && i.value === "images:fedora/45/cloud")).toBe(true);
+    expect(items.some((i) => i.label === "Storage pool" && i.value === "zfs-fast")).toBe(true);
     expect(items.some((i) => i.label === "Hub URL" && i.value === "http://10.169.184.1:7878")).toBe(true);
-    const ociItems = configSummary(dockerVia);
-    expect(ociItems.some((i) => i.label === "Image" && i.value === "localhost/turnout-sandbox:latest")).toBe(true);
+    const ociItems = configSummary(
+      backend({
+        kind: "oci",
+        settings: { image: "registry.fedoraproject.org/fedora:45", default_vm: true, runtime: "krun" },
+      }),
+    );
+    expect(ociItems.some((i) => i.label === "Default" && i.value === "KVM microVM")).toBe(true);
+    expect(ociItems.some((i) => i.label === "Image" && i.value === "registry.fedoraproject.org/fedora:45")).toBe(true);
+    expect(ociItems.some((i) => i.label === "Runtime" && i.value === "krun")).toBe(true);
   });
 });
 
@@ -322,17 +414,17 @@ describe("NodesView", () => {
     const incus = within(await screen.findByRole("article", { name: "Backend lab" }));
     expect(incus.getByText("Incus")).toBeTruthy();
     expect(incus.getByText("Direct from Hub")).toBeTruthy();
-    expect(incus.getByText("Fedora bootc VM")).toBeTruthy();
-    expect(incus.getByText("turnout-sandbox")).toBeTruthy();
+    expect(incus.getByText("VM")).toBeTruthy();
+    expect(incus.getByText("images:fedora/45/cloud")).toBeTruthy();
     const sandbox = incus.getByRole("article", { name: "Sandbox api" });
     expect(await within(sandbox).findByText("Implement auth")).toBeTruthy();
 
-    // Built-in Firecracker nests under its computer AND now has Configure + New sandbox.
+    // Built-in Tart nests under its computer AND has Configure + New sandbox.
     const host = within(card("Computer micro-host"));
-    const fcGroup = within(host.getByRole("group", { name: "Built-in MicroVMs (Firecracker) on micro-host" }));
-    expect(fcGroup.getByRole("article", { name: "Sandbox vm-1" })).toBeTruthy();
-    expect(fcGroup.getByRole("button", { name: "Configure" })).toBeTruthy();
-    expect(fcGroup.getByRole("button", { name: "New sandbox" })).toBeTruthy();
+    const tartGroup = within(host.getByRole("group", { name: "Built-in macOS VMs (Tart) on micro-host" }));
+    expect(tartGroup.getByRole("article", { name: "Sandbox vm-1" })).toBeTruthy();
+    expect(tartGroup.getByRole("button", { name: "Configure" })).toBeTruthy();
+    expect(tartGroup.getByRole("button", { name: "New sandbox" })).toBeTruthy();
 
     // Cross-link jump between route computer and connected Docker/Podman provider.
     await userEvent.click(within(card("Backend podman-lan")).getByRole("button", { name: "gateway" }));
@@ -349,7 +441,7 @@ describe("NodesView", () => {
     expect(fetch.mock.calls.some(([u, init]) => String(u).endsWith("/nodes/c1/destroy") && init?.method === "POST")).toBe(true);
   });
 
-  it("provisions a Fedora bootc VM by default on Incus and supports project scoping", async () => {
+  it("provisions a VM by default on Incus and supports project scoping", async () => {
     const fetch = mockFetch({
       "GET /nodes": () => [off],
       "GET /sandbox-backends": () => [lab],
@@ -417,5 +509,59 @@ describe("NodesView", () => {
       const b = within(card("Backend lab")).getByRole("button", { name }) as HTMLButtonElement;
       expect([name, b.disabled, b.title]).toEqual([name, true, NEEDS_HUB]);
     }
+  });
+
+  it("edits Incus advanced settings and OCI microVM settings through BackendDialog", async () => {
+    const fetch = mockFetch({
+      "GET /nodes": () => [gw],
+      "GET /sandbox-backends": () => [lab, dockerVia],
+      "GET /projects": () => [],
+      "GET /settings": () => ({ hub_guest_url: null }),
+      "PATCH /sandbox-backends/lab": (body) => ({ ...lab, settings: (body as { settings: unknown }).settings }),
+      "PATCH /sandbox-backends/dk": (body) => ({ ...dockerVia, settings: (body as { settings: unknown }).settings }),
+    });
+    render(<NodesView />);
+
+    // Incus dialog: storage_pool, secure_boot, cloud_init, extra_config (and rejects user.turnout.*)
+    await userEvent.click(within(await screen.findByRole("article", { name: "Backend lab" })).getByRole("button", { name: "Configure" }));
+    const incusDlg = within(screen.getByRole("dialog"));
+    await userEvent.click(incusDlg.getByRole("button", { name: /Image, project, sizing/ }));
+    await userEvent.type(incusDlg.getByLabelText("Storage pool"), "zfs-fast");
+    await userEvent.click(incusDlg.getByRole("button", { name: /^Secure Boot:/ }));
+    await userEvent.click(within(screen.getByRole("listbox", { name: "Secure Boot" })).getByRole("option", { name: "Disabled" }));
+    await userEvent.type(incusDlg.getByLabelText("Cloud-init user-data"), "#cloud-config");
+    const extra = incusDlg.getByLabelText("Extra Incus config");
+    await userEvent.type(extra, "user.turnout.bad=1");
+    await userEvent.click(incusDlg.getByRole("button", { name: "Save" }));
+    expect(incusDlg.getByText(/reserved for Turnout/)).toBeTruthy();
+
+    await userEvent.clear(extra);
+    await userEvent.type(extra, "security.nesting=true");
+    await userEvent.click(incusDlg.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(callBody(fetch, "PATCH /sandbox-backends/lab")).toMatchObject({
+        settings: {
+          storage_pool: "zfs-fast",
+          secure_boot: false,
+          cloud_init: "#cloud-config",
+          extra_config: { "security.nesting": "true" },
+        },
+      }),
+    );
+
+    // OCI dialog: default_vm and runtime
+    await userEvent.click(within(card("Backend podman-lan")).getByRole("button", { name: "Configure" }));
+    const ociDlg = within(screen.getByRole("dialog"));
+    await userEvent.click(ociDlg.getByRole("checkbox", { name: /Default to KVM microVMs/ }));
+    await userEvent.type(ociDlg.getByLabelText("OCI runtime"), "krun");
+    await userEvent.click(ociDlg.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(callBody(fetch, "PATCH /sandbox-backends/dk")).toMatchObject({
+        settings: {
+          default_vm: true,
+          runtime: "krun",
+        },
+      }),
+    );
   });
 });

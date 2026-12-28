@@ -16,19 +16,37 @@
 //    chat's title and facts (`PhoneRowSlot`); the bottom bar is Tree (this sidebar as a sheet) · Chat · Code ·
 //    Terminal · App. Only `main` scrolls, never the page (lib/viewport.ts).
 import { OfflineNote } from "./Offline";
-import { useHubLink } from "../api/hub";
+import { NEEDS_HUB, useHubLink } from "../api/hub";
 import { createContext, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { Block, Project } from "../bindings";
+import type { Block, BlockStatus, HarnessKind, Project } from "../bindings";
 import { href, navigate, parseRoute, type Route } from "../lib/router";
-import { relativeTime, STATUS_LABEL } from "../lib/format";
-import { appStore, loadGraph, loadNodes, loadProjects, logout, useApp } from "../store/app";
+import { harnessLabel, relativeTime, STATUS_LABEL } from "../lib/format";
+import { appStore, loadGraph, loadNodes, loadProjects, logout, pinChat, useApp } from "../store/app";
 import type { AppState } from "../store/reducer";
 import { useSettled } from "../store/settled";
 import { SETTLE, settleTone, UNSETTLE } from "./Settle";
 import { useProjectChats } from "../store/chats";
 import { descendants, shownBelow, spent, subagentWords, summarise, type Family, type Summary } from "../lib/family";
-import { needsYou, projectTree, unfolded, type BranchNode } from "../lib/sidebar";
+import {
+  DEFAULT_SIDEBAR_VIEW,
+  FILTER_LABEL,
+  filterBranchNodes,
+  flatChats,
+  GROUP_LABEL,
+  groupedChats,
+  isDefaultSidebarView,
+  needsYou,
+  parseSidebarView,
+  projectTree,
+  sidebarViewSummary,
+  unfolded,
+  type BranchNode,
+  type ChatGroup,
+  type SidebarFilter,
+  type SidebarGroupBy,
+  type SidebarView,
+} from "../lib/sidebar";
 import { BRANCH_PLACES, branchOfRoute, enterBranch, isBranchPlace, placeHref, placeKey, placeLabel, placeOfRoute, projectPlaceHref, PROJECT_PLACES, prune, remember } from "../lib/places";
 import { getMemory, setLastInside, updateMemory, useLastInside, useMemory } from "../store/remembered";
 import { Popover } from "./Popover";
@@ -40,7 +58,8 @@ import { PaletteButton } from "./Palette";
 import { useMedia } from "../lib/media";
 import { isMac } from "../lib/tauri";
 import { PlaceIcon } from "./PlaceIcon";
-import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconLogout, IconNodes, IconPlus, IconProjects, IconSettings, IconSettle, IconSidebar, IconUser, IconX, TurnoutLogo } from "./icons";
+import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconFilter, IconLogout, IconMonitor, IconNodes, IconPin, IconPlus, IconProjects, IconSandbox, IconServer, IconSettings, IconSettle, IconSidebar, IconUser, IconX, TurnoutLogo } from "./icons";
+import { AgentLogo } from "./AgentLogo";
 import { BranchName } from "./BranchName";
 import { goBack, goForward, useHistorySteps } from "../lib/history";
 import { requestRename } from "../features/blocks/RenameChat";
@@ -601,6 +620,28 @@ function ProjectSwitcher({
 }
 
 const FOLDS = (p: string) => `turnout.sidebar.folds.${p}`;
+const SIDEBAR_VIEW_KEY = "turnout.sidebar.view.v1";
+
+/** Sidebar chat grouping & filter preference, remembered across sessions. */
+function useSidebarView(): [SidebarView, (next: SidebarView) => void] {
+  const [view, setViewState] = useState<SidebarView>(() => {
+    try {
+      return parseSidebarView(localStorage.getItem(SIDEBAR_VIEW_KEY));
+    } catch {
+      return DEFAULT_SIDEBAR_VIEW;
+    }
+  });
+  const setView = (next: SidebarView) => {
+    setViewState(next);
+    try {
+      if (isDefaultSidebarView(next)) localStorage.removeItem(SIDEBAR_VIEW_KEY);
+      else localStorage.setItem(SIDEBAR_VIEW_KEY, JSON.stringify(next));
+    } catch {
+      /* not kept */
+    }
+  };
+  return [view, setView];
+}
 
 /** Branches the user folded or unfolded, kept per project. */
 function useFolds(projectId: string): [Record<string, boolean>, (branch: string, open: boolean) => void] {
@@ -624,17 +665,23 @@ function useFolds(projectId: string): [Record<string, boolean>, (branch: string,
   return [folds, set];
 }
 
-/** A project's places, New chat, then its branches with their chats. */
+/** A project's places, New chat, then its branches / grouped chats. */
 function ProjectContents({ route, project, branch, collapsed, onClose }: { route: Route; project: Project; branch?: string; collapsed: boolean; onClose?: () => void }) {
   const projectId = project.id;
   const graphLoaded = useApp((s) => !!s.graphs[projectId]);
   const lanes = useApp((s) => s.graphs[projectId]?.lanes);
+  const nodes = useApp((s) => s.nodes) ?? [];
   const chats = useProjectChats(projectId);
-  const { settled } = useSettled();
+  const { settled, settle, unsettle } = useSettled();
+  const offline = useHubLink().state === "offline";
   const mem = useMemory(projectId);
   const refs = useChatRefs(projectId);
   const [folds, setFold] = useFolds(projectId);
+  const [view, setView] = useSidebarView();
   const [showArchived, setShowArchived] = useState(false);
+  const [showSettledFlat, setShowSettledFlat] = useState(false);
+  const [groupFolds, setGroupFolds] = useState<Record<string, boolean>>({});
+  const [unfoldedKids, setUnfoldedKids] = useState<ReadonlySet<string>>(new Set());
   const inProject = "projectId" in route && route.projectId === projectId;
   const here = inProject ? route.name : null;
   const place = placeOfRoute(route);
@@ -644,8 +691,27 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
     () => projectTree({ lanes, chats, settled, defaultBranch: project.default_branch, current, currentChat: currentBlock }),
     [lanes, chats, settled, project.default_branch, current, currentBlock],
   );
+  const filteredBranches = useMemo(() => filterBranchNodes(tree, view.filter), [tree, view.filter]);
+  const flat = useMemo(
+    () => (view.groupBy === "flat" ? flatChats(tree, view.filter) : null),
+    [tree, view.groupBy, view.filter],
+  );
+  const grouped = useMemo(
+    () =>
+      view.groupBy === "status" || view.groupBy === "agent" || view.groupBy === "node"
+        ? groupedChats(tree, view.groupBy, view.filter, nodes)
+        : null,
+    [tree, view.groupBy, view.filter, nodes],
+  );
+  const viewSummary = sidebarViewSummary(view);
   const page = (name: string) => (collapsed ? `${name}, ${project.name}` : undefined);
   const archivedOpen = showArchived || tree.archived.some((n) => n.branch === current || (!!currentBlock && n.listed.has(currentBlock)));
+  const toggleKids = (id: string) =>
+    setUnfoldedKids((o) => {
+      const next = new Set(o);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
 
   const branchRow = (n: BranchNode) => (
     <BranchRow
@@ -659,9 +725,35 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
       active={n.branch === current && isBranchPlace(place) && place !== "chat"}
       currentBlock={currentBlock}
       collapsed={collapsed}
+      offline={offline}
       onOpen={onClose}
     />
   );
+
+  const flatChatItem = (b: Block, inSettled: boolean) => (
+    <FamilyChatRow
+      key={b.id}
+      block={b}
+      family={tree.family}
+      currentBlock={currentBlock}
+      collapsed={false}
+      settled={inSettled}
+      showBranch
+      offline={offline}
+      unfoldedKids={unfoldedKids}
+      onToggleKids={toggleKids}
+      onOpen={onClose}
+      onPin={(pinned) => void pinChat(b.id, pinned).catch(() => {})}
+      onSettle={() => settle(b.id)}
+      onRestore={() => unsettle(b.id)}
+    />
+  );
+
+  const nonBranchSettled = flat?.settled ?? grouped?.settled ?? [];
+  const flatSettledOpen =
+    showSettledFlat ||
+    nonBranchSettled.some((b) => b.id === currentBlock || descendants(tree.family, b.id).some((d) => d.block.id === currentBlock));
+  const sectionLabel = collapsed || view.groupBy === "branch" ? "Branches" : "Chats";
 
   return (
     <>
@@ -690,8 +782,41 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         </NavItem>
       </div>
 
-      <section className={cx("mt-4", collapsed && "mt-2 border-t border-line-soft pt-2")} aria-label="Branches">
-        {!collapsed ? <h2 className="px-2.5 pb-1.5 text-2xs font-medium text-faint">Branches</h2> : null}
+      {!collapsed && tree.pinned.length ? (
+        <section className="mt-4" aria-label="Pinned">
+          <h2 className="flex items-center gap-1.5 px-2.5 pb-1.5 text-2xs font-medium text-faint">
+            <IconPin size={11} className="shrink-0" />
+            Pinned
+          </h2>
+          <ul className="flex flex-col gap-px">
+            {tree.pinned.map((b) => (
+              <ChatRow
+                key={b.id}
+                block={b}
+                needs={needsYou(tree.family, b)}
+                active={b.id === currentBlock}
+                collapsed={false}
+                showBranch
+                offline={offline}
+                onOpen={onClose}
+                onPin={(pinned) => void pinChat(b.id, pinned).catch(() => {})}
+                onSettle={() => settle(b.id)}
+              />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      <section className={cx("mt-4", collapsed && "mt-2 border-t border-line-soft pt-2")} aria-label={sectionLabel}>
+        {!collapsed ? (
+          <div className="flex items-center justify-between gap-1 pr-1 pb-1.5 pl-2.5">
+            <h2 className="min-w-0 truncate text-2xs font-medium text-faint">
+              {sectionLabel}
+              {viewSummary ? <span className="font-normal text-ghost"> · {viewSummary}</span> : null}
+            </h2>
+            <SidebarViewButton view={view} onChange={setView} />
+          </div>
+        ) : null}
         {!graphLoaded && !chats.length ? (
           !collapsed ? (
             <div className="flex flex-col gap-1.5 px-2 pt-1" aria-busy="true">
@@ -699,11 +824,60 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
               <div className="skeleton h-7 w-4/5 rounded-md" />
             </div>
           ) : null
-        ) : (
-          <div className={cx("flex flex-col", collapsed ? "gap-1" : "gap-0.5")}>{tree.branches.map(branchRow)}</div>
-        )}
+        ) : collapsed || view.groupBy === "branch" ? (
+          filteredBranches.length ? (
+            <div className={cx("flex flex-col", collapsed ? "gap-1" : "gap-0.5")}>{(collapsed ? tree.branches : filteredBranches).map(branchRow)}</div>
+          ) : (
+            <EmptyFilter onReset={() => setView({ ...view, filter: "all" })} />
+          )
+        ) : view.groupBy === "flat" && flat ? (
+          flat.chats.length ? (
+            <ul className="flex flex-col gap-px">{flat.chats.map((b) => flatChatItem(b, false))}</ul>
+          ) : view.filter !== "all" ? (
+            <EmptyFilter onReset={() => setView({ ...view, filter: "all" })} />
+          ) : (
+            <p className="px-2.5 py-1 text-2xs text-faint">No active chats</p>
+          )
+        ) : grouped ? (
+          grouped.groups.length ? (
+            <div className="flex flex-col gap-0.5">
+              {grouped.groups.map((g) => {
+                const open = groupFolds[g.id] ?? true;
+                return (
+                  <ChatGroupRow
+                    key={g.id}
+                    group={g}
+                    open={open}
+                    onFold={(next) => setGroupFolds((f) => ({ ...f, [g.id]: next }))}
+                    renderChat={(b) => flatChatItem(b, false)}
+                  />
+                );
+              })}
+            </div>
+          ) : view.filter !== "all" ? (
+            <EmptyFilter onReset={() => setView({ ...view, filter: "all" })} />
+          ) : (
+            <p className="px-2.5 py-1 text-2xs text-faint">No active chats</p>
+          )
+        ) : null}
 
-        {tree.archived.length && !collapsed ? (
+        {!collapsed && view.groupBy !== "branch" && nonBranchSettled.length ? (
+          <div className="mt-2">
+            <button
+              type="button"
+              aria-expanded={flatSettledOpen}
+              onClick={() => setShowSettledFlat((v) => !v)}
+              className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-2xs font-medium text-faint hover:text-muted pointer-coarse:h-11"
+            >
+              <IconSettle size={12} className="shrink-0" />
+              {nonBranchSettled.length} settled
+              <IconChevron size={11} className={cx("shrink-0 transition-transform duration-150", flatSettledOpen && "rotate-90")} />
+            </button>
+            {flatSettledOpen ? <ul className="flex flex-col gap-px">{nonBranchSettled.map((b) => flatChatItem(b, true))}</ul> : null}
+          </div>
+        ) : null}
+
+        {tree.archived.length && !collapsed && view.filter === "all" ? (
           <div className="mt-2">
             <button
               type="button"
@@ -719,6 +893,238 @@ function ProjectContents({ route, project, branch, collapsed, onClose }: { route
         ) : null}
       </section>
     </>
+  );
+}
+
+const GROUP_OPTIONS: readonly { value: SidebarGroupBy; label: string; hint: string }[] = [
+  { value: "branch", label: GROUP_LABEL.branch, hint: "Branches with their chats" },
+  { value: "flat", label: GROUP_LABEL.flat, hint: "All chats, newest first" },
+  { value: "status", label: GROUP_LABEL.status, hint: "Needs you, working, failed, ready" },
+  { value: "agent", label: GROUP_LABEL.agent, hint: "Grouped by coding agent" },
+  { value: "node", label: GROUP_LABEL.node, hint: "Grouped by computer or sandbox" },
+];
+
+const FILTER_OPTIONS: readonly { value: SidebarFilter; label: string; hint?: string }[] = [
+  { value: "all", label: FILTER_LABEL.all },
+  { value: "active", label: FILTER_LABEL.active, hint: "Working, waiting, or failed" },
+  { value: "needs_you", label: FILTER_LABEL.needs_you, hint: "Waiting for your answer" },
+];
+
+/** Quiet filter & grouping trigger on the sidebar's Branches/Chats header. */
+function SidebarViewButton({ view, onChange }: { view: SidebarView; onChange: (next: SidebarView) => void }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const custom = !isDefaultSidebarView(view);
+  const summary = sidebarViewSummary(view);
+
+  return (
+    <>
+      <button
+        ref={anchor}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Group and filter chats"
+        title={summary ? `View: ${summary}` : "Group and filter chats"}
+        onClick={() => setOpen((o) => !o)}
+        className={cx(
+          "inline-flex size-6 shrink-0 items-center justify-center rounded-md pointer-coarse:size-9",
+          custom || open ? "bg-fg/[0.08] text-fg" : "text-faint hover:bg-fg/[0.05] hover:text-fg",
+        )}
+      >
+        <IconFilter size={13} />
+      </button>
+      {open ? (
+        <Popover anchor={anchor} align="end" onClose={() => setOpen(false)} className="w-60 p-1.5">
+          <div role="menu" aria-label="Group and filter chats" className="flex flex-col gap-0.5">
+            <div className="flex items-center justify-between px-2 pt-1 pb-0.5">
+              <span className="text-2xs font-medium tracking-wide text-faint uppercase">Group by</span>
+              {custom ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(DEFAULT_SIDEBAR_VIEW);
+                    setOpen(false);
+                  }}
+                  className="rounded px-1 text-2xs text-muted hover:bg-fg/[0.06] hover:text-fg"
+                >
+                  Reset
+                </button>
+              ) : null}
+            </div>
+            {GROUP_OPTIONS.map((opt) => {
+              const checked = view.groupBy === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={checked}
+                  onClick={() => {
+                    onChange({ ...view, groupBy: opt.value });
+                    setOpen(false);
+                  }}
+                  className={cx(
+                    "flex items-start gap-2 rounded-lg px-2 py-1.5 text-left text-xs pointer-coarse:py-2.5",
+                    checked ? "bg-fg/[0.07] text-fg" : "text-fg hover:bg-fg/[0.05]",
+                  )}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">{opt.label}</span>
+                    <span className="block text-2xs text-muted">{opt.hint}</span>
+                  </span>
+                  {checked ? <IconCheck size={13} className="mt-0.5 shrink-0 text-fg" /> : null}
+                </button>
+              );
+            })}
+            <div className="my-1 border-t border-line" />
+            <div className="px-2 pt-0.5 pb-0.5 text-2xs font-medium tracking-wide text-faint uppercase">Show</div>
+            {FILTER_OPTIONS.map((opt) => {
+              const checked = view.filter === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={checked}
+                  onClick={() => {
+                    onChange({ ...view, filter: opt.value });
+                    setOpen(false);
+                  }}
+                  className={cx(
+                    "flex items-start gap-2 rounded-lg px-2 py-1.5 text-left text-xs pointer-coarse:py-2.5",
+                    checked ? "bg-fg/[0.07] text-fg" : "text-fg hover:bg-fg/[0.05]",
+                  )}
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">{opt.label}</span>
+                    {opt.hint ? <span className="block text-2xs text-muted">{opt.hint}</span> : null}
+                  </span>
+                  {checked ? <IconCheck size={13} className="mt-0.5 shrink-0 text-fg" /> : null}
+                </button>
+              );
+            })}
+          </div>
+        </Popover>
+      ) : null}
+    </>
+  );
+}
+
+function EmptyFilter({ onReset }: { onReset: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs text-faint">
+      <span>No matching chats</span>
+      <button type="button" onClick={onReset} className="rounded px-1.5 py-0.5 text-2xs font-medium text-muted hover:bg-fg/[0.06] hover:text-fg">
+        Show all
+      </button>
+    </div>
+  );
+}
+
+/** One collapsible group when grouped by status, agent, or node. */
+function ChatGroupRow({
+  group: g,
+  open,
+  onFold,
+  renderChat,
+}: {
+  group: ChatGroup;
+  open: boolean;
+  onFold: (open: boolean) => void;
+  renderChat: (b: Block) => ReactNode;
+}) {
+  const title = g.kind === "agent" ? harnessLabel(g.key as HarnessKind) : g.label;
+  const icon =
+    g.kind === "status" ? (
+      <StatusMark status={g.key as BlockStatus} label={false} className="w-3.5!" />
+    ) : g.kind === "agent" ? (
+      <AgentLogo agent={g.key as HarnessKind} size={13} mono />
+    ) : g.key === "sandbox" ? (
+      <IconSandbox size={13} className="shrink-0 text-faint" />
+    ) : g.key === "host" ? (
+      <IconMonitor size={13} className="shrink-0 text-faint" />
+    ) : (
+      <IconServer size={13} className="shrink-0 text-faint" />
+    );
+  const rollup = !open && (g.needs || g.working);
+  return (
+    <section aria-label={title} className="flex flex-col">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => onFold(!open)}
+        className="group flex h-8 min-w-0 items-center gap-1.5 rounded-lg pr-2 pl-1 text-left text-sm text-muted hover:bg-fg/[0.045] hover:text-fg pointer-coarse:h-11"
+      >
+        <span className="flex size-5 shrink-0 items-center justify-center text-faint group-hover:text-fg">
+          <IconChevron size={12} className={cx("transition-transform duration-150", open && "rotate-90")} />
+        </span>
+        <span className="flex shrink-0 items-center">{icon}</span>
+        <span className={cx("min-w-0 flex-1 truncate text-xs font-medium", g.needs || g.working ? "text-fg" : "text-muted group-hover:text-fg")}>
+          {title}
+        </span>
+        {rollup ? <StatusMark status={g.needs ? "needs_approval" : "running"} /> : null}
+        <span className="shrink-0 text-2xs tabular-nums text-faint">{g.chats.length}</span>
+      </button>
+      {open ? <ul className="flex flex-col gap-px pl-3">{g.chats.map(renderChat)}</ul> : null}
+    </section>
+  );
+}
+
+/** A top-level chat with its subagent family nested underneath (shared by branch, flat, and grouped views). */
+function FamilyChatRow({
+  block: b,
+  family,
+  currentBlock,
+  collapsed,
+  settled,
+  showBranch,
+  offline,
+  unfoldedKids,
+  onToggleKids,
+  onOpen,
+  onPin,
+  onSettle,
+  onRestore,
+}: {
+  block: Block;
+  family: Family<Block>;
+  currentBlock: string | null;
+  collapsed: boolean;
+  settled: boolean;
+  showBranch?: boolean;
+  offline: boolean;
+  unfoldedKids: ReadonlySet<string>;
+  onToggleKids: (id: string) => void;
+  onOpen?: () => void;
+  onPin: (pinned: boolean) => void;
+  onSettle: () => void;
+  onRestore: () => void;
+}) {
+  const below = shownBelow(family, b.id, currentBlock);
+  const sum = summarise(below.filter((d) => !spent(d.block)).map((d) => d.block));
+  const kidsOpen = unfoldedKids.has(b.id) || (!!currentBlock && descendants(family, b.id).some((d) => d.block.id === currentBlock));
+  return (
+    <ChatRow
+      block={b}
+      needs={needsYou(family, b)}
+      active={b.id === currentBlock}
+      collapsed={collapsed}
+      settled={settled}
+      showBranch={showBranch}
+      offline={offline}
+      onOpen={onOpen}
+      onPin={onPin}
+      onSettle={onSettle}
+      onRestore={onRestore}
+      family={below.length ? { summary: sum, open: kidsOpen, onToggle: () => onToggleKids(b.id) } : undefined}
+    >
+      {kidsOpen && !collapsed
+        ? below.map((d) => (
+            <ChatRow key={d.block.id} block={d.block} needs={d.block.status === "needs_approval"} depth={d.depth} active={d.block.id === currentBlock} collapsed={false} settled={settled} onOpen={onOpen} />
+          ))
+        : null}
+    </ChatRow>
   );
 }
 
@@ -760,6 +1166,7 @@ function BranchRow({
   active,
   currentBlock,
   collapsed,
+  offline,
   onOpen,
 }: {
   node: BranchNode;
@@ -770,6 +1177,7 @@ function BranchRow({
   active: boolean;
   currentBlock: string | null;
   collapsed: boolean;
+  offline: boolean;
   onOpen?: () => void;
 }) {
   const { settle, unsettle } = useSettled();
@@ -783,32 +1191,23 @@ function BranchRow({
       return next;
     });
 
-  const rows = (b: Block, inSettled: boolean) => {
-    // Finished one-shot subagents are not listed (their reports are in the parent's chat), unless one is open.
-    const below = shownBelow(family, b.id, currentBlock);
-    const sum = summarise(below.filter((d) => !spent(d.block)).map((d) => d.block));
-    const kidsOpen = unfoldedKids.has(b.id) || (!!currentBlock && descendants(family, b.id).some((d) => d.block.id === currentBlock));
-    return (
-      <ChatRow
-        key={b.id}
-        block={b}
-        needs={needsYou(family, b)}
-        active={b.id === currentBlock}
-        collapsed={collapsed}
-        settled={inSettled}
-        onOpen={onOpen}
-        onSettle={() => settle(b.id)}
-        onRestore={() => unsettle(b.id)}
-        family={below.length ? { summary: sum, open: kidsOpen, onToggle: () => toggleKids(b.id) } : undefined}
-      >
-        {kidsOpen && !collapsed
-          ? below.map((d) => (
-              <ChatRow key={d.block.id} block={d.block} needs={d.block.status === "needs_approval"} depth={d.depth} active={d.block.id === currentBlock} collapsed={false} settled={inSettled} onOpen={onOpen} />
-            ))
-          : null}
-      </ChatRow>
-    );
-  };
+  const rows = (b: Block, inSettled: boolean) => (
+    <FamilyChatRow
+      key={b.id}
+      block={b}
+      family={family}
+      currentBlock={currentBlock}
+      collapsed={collapsed}
+      settled={inSettled}
+      offline={offline}
+      unfoldedKids={unfoldedKids}
+      onToggleKids={toggleKids}
+      onOpen={onOpen}
+      onPin={(pinned) => void pinChat(b.id, pinned).catch(() => {})}
+      onSettle={() => settle(b.id)}
+      onRestore={() => unsettle(b.id)}
+    />
+  );
 
   if (collapsed) {
     // The narrow 56px rail: one compact branch entry per branch (monogram + status pip + rich tooltip),
@@ -907,9 +1306,12 @@ function ChatRow({
   active,
   collapsed,
   settled,
+  showBranch,
+  offline,
   depth = 0,
   family,
   onOpen,
+  onPin,
   onSettle,
   onRestore,
   children,
@@ -919,17 +1321,22 @@ function ChatRow({
   active: boolean;
   collapsed: boolean;
   settled?: boolean;
+  /** Show the chat's branch underneath (used in the top-level Pinned section). */
+  showBranch?: boolean;
+  offline?: boolean;
   /** How far below the chat that started it (0: a chat of its own). */
   depth?: number;
   /** Its subagents, folded under it. */
   family?: { summary: Summary; open: boolean; onToggle: () => void };
   onOpen?: () => void;
+  onPin?: (pinned: boolean) => void;
   onSettle?: () => void;
   onRestore?: () => void;
   /** Its subagents' rows, when unfolded. */
   children?: ReactNode;
 }) {
   const title = b.title || "Untitled chat";
+  const pinned = b.pinned_at != null;
   const shown = needs ? "needs_approval" : b.status;
   const state = needs ? "Needs you" : STATUS_LABEL[b.status];
   const age = relativeTime(ts(b));
@@ -958,33 +1365,56 @@ function ChatRow({
         // Under the chat that started it, in steps of the width of the mark.
         style={depth ? { marginLeft: Math.min(depth, 3) * 14 } : undefined}
       >
-        {/* The marks are centred on the title, one line or two. The settle mark has its own room after the title, shown
-            or not, so the title never runs under it and never reflows when pointed at. */}
+        {/* The marks are centred on the title, one line or two. The action marks have their own room after the title,
+            shown or not, so the title never runs under them and never reflows when pointed at. */}
         <a
           href={href({ name: "block", blockId: b.id, tab: "session" })}
           onClick={onOpen}
           aria-current={active ? "page" : undefined}
           // The title has the room; what it is and when go on hover.
-          title={`${title}\n${state}, ${age}`}
+          title={`${title}\n${b.branch} · ${state}, ${age}`}
           className={cx("flex min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 pl-2.5 outline-none pointer-coarse:py-2.5", depth ? "pr-2" : "pr-1")}
         >
           <span className="flex shrink-0 items-center">{mark}</span>
-          <span className={cx("line-clamp-2 min-w-0 flex-1 text-sm leading-[19px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
-            {title}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className={cx("line-clamp-2 min-w-0 text-sm leading-[19px] break-words", active || (!settled && (needs || b.status === "running" || b.status === "failed")) ? "text-fg" : settled ? "text-faint" : "text-muted group-hover:text-fg")}>
+              {title}
+            </span>
+            {showBranch ? <span className="truncate font-mono text-2xs leading-tight text-faint">{b.branch}</span> : null}
           </span>
         </a>
         {depth ? null : (
-          // The settle mark, while pointed at (always there on touch); held down on a settled chat.
-          <span className={cx("flex shrink-0 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100", !family && "mr-1")}>
-            <button
-              type="button"
-              aria-label={settled ? UNSETTLE : SETTLE}
-              title={settled ? "Bring this chat back among the others" : "Done with it: put this chat away under its branch"}
-              onClick={settled ? onRestore : onSettle}
-              className={cx("flex size-6 items-center justify-center rounded-md", active ? "bg-fg/[0.08]" : "bg-fg/[0.045]", settleTone(!!settled))}
-            >
-              <IconSettle size={13} />
-            </button>
+          <span className={cx("flex shrink-0 items-center gap-0.5", !family && "mr-1")}>
+            {onPin ? (
+              <button
+                type="button"
+                aria-label={pinned ? "Unpin chat" : "Pin chat"}
+                aria-pressed={pinned}
+                disabled={offline}
+                title={offline ? NEEDS_HUB : pinned ? "Unpin this chat" : "Pin this chat to the top"}
+                onClick={() => onPin(!pinned)}
+                className={cx(
+                  "flex size-6 items-center justify-center rounded-md transition-opacity disabled:cursor-not-allowed disabled:opacity-40",
+                  pinned
+                    ? "text-fg opacity-70 hover:bg-fg/[0.08] hover:opacity-100"
+                    : cx("text-faint opacity-0 hover:bg-fg/[0.08] hover:text-fg group-focus-within:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100", active && "bg-fg/[0.08]"),
+                )}
+              >
+                <IconPin size={12} fill={pinned ? "currentColor" : "none"} />
+              </button>
+            ) : null}
+            {/* The settle mark, while pointed at (always there on touch); held down on a settled chat. */}
+            <span className="flex shrink-0 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100">
+              <button
+                type="button"
+                aria-label={settled ? UNSETTLE : SETTLE}
+                title={settled ? "Bring this chat back among the others" : "Done with it: put this chat away under its branch"}
+                onClick={settled ? onRestore : onSettle}
+                className={cx("flex size-6 items-center justify-center rounded-md", active ? "bg-fg/[0.08]" : "bg-fg/[0.045]", settleTone(!!settled))}
+              >
+                <IconSettle size={13} />
+              </button>
+            </span>
           </span>
         )}
         {family ? (

@@ -278,15 +278,9 @@ container: ## Build the Hub image (Containerfile) as localhost/turnout-hub:lates
 	$(CONTAINER) build --format docker -f Containerfile -t localhost/turnout-hub:latest \
 	  --build-arg REVISION=$$(git rev-parse --short HEAD) .
 
-.PHONY: sandbox-image sandbox-vm-image sandbox-container-image
-sandbox-image: ## Build shared Fedora bootc sandbox OCI image (localhost/turnout-sandbox:latest)
-	bash sandboxes/build.sh oci
-
-sandbox-vm-image: ## Build and import Fedora bootc Incus VM image (turnout-sandbox)
-	bash sandboxes/build.sh incus-vm
-
-sandbox-container-image: ## Build and import Fedora bootc Incus container image (turnout-sandbox-container)
-	bash sandboxes/build.sh incus-container
+.PHONY: sandbox-image
+sandbox-image: ## Build optional Fedora 45 dev sandbox OCI image (pass SANDBOX_IMAGE_ARGS for flags)
+	bash sandboxes/build.sh $(SANDBOX_IMAGE_ARGS)
 
 .PHONY: clean
 clean: ## Remove build artifacts (target/, apps/web/dist)

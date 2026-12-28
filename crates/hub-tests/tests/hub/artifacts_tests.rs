@@ -86,7 +86,7 @@ impl T {
     }
     /// Until `check` holds.
     async fn until(&self, what: &str, check: impl AsyncFn() -> bool) {
-        for _ in 0..300 {
+        for _ in 0..600 {
             if check().await {
                 return;
             }

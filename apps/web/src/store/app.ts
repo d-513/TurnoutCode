@@ -30,6 +30,7 @@ import { hubLink, hubOffline, markOnline, onHubBack, onThisComputer } from "../a
 import { getDaemonStatus } from "../lib/tauri";
 import { applyChunk } from "../lib/live";
 import { createStore, useStore } from "./store";
+import { unsettleChat } from "./settled";
 import { initialState, mergeEvents, pushNotice, reduceServerEvent, upsertLane, type AppState } from "./reducer";
 
 export const appStore = createStore<AppState>(initialState(getToken()));
@@ -524,6 +525,12 @@ export async function updateBlock(id: BlockId, change: UpdateBlockRequest, label
   const block = await guarded(api.updateBlock(id, change), label);
   handleServerEvent({ type: "block_upserted", block });
   return block;
+}
+
+/** Pin or unpin a chat (synced on the Hub). Pinning also brings back a settled chat. */
+export async function pinChat(id: BlockId, pinned: boolean) {
+  if (pinned) unsettleChat(id);
+  return updateBlock(id, { pinned }, pinned ? "Pin chat" : "Unpin chat");
 }
 
 /** Back to an earlier message of the user: without it (`said: null`) or with another text and attachments. */

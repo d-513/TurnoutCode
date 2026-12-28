@@ -715,7 +715,7 @@ mod tests {
         let without = tools(false, false, false, false).as_array().unwrap().len();
         let with = tools(false, true, false, false);
         let with = with.as_array().unwrap();
-        assert_eq!(with.len(), without + 14);
+        assert_eq!(with.len(), without + 17);
         for t in with {
             let lazy = t["name"].as_str().unwrap().starts_with("browser_");
             assert_eq!(t.get("_meta").is_none(), lazy, "{}", t["name"]);

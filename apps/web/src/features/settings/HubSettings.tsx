@@ -5,7 +5,13 @@ import type { AgentLimits, AgentModels, Effort, HelperAgent, HarnessKind, HubSet
 import { api, errorMessage } from "../../api/client";
 import { NEEDS_HUB, onHubBack, useHubLink } from "../../api/hub";
 import { Button, ErrorLine, Modal } from "../../components/ui";
-import { FieldRow, FormActions, NumberInput, Select, TextField } from "../../components/form";
+import { FieldRow, FormActions, NumberInput, Select, TextArea, TextField } from "../../components/form";
+import {
+  DEFAULT_INCUS_CONTAINER_IMAGE,
+  DEFAULT_INCUS_VM_IMAGE,
+  DEFAULT_OCI_IMAGE,
+  DEFAULT_TART_IMAGE,
+} from "../nodes/backendForm";
 import { EFFORT_LABEL, EFFORTS, harnessLabel } from "../../lib/format";
 import { appStore, logout, notify, useApp } from "../../store/app";
 import { AGENTS } from "./agents/catalog";
@@ -96,6 +102,11 @@ type Draft = {
   sandbox_git_name: string;
   sandbox_git_email: string;
   sandbox_idle_stop_mins: number | null;
+  sandbox_default_oci_image: string;
+  sandbox_default_incus_vm_image: string;
+  sandbox_default_incus_container_image: string;
+  sandbox_default_incus_cloud_init: string;
+  sandbox_default_tart_image: string;
 };
 
 const HELPER_AGENTS: { value: HarnessKind | ""; label: string }[] = [
@@ -116,6 +127,11 @@ const draftOf = (h: HubSettings): Draft => ({
   sandbox_git_name: h.sandbox_git_name ?? "",
   sandbox_git_email: h.sandbox_git_email ?? "",
   sandbox_idle_stop_mins: h.sandbox_idle_stop_mins ?? 0,
+  sandbox_default_oci_image: h.sandbox_default_oci_image ?? "",
+  sandbox_default_incus_vm_image: h.sandbox_default_incus_vm_image ?? "",
+  sandbox_default_incus_container_image: h.sandbox_default_incus_container_image ?? "",
+  sandbox_default_incus_cloud_init: h.sandbox_default_incus_cloud_init ?? "",
+  sandbox_default_tart_image: h.sandbox_default_tart_image ?? "",
 });
 
 /** The agent, model and effort draft as the Hub stores them: a model only goes with an agent, effort with any. */
@@ -173,6 +189,11 @@ function HubGlobalSettings() {
     sandbox_git_name: "",
     sandbox_git_email: "",
     sandbox_idle_stop_mins: 0,
+    sandbox_default_oci_image: "",
+    sandbox_default_incus_vm_image: "",
+    sandbox_default_incus_container_image: "",
+    sandbox_default_incus_cloud_init: "",
+    sandbox_default_tart_image: "",
   });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -237,6 +258,16 @@ function HubGlobalSettings() {
   const idleStop = draft.sandbox_idle_stop_mins;
   const idleStopBad = idleStop === null || !Number.isInteger(idleStop) || idleStop < 0 || idleStop > 10_080;
   const idleStopChanged = !idleStopBad && idleStop !== (hub.sandbox_idle_stop_mins ?? 0);
+  const defaultOciImage = draft.sandbox_default_oci_image.trim();
+  const defaultOciImageChanged = defaultOciImage !== (hub.sandbox_default_oci_image ?? "");
+  const defaultIncusVmImage = draft.sandbox_default_incus_vm_image.trim();
+  const defaultIncusVmImageChanged = defaultIncusVmImage !== (hub.sandbox_default_incus_vm_image ?? "");
+  const defaultIncusContainerImage = draft.sandbox_default_incus_container_image.trim();
+  const defaultIncusContainerImageChanged = defaultIncusContainerImage !== (hub.sandbox_default_incus_container_image ?? "");
+  const defaultIncusCloudInit = draft.sandbox_default_incus_cloud_init.trim() ? draft.sandbox_default_incus_cloud_init : "";
+  const defaultIncusCloudInitChanged = defaultIncusCloudInit !== (hub.sandbox_default_incus_cloud_init ?? "");
+  const defaultTartImage = draft.sandbox_default_tart_image.trim();
+  const defaultTartImageChanged = defaultTartImage !== (hub.sandbox_default_tart_image ?? "");
   const changed = {
     preview_domain: draft.preview_domain.trim() !== hub.preview_domain ? draft.preview_domain.trim() : null,
     default_branch: draft.default_branch.trim() !== hub.default_branch ? draft.default_branch.trim() : null,
@@ -248,6 +279,11 @@ function HubGlobalSettings() {
     ...(gitNameChanged ? { sandbox_git_name: gitName || null } : {}),
     ...(gitEmailChanged ? { sandbox_git_email: gitEmail || null } : {}),
     ...(idleStopChanged ? { sandbox_idle_stop_mins: idleStop } : {}),
+    ...(defaultOciImageChanged ? { sandbox_default_oci_image: defaultOciImage || null } : {}),
+    ...(defaultIncusVmImageChanged ? { sandbox_default_incus_vm_image: defaultIncusVmImage || null } : {}),
+    ...(defaultIncusContainerImageChanged ? { sandbox_default_incus_container_image: defaultIncusContainerImage || null } : {}),
+    ...(defaultIncusCloudInitChanged ? { sandbox_default_incus_cloud_init: defaultIncusCloudInit || null } : {}),
+    ...(defaultTartImageChanged ? { sandbox_default_tart_image: defaultTartImage || null } : {}),
   };
   const dirty =
     poll !== hub.origin_poll_secs ||
@@ -255,6 +291,11 @@ function HubGlobalSettings() {
     gitNameChanged ||
     gitEmailChanged ||
     idleStop !== (hub.sandbox_idle_stop_mins ?? 0) ||
+    defaultOciImageChanged ||
+    defaultIncusVmImageChanged ||
+    defaultIncusContainerImageChanged ||
+    defaultIncusCloudInitChanged ||
+    defaultTartImageChanged ||
     LIMITS.some((l) => draft.limits[l.key] !== hub.agent_limits[l.key]) ||
     Object.values(changed).some((v) => v !== null);
   dirtyRef.current = dirty;
@@ -479,6 +520,92 @@ function HubGlobalSettings() {
                 disabled={fieldDisabled("sandbox_idle_stop_mins")}
                 value={draft.sandbox_idle_stop_mins}
                 onValue={(sandbox_idle_stop_mins) => setDraft((d) => ({ ...d, sandbox_idle_stop_mins }))}
+              />
+            </FieldRow>
+          </Setting>
+        </Group>
+
+        <Group
+          id="hub.sandbox_defaults"
+          title="Sandbox defaults"
+          description="Default images and Incus cloud-init when not overridden. Precedence: .turnout.toml > backend settings > Hub defaults."
+        >
+          <Setting id="hub.sandbox_default_oci_image">
+            <FieldRow
+              wide
+              label="Default OCI image"
+              hint={envHint("sandbox_default_oci_image", `Docker / Podman containers and KVM microVMs. Leave blank for ${DEFAULT_OCI_IMAGE}.`)}
+            >
+              <TextField
+                mono
+                disabled={fieldDisabled("sandbox_default_oci_image")}
+                placeholder={DEFAULT_OCI_IMAGE}
+                value={draft.sandbox_default_oci_image}
+                onValue={(sandbox_default_oci_image) => setDraft((d) => ({ ...d, sandbox_default_oci_image }))}
+              />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.sandbox_default_incus_vm_image">
+            <FieldRow
+              wide
+              label="Default Incus VM image"
+              hint={envHint("sandbox_default_incus_vm_image", `Incus virtual machines. Leave blank for ${DEFAULT_INCUS_VM_IMAGE}.`)}
+            >
+              <TextField
+                mono
+                disabled={fieldDisabled("sandbox_default_incus_vm_image")}
+                placeholder={DEFAULT_INCUS_VM_IMAGE}
+                value={draft.sandbox_default_incus_vm_image}
+                onValue={(sandbox_default_incus_vm_image) => setDraft((d) => ({ ...d, sandbox_default_incus_vm_image }))}
+              />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.sandbox_default_incus_container_image">
+            <FieldRow
+              wide
+              label="Default Incus container image"
+              hint={envHint("sandbox_default_incus_container_image", `Incus containers. Leave blank for ${DEFAULT_INCUS_CONTAINER_IMAGE}.`)}
+            >
+              <TextField
+                mono
+                disabled={fieldDisabled("sandbox_default_incus_container_image")}
+                placeholder={DEFAULT_INCUS_CONTAINER_IMAGE}
+                value={draft.sandbox_default_incus_container_image}
+                onValue={(sandbox_default_incus_container_image) => setDraft((d) => ({ ...d, sandbox_default_incus_container_image }))}
+              />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.sandbox_default_incus_cloud_init">
+            <FieldRow
+              wide
+              label="Default Incus cloud-init"
+              hint={envHint(
+                "sandbox_default_incus_cloud_init",
+                "Optional cloud-init.user-data applied to new Incus instances. Overridable per backend and in .turnout.toml; never needed for turnoutd itself.",
+              )}
+            >
+              <TextArea
+                mono
+                rows={3}
+                disabled={fieldDisabled("sandbox_default_incus_cloud_init")}
+                placeholder={"#cloud-config\npackages:\n  - ripgrep"}
+                value={draft.sandbox_default_incus_cloud_init}
+                onValue={(sandbox_default_incus_cloud_init) => setDraft((d) => ({ ...d, sandbox_default_incus_cloud_init }))}
+              />
+            </FieldRow>
+          </Setting>
+          <Setting id="hub.sandbox_default_tart_image">
+            <FieldRow
+              wide
+              label="Default Tart image"
+              hint={envHint("sandbox_default_tart_image", `Tart macOS VMs on Apple Silicon. Leave blank for ${DEFAULT_TART_IMAGE}.`)}
+            >
+              <TextField
+                mono
+                disabled={fieldDisabled("sandbox_default_tart_image")}
+                placeholder={DEFAULT_TART_IMAGE}
+                value={draft.sandbox_default_tart_image}
+                onValue={(sandbox_default_tart_image) => setDraft((d) => ({ ...d, sandbox_default_tart_image }))}
               />
             </FieldRow>
           </Setting>

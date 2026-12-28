@@ -3,8 +3,9 @@
 //! * [`SandboxBackend`] is all the scheduler sees: create, start, stop, destroy, status, probe.
 //! * Connected backends (Incus [`incus`], Docker/Podman [`docker`]) are driven from here, over a
 //!   [`route`]: directly, or through a computer that forwards the bytes.
-//! * Built-in backends (Docker/Podman, Firecracker MicroVMs) run on a computer;
-//!   `scheduler/sandboxes.rs` wraps them and merges Hub-stored overrides (`built_in_backend_settings`).
+//! * Built-in backends (Docker/Podman containers & krun/kata microVMs, Tart macOS VMs) run on a
+//!   computer; `scheduler/sandboxes.rs` wraps them and merges Hub-stored overrides
+//!   (`built_in_backend_settings`).
 //! * Guests bootstrap the same way for every backend ([`guest`]).
 //!
 //! Connected backends live in `sandbox_backends` (`db::sandboxes`); their secrets are sealed
@@ -31,8 +32,9 @@ use turnout_protocol::{
     ids::NodeId,
     model::{IsolationTier, NodeStatus},
     sandboxes::{
-        BackendRoute, BackendStatus, FirecrackerSettings, GuestBootstrap, IncusSettings,
-        OciSettings, SandboxBackendKind, SandboxCapabilities, TartSettings, parse_target, secrets,
+        BackendRoute, BackendStatus, GuestBootstrap, IncusSettings, OciSettings,
+        SandboxBackendKind, SandboxCapabilities, TartSettings, parse_target, secrets,
+        validate_incus_extra_config,
     },
 };
 
@@ -73,6 +75,22 @@ impl From<Problem> for ApiErr {
     }
 }
 
+/// Per-provision Incus overrides merged from `.turnout.toml` (`[sandbox.incus]` / `[sandbox]`)
+/// and Hub global sandbox defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IncusOverrides {
+    pub memory: Option<String>,
+    pub disk_size: Option<String>,
+    pub storage_pool: Option<String>,
+    pub profile: Option<String>,
+    pub project: Option<String>,
+    pub cloud_init: Option<String>,
+    pub secure_boot: Option<bool>,
+    pub extra_config: BTreeMap<String, String>,
+    pub default_vm_image: Option<String>,
+    pub default_container_image: Option<String>,
+}
+
 /// What a backend needs to make one sandbox.
 #[derive(Clone, Debug)]
 pub struct CreateSpec {
@@ -85,6 +103,10 @@ pub struct CreateSpec {
     pub cpus: Option<u32>,
     pub mem_mib: Option<u32>,
     pub network: Option<String>,
+    /// Optional explicit OCI runtime override (e.g. `"krun"`, `"kata"`).
+    pub runtime: Option<String>,
+    /// Optional Incus-specific overrides (`.turnout.toml` + Hub global defaults).
+    pub incus: IncusOverrides,
 }
 
 #[async_trait::async_trait]
@@ -107,7 +129,7 @@ pub fn secret_names(kind: SandboxBackendKind) -> &'static [&'static str] {
         SandboxBackendKind::Incus | SandboxBackendKind::Oci => {
             &[secrets::INCUS_CLIENT_CERT, secrets::INCUS_CLIENT_KEY]
         }
-        SandboxBackendKind::Firecracker | SandboxBackendKind::Tart => &[],
+        SandboxBackendKind::Tart => &[],
     }
 }
 
@@ -124,10 +146,29 @@ pub fn normalize_settings(
     let bad = |e: serde_json::Error| ApiErr::BadRequest(format!("settings: {e}"));
     match kind {
         SandboxBackendKind::Incus => {
-            serde_json::to_value(serde_json::from_value::<IncusSettings>(v).map_err(bad)?)
+            let mut s = serde_json::from_value::<IncusSettings>(v).map_err(bad)?;
+            validate_incus_extra_config(&s.extra_config).map_err(ApiErr::BadRequest)?;
+            s.storage_pool = s
+                .storage_pool
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty());
+            s.cloud_init = s.cloud_init.filter(|c| !c.trim().is_empty());
+            if let Some(ci) = &s.cloud_init {
+                if ci.len() > 65_536 {
+                    return Err(ApiErr::BadRequest(
+                        "cloud_init must be 65536 bytes or fewer".into(),
+                    ));
+                }
+                if ci.bytes().any(|b| b == 0) {
+                    return Err(ApiErr::BadRequest(
+                        "cloud_init must not contain NUL bytes".into(),
+                    ));
+                }
+            }
+            serde_json::to_value(s)
         }
         SandboxBackendKind::Oci => {
-            let s = serde_json::from_value::<OciSettings>(v).map_err(bad)?;
+            let mut s = serde_json::from_value::<OciSettings>(v).map_err(bad)?;
             if let Some(n) = s
                 .network
                 .as_deref()
@@ -139,10 +180,20 @@ pub fn normalize_settings(
                     "network `{n}` is not allowed: sandboxes need their own network"
                 )));
             }
+            s.runtime = s
+                .runtime
+                .map(|r| r.trim().to_owned())
+                .filter(|r| !r.is_empty());
+            if let Some(rt) = &s.runtime
+                && rt
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            {
+                return Err(ApiErr::BadRequest(format!(
+                    "runtime `{rt}` contains invalid characters"
+                )));
+            }
             serde_json::to_value(s)
-        }
-        SandboxBackendKind::Firecracker => {
-            serde_json::to_value(serde_json::from_value::<FirecrackerSettings>(v).map_err(bad)?)
         }
         SandboxBackendKind::Tart => {
             serde_json::to_value(serde_json::from_value::<TartSettings>(v).map_err(bad)?)

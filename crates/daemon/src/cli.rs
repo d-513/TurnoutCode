@@ -73,7 +73,7 @@ pub struct JoinArgs {
     #[arg(long, value_name = "on|off", value_parser = turnout_protocol::layered::parse_switch)]
     pub run_chats: Option<bool>,
 
-    /// `off`: don't host built-in sandboxes (Firecracker, Podman/Docker) on this computer.
+    /// `off`: don't host built-in sandboxes (Podman/Docker, Tart) on this computer.
     #[arg(long, value_name = "on|off", value_parser = turnout_protocol::layered::parse_switch)]
     pub host_sandboxes: Option<bool>,
 

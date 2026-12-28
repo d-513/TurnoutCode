@@ -280,7 +280,7 @@ export const CodeRows = memo(function CodeRows({ path, rows, limit }: { path: st
         ),
       )}
       {shown.length < rows.length ? (
-        <button type="button" onClick={() => setAll(true)} className="mt-0.5 w-full px-3 py-1 text-left font-sans text-xs tracking-normal text-faint hover:text-fg pointer-coarse:min-h-11">
+        <button type="button" data-expand="" onClick={() => setAll(true)} className="mt-0.5 w-full px-3 py-1 text-left font-sans text-xs tracking-normal text-faint hover:text-fg pointer-coarse:min-h-11">
           Show all {rows.length} lines
         </button>
       ) : null}
@@ -320,7 +320,7 @@ function Output({
   const shown = cut ? (tail ? lines.slice(-TAIL) : lines.slice(0, TAIL)).join("\n") : text;
   const spans = useMemo(() => ansi(shown), [shown]);
   const more = cut ? (
-    <button type="button" onClick={() => setAll(true)} className="block w-full px-3 py-1 text-left font-sans text-xs text-faint hover:text-fg pointer-coarse:min-h-11">
+    <button type="button" data-expand="" onClick={() => setAll(true)} className="block w-full px-3 py-1 text-left font-sans text-xs text-faint hover:text-fg pointer-coarse:min-h-11">
       {tail ? `Show ${lines.length - TAIL} earlier lines` : `Show all ${lines.length} lines`}
     </button>
   ) : null;

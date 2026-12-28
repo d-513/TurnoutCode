@@ -1,21 +1,41 @@
 //! `executor` role: the **built-in** sandbox backends this computer runs itself (OCI containers
-//! with Podman or Docker, Firecracker microVMs). Connected backends (Incus, remote Docker/Podman)
-//! are driven by the Hub (`hub/src/sandboxes/`); a node only forwards bytes to them when it is a
-//! route (`StreamHeader::Forward`, [`forward`]).
+//! and KVM microVMs with Podman or Docker, and macOS VMs with Tart). Connected backends (Incus,
+//! remote Docker/Podman) are driven by the Hub (`hub/src/sandboxes/`); a node only forwards bytes
+//! to them when it is a route (`StreamHeader::Forward`, [`forward`]).
 
-pub mod firecracker;
 pub mod forward;
 pub mod oci;
 pub mod tart;
-pub mod uds;
 
 use crate::config::DaemonConfig;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use turnout_protocol::{
     ids::NodeId,
     model::NodeStatus,
     sandboxes::{BuiltInCapability, GuestBootstrap, SandboxBackendKind, SandboxCapabilities},
 };
+
+/// Find an executable on `$PATH`.
+pub fn which(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|p| is_executable(p))
+}
+
+fn is_executable(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
 
 /// Input for [`Executor::provision`]. The guest's `turnoutd` joins with `guest`.
 #[derive(Clone, Debug)]
@@ -28,6 +48,7 @@ pub struct ProvisionSpec {
     pub cpus: Option<u32>,
     pub mem_mib: Option<u32>,
     pub network: Option<String>,
+    pub runtime: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -84,10 +105,6 @@ pub async fn detect(cfg: &DaemonConfig) -> Detected {
         return Detected::default();
     }
     let mut out = Detected::default();
-    out.record(
-        SandboxBackendKind::Firecracker,
-        firecracker::FirecrackerProvider::detect(&cfg.state_dir()).await,
-    );
     out.record(SandboxBackendKind::Oci, oci::OciProvider::detect().await);
     #[cfg(target_os = "macos")]
     out.record(

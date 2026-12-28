@@ -157,14 +157,14 @@ describe("BranchGraph", () => {
     localStorage.clear();
     const { g } = sample();
     const runner = node().capabilities.runner;
-    const fc = [{ kind: "firecracker" as const, available: true, capabilities: { containers: false, vms: true }, detail: "/usr/bin/firecracker" }];
+    const ociVm = [{ kind: "oci" as const, available: true, capabilities: { containers: true, vms: true }, detail: "Podman (krun)" }];
     mockFetch({
       "GET /projects": () => [project()],
       "GET /nodes": () => [
-        node({ id: "srv", name: "server", capabilities: { runner: null, built_in: fc } }),
-        node({ id: "box", name: "box", isolation_tier: "sandboxed", sandbox_backend: "srv/firecracker" }),
+        node({ id: "srv", name: "server", capabilities: { runner: null, built_in: ociVm } }),
+        node({ id: "box", name: "box", isolation_tier: "sandboxed", sandbox_backend: "srv/oci" }),
         node({ id: "new", name: "starting", isolation_tier: "sandboxed", sandbox_backend: "lab", status: "provisioning", capabilities: { runner: null, built_in: [] } }),
-        node({ id: "pc", name: "pc", capabilities: { runner, built_in: fc } }),
+        node({ id: "pc", name: "pc", capabilities: { runner, built_in: ociVm } }),
         node({ id: "old", name: "old", status: "offline" }),
       ],
       "GET /projects/p1/graph": () => g,

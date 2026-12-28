@@ -73,6 +73,8 @@ pub struct AppState {
     pub desktops: crate::desktop::Desktops,
     /// What listens on each chat's ports; also the ports tunnels may reach.
     pub ports: crate::ports::Ports,
+    /// Chat-scoped ad-hoc background commands (`bg_start`…).
+    pub bg: crate::bg::BgRegistry,
     /// The commands running on nodes, with their output (`docs/Applications.md`).
     pub apps: crate::apps::Apps,
     /// The terminals on nodes (`protocol/src/terminals.rs`).
@@ -112,6 +114,7 @@ impl AppState {
             browsers: Default::default(),
             desktops: Default::default(),
             ports: Default::default(),
+            bg: Default::default(),
             apps: Default::default(),
             terminals: Default::default(),
             dashboards,

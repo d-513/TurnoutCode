@@ -185,6 +185,15 @@ impl Scheduler {
                 },
             );
         }
+        for block_id in self.state.bg.forget_node(node_id) {
+            self.state.emit_opt(
+                owner,
+                ServerEvent::BgCommandsChanged {
+                    block_id,
+                    commands: Vec::new(),
+                },
+            );
+        }
         let db = &self.state.db;
         match db::nodes::get(db, node_id).await {
             Ok(Some(n)) if n.status != NodeStatus::Destroying => {
@@ -493,6 +502,18 @@ impl Scheduler {
                 {
                     self.state
                         .emit_for_block(block_id, ServerEvent::PortsChanged { block_id, ports })
+                        .await;
+                }
+            }
+            DaemonEvent::BgCommands { block_id, commands } => {
+                if self.owns_block(node_id, block_id).await?
+                    && self.state.bg.set(block_id, node_id, commands.clone())
+                {
+                    self.state
+                        .emit_for_block(
+                            block_id,
+                            ServerEvent::BgCommandsChanged { block_id, commands },
+                        )
                         .await;
                 }
             }

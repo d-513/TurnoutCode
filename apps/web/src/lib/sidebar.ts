@@ -11,7 +11,7 @@
 // * "N settled" under a branch lists exactly its own settled chats; their subagents go with them.
 // * "Needs you" and "working" roll up from a chat and the subagents under it to the branch it is listed on, so a folded
 //   branch still says so. A settled family says nothing.
-import type { Block, BlockStatus, BranchLane } from "../bindings";
+import type { Block, BlockStatus, BranchLane, Node } from "../bindings";
 import { buildFamily, descendants, needsYouInFamily, shownBelow, type Family } from "./family";
 import { isArchived } from "./graph";
 
@@ -32,9 +32,12 @@ export type BranchNode = {
   listed: ReadonlySet<string>;
 };
 
-export type ProjectTree = { family: Family<Block>; branches: BranchNode[]; archived: BranchNode[] };
+export type ProjectTree = { family: Family<Block>; pinned: Block[]; branches: BranchNode[]; archived: BranchNode[] };
 
 const ts = (b: Block) => b.updated_at || b.created_at;
+const pinnedOrder = (a: Block, b: Block) => (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || ts(b) - ts(a);
+const chatOrder = (a: Block, b: Block) =>
+  Number(b.pinned_at != null) - Number(a.pinned_at != null) || (b.pinned_at ?? 0) - (a.pinned_at ?? 0) || ts(b) - ts(a);
 const BUSY: ReadonlySet<BlockStatus> = new Set(["running", "queued_for_lease", "needs_approval"]);
 
 /** A chat that says "needs you": its own question, a subagent's, or its family's pause. */
@@ -56,6 +59,7 @@ export function projectTree(o: {
   const family = buildFamily(o.chats);
   const lanes = new Map((o.lanes ?? []).map((l) => [l.branch, l]));
   const tops = o.chats.filter((c) => !family.parent.has(c.id));
+  const pinned = tops.filter((c) => c.pinned_at != null && !o.settled.has(c.id)).sort(pinnedOrder);
   const onBranch = new Map<string, Block[]>();
   for (const c of o.chats) onBranch.set(c.branch, [...(onBranch.get(c.branch) ?? []), c]);
   const ownChats = new Set(tops.map((c) => c.branch));
@@ -73,7 +77,7 @@ export function projectTree(o: {
 
   const nodes = [...names].filter(listed).map((branch): BranchNode => {
     const lane = lanes.get(branch);
-    const own = tops.filter((c) => c.branch === branch).sort((a, b) => ts(b) - ts(a));
+    const own = tops.filter((c) => c.branch === branch).sort(chatOrder);
     const live = own.filter((c) => !o.settled.has(c.id));
     const below = live.flatMap((c) => shownBelow(family, c.id).map((d) => d.block));
     return {
@@ -91,7 +95,7 @@ export function projectTree(o: {
   const gone = (n: BranchNode) =>
     !!o.lanes && !n.lane && n.branch !== o.current && n.branch !== o.defaultBranch && ![...n.chats, ...n.settled].some((c) => BUSY.has(c.status));
   const away = (n: BranchNode) => (!!n.lane && isArchived(n.lane)) || gone(n);
-  return { family, branches: nodes.filter((n) => !away(n)).sort(order), archived: nodes.filter(away).sort(order) };
+  return { family, pinned, branches: nodes.filter((n) => !away(n)).sort(order), archived: nodes.filter(away).sort(order) };
 }
 
 /**
@@ -101,4 +105,198 @@ export function projectTree(o: {
 export function unfolded(n: BranchNode, o: { current?: string; currentChat?: string | null; chosen?: boolean }): boolean {
   if (o.chosen !== undefined) return o.chosen;
   return n.branch === o.current || (!!o.currentChat && n.listed.has(o.currentChat)) || n.chats.length > 0;
+}
+
+// --- Grouping & filtering views ------------------------------------------------------------
+
+export type SidebarGroupBy = "branch" | "flat" | "status" | "agent" | "node";
+export type SidebarFilter = "all" | "active" | "needs_you";
+export type SidebarView = { groupBy: SidebarGroupBy; filter: SidebarFilter };
+
+export const DEFAULT_SIDEBAR_VIEW: SidebarView = { groupBy: "branch", filter: "all" };
+
+const GROUP_VALUES: readonly SidebarGroupBy[] = ["branch", "flat", "status", "agent", "node"];
+const FILTER_VALUES: readonly SidebarFilter[] = ["all", "active", "needs_you"];
+
+export function parseSidebarView(raw: string | null): SidebarView {
+  if (!raw) return DEFAULT_SIDEBAR_VIEW;
+  try {
+    const v = JSON.parse(raw) as Partial<SidebarView>;
+    return {
+      groupBy: GROUP_VALUES.includes(v.groupBy as SidebarGroupBy) ? (v.groupBy as SidebarGroupBy) : "branch",
+      filter: FILTER_VALUES.includes(v.filter as SidebarFilter) ? (v.filter as SidebarFilter) : "all",
+    };
+  } catch {
+    return DEFAULT_SIDEBAR_VIEW;
+  }
+}
+
+export function isDefaultSidebarView(v: SidebarView): boolean {
+  return v.groupBy === "branch" && v.filter === "all";
+}
+
+export const GROUP_LABEL: Record<SidebarGroupBy, string> = {
+  branch: "Branch",
+  flat: "Flat",
+  status: "Status",
+  agent: "Agent",
+  node: "Node",
+};
+
+export const FILTER_LABEL: Record<SidebarFilter, string> = {
+  all: "All chats",
+  active: "Active",
+  needs_you: "Needs you",
+};
+
+/** Compact label next to the section title when non-default (`null` in the default Branch / All view). */
+export function sidebarViewSummary(v: SidebarView): string | null {
+  const parts: string[] = [];
+  if (v.groupBy === "flat") parts.push("Flat");
+  else if (v.groupBy !== "branch") parts.push(`By ${GROUP_LABEL[v.groupBy].toLowerCase()}`);
+  if (v.filter !== "all") parts.push(FILTER_LABEL[v.filter]);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** Whether a chat (or one of its shown subagents) is currently working. */
+export function isWorking(family: Family<Block>, b: Block): boolean {
+  return b.status === "running" || b.status === "queued_for_lease" || shownBelow(family, b.id).some((d) => d.block.status === "running");
+}
+
+/** Whether a live chat matches the sidebar filter. */
+export function matchesFilter(family: Family<Block>, b: Block, filter: SidebarFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "needs_you") return needsYou(family, b);
+  return needsYou(family, b) || isWorking(family, b) || b.status === "failed";
+}
+
+/** Branches filtered by `filter` (returns `tree.branches` untouched when `filter === "all"`). */
+export function filterBranchNodes(tree: ProjectTree, filter: SidebarFilter): BranchNode[] {
+  if (filter === "all") return tree.branches;
+  const out: BranchNode[] = [];
+  for (const n of tree.branches) {
+    const chats = n.chats.filter((c) => matchesFilter(tree.family, c, filter));
+    if (!chats.length) continue;
+    out.push({ ...n, chats, settled: [] });
+  }
+  return out;
+}
+
+export type ChatGroup = {
+  id: string;
+  label: string;
+  kind: "status" | "agent" | "node";
+  /** Status bucket, harness kind, or `"host" | "sandbox" | "any"` for icon rendering. */
+  key: string;
+  chats: Block[];
+  needs: boolean;
+  working: boolean;
+  at: number;
+};
+
+/** Flat list of all unarchived top-level chats across branches, pinned first then newest first. */
+export function flatChats(tree: ProjectTree, filter: SidebarFilter): { chats: Block[]; settled: Block[] } {
+  const chats = tree.branches
+    .flatMap((n) => n.chats)
+    .filter((c) => matchesFilter(tree.family, c, filter))
+    .sort(chatOrder);
+  const settled = filter === "all" ? tree.branches.flatMap((n) => n.settled).sort((a, b) => ts(b) - ts(a)) : [];
+  return { chats, settled };
+}
+
+const STATUS_BUCKETS: readonly { id: string; label: string; key: string }[] = [
+  { id: "needs", label: "Needs you", key: "needs_approval" },
+  { id: "working", label: "Working", key: "running" },
+  { id: "failed", label: "Failed", key: "failed" },
+  { id: "ready", label: "Ready", key: "completed" },
+];
+
+/** Non-branch groupings (`status`, `agent`, `node`), preserving subagent families and hiding archived branches. */
+export function groupedChats(
+  tree: ProjectTree,
+  groupBy: Exclude<SidebarGroupBy, "branch" | "flat">,
+  filter: SidebarFilter,
+  nodes: readonly Node[] = [],
+): { groups: ChatGroup[]; settled: Block[] } {
+  const { chats, settled } = flatChats(tree, filter);
+  if (groupBy === "status") {
+    const map = new Map<string, Block[]>(STATUS_BUCKETS.map((b) => [b.id, []]));
+    for (const c of chats) {
+      const bucket = needsYou(tree.family, c)
+        ? "needs"
+        : isWorking(tree.family, c)
+          ? "working"
+          : c.status === "failed"
+            ? "failed"
+            : "ready";
+      map.get(bucket)!.push(c);
+    }
+    const groups: ChatGroup[] = [];
+    for (const b of STATUS_BUCKETS) {
+      const list = map.get(b.id)!;
+      if (!list.length) continue;
+      groups.push({
+        id: `status:${b.id}`,
+        label: b.label,
+        kind: "status",
+        key: b.key,
+        chats: list,
+        needs: b.id === "needs",
+        working: b.id === "working",
+        at: Math.max(...list.map(ts)),
+      });
+    }
+    return { groups, settled };
+  }
+
+  if (groupBy === "agent") {
+    const map = new Map<string, Block[]>();
+    for (const c of chats) map.set(c.harness, [...(map.get(c.harness) ?? []), c]);
+    const groups: ChatGroup[] = [...map.entries()]
+      .map(([harness, list]) => ({
+        id: `agent:${harness}`,
+        label: harness,
+        kind: "agent" as const,
+        key: harness,
+        chats: list,
+        needs: list.some((c) => needsYou(tree.family, c)),
+        working: list.some((c) => isWorking(tree.family, c)),
+        at: Math.max(...list.map(ts)),
+      }))
+      .sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
+    return { groups, settled };
+  }
+
+  // groupBy === "node"
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const leaseHolder = new Map<string, string>();
+  for (const n of tree.branches) {
+    if (n.lane?.lease?.holder_node_id) leaseHolder.set(n.branch, n.lane.lease.holder_node_id);
+  }
+  const map = new Map<string, { label: string; key: string; list: Block[] }>();
+  for (const c of chats) {
+    const nid = c.target_node_id ?? leaseHolder.get(c.branch) ?? null;
+    const node = nid ? nodeById.get(nid) : undefined;
+    const id = node ? node.id : "__unassigned__";
+    const entry = map.get(id) ?? {
+      label: node ? node.name : "Unassigned",
+      key: node ? (node.isolation_tier === "sandboxed" ? "sandbox" : "host") : "any",
+      list: [],
+    };
+    entry.list.push(c);
+    map.set(id, entry);
+  }
+  const groups: ChatGroup[] = [...map.entries()]
+    .map(([id, { label, key, list }]) => ({
+      id: `node:${id}`,
+      label,
+      kind: "node" as const,
+      key,
+      chats: list,
+      needs: list.some((c) => needsYou(tree.family, c)),
+      working: list.some((c) => isWorking(tree.family, c)),
+      at: Math.max(...list.map(ts)),
+    }))
+    .sort((a, b) => Number(a.key === "any") - Number(b.key === "any") || b.at - a.at || a.label.localeCompare(b.label));
+  return { groups, settled };
 }

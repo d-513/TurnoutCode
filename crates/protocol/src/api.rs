@@ -190,6 +190,10 @@ pub mod routes {
     pub const BLOCK_BROWSER: &str = "/blocks/{block_id}/browser";
     /// POST: stop what listens on a port of the chat (`HubRequest::StopPort`).
     pub const BLOCK_PORT_STOP: &str = "/blocks/{block_id}/ports/{port}/stop";
+    /// GET: tail output of a chat's background command (`?lines=200`).
+    pub const BLOCK_BG_OUTPUT: &str = "/blocks/{block_id}/bg/{bg_id}/output";
+    /// POST: stop a chat's background command (`bg_id` or `"all"`).
+    pub const BLOCK_BG_STOP: &str = "/blocks/{block_id}/bg/{bg_id}/stop";
     /// `GET`: the Application page of a project ([`crate::apps::ProjectApps`]).
     pub const PROJECT_APPS: &str = "/projects/{project_id}/apps";
     /// `POST`: start a command ([`crate::apps::StartAppRequest`]).
@@ -473,6 +477,9 @@ pub struct UpdateBlockRequest {
     pub use_browser: Option<bool>,
     #[serde(default)]
     pub use_desktop: Option<bool>,
+    /// `Some(true)` pins the chat, `Some(false)` unpins it, `None` leaves it unchanged.
+    #[serde(default)]
+    pub pinned: Option<bool>,
 }
 
 /// Tells `"field": null` (`Some(None)`) from a missing field (`None`, by `default`).
@@ -572,6 +579,9 @@ pub struct BlockDetail {
     pub ports: Option<crate::ports::ChatPorts>,
     /// The chat's screen, while one exists (kept in the Hub's memory only).
     pub desktop: Option<crate::desktop::DesktopState>,
+    /// The chat's ad-hoc background commands (`bg_start`…), kept in the Hub's memory only.
+    #[serde(default)]
+    pub bg_commands: Vec<crate::bg::BgCommand>,
 }
 
 /// Go back to an earlier message of the user: it, later ones and all that belongs to them leave
@@ -1371,6 +1381,23 @@ pub struct HubSettings {
     /// Auto-stop online sandboxes after this many idle minutes (`0` = never auto-stop).
     #[serde(default)]
     pub sandbox_idle_stop_mins: u32,
+    /// Global default OCI image (Docker / Podman / krun / kata) when `.turnout.toml` and backend
+    /// settings don't override it.
+    #[serde(default)]
+    pub sandbox_default_oci_image: Option<String>,
+    /// Global default Incus VM image (`images:fedora/45/cloud` when unset).
+    #[serde(default)]
+    pub sandbox_default_incus_vm_image: Option<String>,
+    /// Global default Incus container image (`images:fedora/45/cloud` when unset).
+    #[serde(default)]
+    pub sandbox_default_incus_container_image: Option<String>,
+    /// Global default `cloud-init.user-data` for Incus instances (overridable per backend and in
+    /// `.turnout.toml`).
+    #[serde(default)]
+    pub sandbox_default_incus_cloud_init: Option<String>,
+    /// Global default Tart VM image (`ghcr.io/cirruslabs/macos-sequoia-base:latest` when unset).
+    #[serde(default)]
+    pub sandbox_default_tart_image: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -1500,6 +1527,41 @@ pub struct UpdateHubSettingsRequest {
     /// `0` = never auto-stop idle sandboxes.
     #[serde(default)]
     pub sandbox_idle_stop_mins: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub sandbox_default_oci_image: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub sandbox_default_incus_vm_image: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub sandbox_default_incus_container_image: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub sandbox_default_incus_cloud_init: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[specta(optional, type = Option<String>)]
+    pub sandbox_default_tart_image: Option<Option<String>>,
 }
 
 /// An account on a Git host. The token is never sent back, only whether there is one.

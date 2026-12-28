@@ -8,17 +8,23 @@
 //   runs on, has none, and two anchors chosen differently would undo each other. We keep our own: the deepest element at
 //   the view's top edge, and where it was.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { DOWN_KEYS, hold, intendDown, intendUp, jump, keep, resized, scrolled, showJump, start, UP_KEYS, type Follow, type Metrics } from "../../lib/follow";
+import { bottom, DOWN_KEYS, hold, intendDown, intendUp, jump, keep, NEAR, resized, scrolled, showJump, start, UP_KEYS, withWrite, type Follow, type Metrics } from "../../lib/follow";
 
 type Anchor = { el: Element; at: number };
+type PendingExpand = { el: Element; at: number; wasFollowing: boolean };
 
-export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefObject<HTMLElement | null>, key: string) {
+export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefObject<HTMLElement | null>, key: string, followSignal = 0) {
   const s = useRef<Follow>(start());
   const anchor = useRef<Anchor | null>(null);
+  const pendingExpand = useRef<PendingExpand | null>(null);
   const height = useRef(0);
   const [jumpShown, setJump] = useState(false);
 
-  const metrics = (el: HTMLElement): Metrics => ({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight });
+  /** Clamp `top` to `[0, bottom]` so macOS rubber-band overscroll never poisons `s.top` or looks like an upward scroll. */
+  const metrics = (el: HTMLElement): Metrics => {
+    const max = Math.max(0, el.scrollHeight - el.clientHeight);
+    return { top: Math.max(0, Math.min(max, el.scrollTop)), height: el.scrollHeight, client: el.clientHeight };
+  };
   /** Write `to` (if any) and read back the browser's actual clamped `scrollTop` so fractional-DPR clamping never looks
    *  like a user scroll up, and a no-op write never leaves a stale `wrote` behind. */
   const apply = (el: HTMLElement, r: { next: Follow; to: number | null }): Follow => {
@@ -26,7 +32,8 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     const before = el.scrollTop;
     el.scrollTop = r.to;
     const actual = el.scrollTop;
-    return { ...r.next, top: actual, wrote: Math.abs(actual - before) > 0.01 ? actual : null };
+    const moved = Math.abs(actual - before) > 0.01;
+    return { ...r.next, top: actual, wrote: moved ? withWrite(s.current.wrote, actual) : s.current.wrote };
   };
   /** What is read now: the deepest element under the view's top edge (a paragraph rather than the whole reply). */
   const mark = (el: HTMLElement) => {
@@ -82,6 +89,36 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
       const m = metrics(el);
       const grew = m.height > height.current + 0.5;
       height.current = m.height;
+
+      const exp = pendingExpand.current;
+      if (exp) {
+        pendingExpand.current = null;
+        if (exp.wasFollowing && !s.current.held) {
+          // Reveal the newly opened tool body toward the bottom without scrolling the clicked header off the top.
+          const wantBottom = bottom(m);
+          const btnTop = exp.el.isConnected ? exp.el.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+          const maxForHeader = btnTop !== null ? m.top + Math.max(0, btnTop - 16) : wantBottom;
+          const clamped = Math.min(wantBottom, maxForHeader);
+          const remaining = wantBottom - clamped;
+          if (remaining <= NEAR) {
+            const next = apply(el, { next: { ...s.current, following: true, unseen: false }, to: wantBottom });
+            update(el, next);
+          } else {
+            const next = apply(el, { next: { ...s.current, following: false, unseen: false }, to: clamped });
+            update(el, next);
+            anchor.current = exp.el.isConnected ? { el: exp.el, at: exp.el.getBoundingClientRect().top - el.getBoundingClientRect().top } : null;
+          }
+          return;
+        }
+        // User expanded a tool while already scrolled up: keep the button pinned and don't mark as `unseen`.
+        const after = exp.el.isConnected ? exp.el.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+        const afterKeep = apply(el, keep(s.current, m, exp.at, after));
+        const r = resized(afterKeep, metrics(el), false);
+        update(el, apply(el, r));
+        mark(el);
+        return;
+      }
+
       if (s.current.following) {
         const r = resized(s.current, m, grew);
         update(el, apply(el, r));
@@ -105,6 +142,7 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     };
     const up = () => {
       release();
+      pendingExpand.current = null;
       update(el, intendUp(s.current, metrics(el)));
       mark(el);
     };
@@ -117,8 +155,8 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
       }
     };
     const onWheel = (e: WheelEvent) => {
-      if (e.deltaY < 0 && !innerScroll(e.target, el, -1)) up();
-      else if (e.deltaY > 0 && !innerScroll(e.target, el, 1)) down();
+      if (e.deltaY <= -2 && !innerScroll(e.target, el, -1)) up();
+      else if (e.deltaY >= 2 && !innerScroll(e.target, el, 1)) down();
     };
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
@@ -148,15 +186,24 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     const onPointerMove = (e: PointerEvent) => {
       if (s.current.held && (e.buttons & 1) === 0) release();
     };
-    // Opening a tool call (anything with `aria-expanded`) at the end must not scroll it away: what was pressed stays put.
+    // Opening a tool call (`aria-expanded="false"`) or inline expander (`[data-expand]`):
+    // - While following: reveal the newly opened body (clamped so the header stays in view) and stay following if it fits.
+    // - While scrolled up: pin the clicked button and don't flag its own growth as unseen.
+    // Closing (`aria-expanded="true"`) never detaches `following`.
     const onOpen = (e: Event) => {
-      const t = (e.target as Element | null)?.closest?.("[aria-expanded]");
+      const t = (e.target as Element | null)?.closest?.("[aria-expanded], [data-expand]");
       if (!t || !inner.contains(t)) return;
       const top = el.getBoundingClientRect().top;
       const at = t.getBoundingClientRect().top - top;
       if (at < 0) return;
-      if (s.current.following) s.current = { ...s.current, following: false };
-      anchor.current = { el: t, at };
+      const expanded = t.getAttribute("aria-expanded");
+      if (expanded === "true") {
+        // Collapsing: if scrolled up, keep this row anchored; if following, stay following.
+        if (!s.current.following) anchor.current = { el: t, at };
+        return;
+      }
+      pendingExpand.current = { el: t, at, wasFollowing: s.current.following };
+      if (!s.current.following) anchor.current = { el: t, at };
     };
 
     const snapIfFollowing = () => {
@@ -216,8 +263,14 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     const el = view.current;
     if (!el) return;
     anchor.current = null;
+    pendingExpand.current = null;
     update(el, apply(el, jump(s.current, metrics(el))));
   }, []);
+
+  // Sending a message jumps back to the end and resumes following.
+  useEffect(() => {
+    if (followSignal > 0) toEnd();
+  }, [followSignal, toEnd]);
 
   /** To an element (a pinned message), its top a little below the view's, no longer following. */
   const toElement = useCallback((target: HTMLElement) => {
@@ -226,7 +279,7 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     const margin = parseFloat(getComputedStyle(target).scrollMarginTop) || 0;
     const m = metrics(el);
     const to = Math.max(0, Math.min(m.height - m.client, m.top + target.getBoundingClientRect().top - el.getBoundingClientRect().top - margin));
-    const next = apply(el, { next: { ...s.current, following: false, wrote: to, top: to }, to });
+    const next = apply(el, { next: { ...s.current, following: false, wrote: withWrite(s.current.wrote, to), top: to }, to });
     update(el, next);
     mark(el);
   }, []);

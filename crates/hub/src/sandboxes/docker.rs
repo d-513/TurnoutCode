@@ -2,13 +2,15 @@
 //! (`podman.sock` or `/var/run/docker.sock`), `http(s)://host:2375`, or either through a
 //! computer (`via_node`).
 //!
-//! Uses the shared Fedora bootc base image (`localhost/turnout-sandbox:latest` by default) and
-//! the same guest bootstrap (`turnout_protocol::sandboxes::bootstrap_script`) as built-in OCI
-//! containers. Every container carries `dev.turnout.sandbox=1`; status, start, stop and destroy
-//! refuse containers without that label.
+//! Uses `registry.fedoraproject.org/fedora:45` by default (configurable globally, per backend, or
+//! per project via `.turnout.toml`) and the shared guest entrypoint
+//! (`turnout_protocol::sandboxes::container_script`). When an OCI microVM runtime (`krun` /
+//! `kata-runtime`) is configured or detected, it can also launch microVMs via `HostConfig.Runtime`.
+//! Every container carries `dev.turnout.sandbox=1`; status, start, stop and destroy refuse
+//! containers without that label.
 
 use super::{
-    CreateSpec, Problem, SandboxBackend,
+    CreateSpec, Problem, SandboxBackend, guest,
     incus::urlencode,
     route::{self, Endpoint, Http, Tls},
 };
@@ -23,15 +25,14 @@ use std::{
 use turnout_protocol::{
     model::NodeStatus,
     sandboxes::{
-        BackendRoute, DEFAULT_SANDBOX_OCI_IMAGE, ForwardTarget, GUEST_ENV_FILE, GUEST_PATH,
-        GuestBootstrap, GuestStart, OciSettings, SandboxBackendKind, SandboxCapabilities,
-        bootstrap_script, instance_name, parse_target, sanitize_label, secrets,
+        BackendRoute, DEFAULT_SANDBOX_OCI_IMAGE, ForwardTarget, GUEST_INJECTED_DIR, OciSettings,
+        SandboxBackendKind, SandboxCapabilities, container_script, instance_name, parse_target,
+        sanitize_label, secrets,
     },
 };
 
 pub const LABEL_SANDBOX: &str = "dev.turnout.sandbox";
 pub const LABEL_NODE: &str = "dev.turnout.node";
-const DONE_MARKER: &str = "/var/lib/turnout/.bootstrapped";
 const DEFAULT_CPUS: u32 = 2;
 const DEFAULT_MEM_MIB: u32 = 4096;
 const PIDS_LIMIT: i64 = 4096;
@@ -217,29 +218,83 @@ impl Conn {
         if status == 200 {
             return Ok(());
         }
-        let pull = format!("/images/create?fromImage={}", urlencode(image));
+        let (from_image, tag) = split_image_ref(image);
+        let pull = format!(
+            "/images/create?fromImage={}&tag={}",
+            urlencode(from_image),
+            urlencode(tag)
+        );
         let (status, bytes) = self.raw("POST", &pull, None, Some(PULL_TIMEOUT)).await?;
         if status >= 400 {
             let msg = String::from_utf8_lossy(&bytes);
             bail!(
-                "image `{image}` not found locally and could not be pulled (HTTP {status}: {}). \
-                 Build the shared Fedora bootc base with `make sandbox-image` or pick another image.",
+                "image `{image}` not found locally and could not be pulled (HTTP {status}: {})",
                 msg.trim()
             );
         }
         Ok(())
     }
 
-    async fn is_podman(&self) -> bool {
+    async fn is_podman(&self, info: Option<&Value>) -> bool {
         if let Ok(ver) = self.call("GET", "/version", None).await
             && version_is_podman(&ver)
         {
             return true;
         }
-        let Ok(info) = self.call("GET", "/info", None).await else {
-            return false;
+        info.is_some_and(info_is_podman)
+    }
+
+    /// Best-effort pre-start `turnoutd` injection into `/opt/turnout-injected/` so guests don't
+    /// even need `curl`/`wget`. Never touches `/opt/turnout` or `/etc/turnout/baked-daemon`, so
+    /// baked images always win. Errors or unsupported endpoints fall back to `container_script`.
+    async fn try_inject_daemon(&self, instance: &str, guest_daemon_dir: Option<&Path>, arch: &str) {
+        let Ok(tar) = guest::daemon_tar_prefixed(
+            guest_daemon_dir,
+            arch,
+            "opt/turnout-injected",
+            GUEST_INJECTED_DIR,
+        )
+        .await
+        else {
+            return;
         };
-        info_is_podman(&info)
+        let url = self.http.url(&format!(
+            "/containers/{}/archive?path=%2F",
+            urlencode(instance)
+        ));
+        match self
+            .http
+            .client
+            .put(url)
+            .header("Content-Type", "application/x-tar")
+            .body(tar.as_ref().clone())
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                tracing::debug!(
+                    instance,
+                    arch,
+                    "pre-injected turnoutd into /opt/turnout-injected"
+                );
+            }
+            Ok(resp) => {
+                tracing::debug!(
+                    instance,
+                    arch,
+                    status = resp.status().as_u16(),
+                    "skipping pre-injected turnoutd archive upload (will fall back to guest bootstrap)"
+                );
+            }
+            Err(e) => {
+                tracing::debug!(
+                    instance,
+                    arch,
+                    error = %e,
+                    "skipping pre-injected turnoutd archive upload (will fall back to guest bootstrap)"
+                );
+            }
+        }
     }
 }
 
@@ -261,18 +316,53 @@ impl SandboxBackend for Docker {
                 String::from_utf8_lossy(&bytes).trim()
             )));
         }
+        let mut vms = self
+            .settings
+            .runtime
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|r| !r.is_empty());
+        if !vms
+            && let Ok(info) = c.call("GET", "/info", None).await
+            && detect_vm_runtime(&info).is_some()
+        {
+            vms = true;
+        }
         Ok(SandboxCapabilities {
             containers: true,
-            vms: false,
+            vms,
         })
     }
 
     async fn create(&self, spec: &CreateSpec) -> anyhow::Result<String> {
-        if spec.vm == Some(true) {
-            bail!("containers only: Docker / Podman can't make virtual machines");
-        }
         spec.guest.env_vars().map_err(|e| anyhow!(e))?;
         let c = self.conn().await?;
+        let info = c.call("GET", "/info", None).await.ok();
+        let runtime = spec
+            .runtime
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                self.settings
+                    .runtime
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                (spec.vm == Some(true))
+                    .then(|| info.as_ref().and_then(detect_vm_runtime))
+                    .flatten()
+            });
+        if spec.vm == Some(true) && runtime.is_none() {
+            bail!(
+                "OCI microVMs require a configured runtime (e.g. `krun` or `kata-runtime`) \
+                 in backend settings or `.turnout.toml` [sandbox.oci]"
+            );
+        }
         let image = spec
             .template
             .as_deref()
@@ -288,19 +378,30 @@ impl SandboxBackend for Docker {
             .unwrap_or(DEFAULT_SANDBOX_OCI_IMAGE);
         c.ensure_image(image).await?;
         let name = instance_name(&spec.name, spec.child);
-        let podman = c.is_podman().await;
+        let podman = c.is_podman(info.as_ref()).await;
         let mut guest = spec.guest.clone();
         if c.local_socket {
             guest.hub_url = rewrite_loopback_hub_url(&guest.hub_url, podman);
         }
-        let script = container_script(&guest)?;
-        let body = create_body(spec, &self.settings, image, &script, podman);
+        let script = container_script(&guest).map_err(|e| anyhow!(e))?;
+        let body = create_body(
+            spec,
+            &self.settings,
+            image,
+            &script,
+            podman,
+            runtime.as_deref(),
+        );
         c.call(
             "POST",
             &format!("/containers/create?name={}", urlencode(&name)),
             Some(&body),
         )
         .await?;
+        if let Some(arch) = info.as_ref().and_then(engine_arch) {
+            c.try_inject_daemon(&name, self.state.config.guest_daemon_dir.as_deref(), arch)
+                .await;
+        }
         if let Err(e) = c
             .call(
                 "POST",
@@ -319,7 +420,13 @@ impl SandboxBackend for Docker {
                 .await;
             return Err(e.context(format!("starting container {name}")));
         }
-        tracing::info!(instance = %name, child = %spec.child, %image, "connected OCI container started");
+        tracing::info!(
+            instance = %name,
+            child = %spec.child,
+            %image,
+            runtime = runtime.as_deref().unwrap_or("default"),
+            "connected OCI sandbox started"
+        );
         Ok(name)
     }
 
@@ -402,31 +509,57 @@ impl SandboxBackend for Docker {
     }
 }
 
-/// Container entrypoint script: writes the env file, runs `bootstrap_script` once, then execs `turnoutd`.
-pub fn container_script(guest: &GuestBootstrap) -> anyhow::Result<String> {
-    let env = guest.env_file().map_err(|e| anyhow!(e))?;
-    let setup = bootstrap_script(guest, GuestStart::Caller);
-    Ok(format!(
-        r#"set -e
-export PATH="{GUEST_PATH}:$PATH"
-mkdir -p /etc/turnout /run/turnout /var/lib/turnout
-chmod 700 /run/turnout /etc/turnout
-cat > {GUEST_ENV_FILE} <<'TURNOUT_ENV_END'
-{env}TURNOUT_ENV_END
-chmod 600 {GUEST_ENV_FILE}
-if [ ! -e {DONE_MARKER} ]; then
-  if ! ( {setup} ); then
-    echo "turnout: setting up the sandbox failed; trying again in 30 s" >&2
-    sleep 30
-    exit 1
-  fi
-  touch {DONE_MARKER}
-fi
-set -a; . {GUEST_ENV_FILE}; set +a
-export HOME=/root IS_SANDBOX=1 RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
-exec /usr/local/bin/turnoutd --host-sandboxes off
-"#
-    ))
+/// Split an OCI image reference into `(fromImage, tag_or_digest)` for `POST /images/create`.
+/// Handles registry ports (`localhost:5000/repo:tag`), untagged refs (defaults to `"latest"`),
+/// and `@digest` refs (`repo@sha256:...` or `repo:tag@sha256:...`).
+pub(crate) fn split_image_ref(image: &str) -> (&str, &str) {
+    let image = image.trim();
+    if let Some((before_at, digest)) = image.split_once('@') {
+        let repo = match before_at.rfind(':') {
+            Some(colon) if before_at.rfind('/').is_none_or(|slash| colon > slash) => {
+                &before_at[..colon]
+            }
+            _ => before_at,
+        };
+        return (repo, digest);
+    }
+    match image.rfind(':') {
+        Some(colon) if image.rfind('/').is_none_or(|slash| colon > slash) => {
+            (&image[..colon], &image[colon + 1..])
+        }
+        _ => (image, "latest"),
+    }
+}
+
+fn detect_vm_runtime(info: &Value) -> Option<String> {
+    if let Some(runtimes) = info.get("Runtimes").and_then(Value::as_object) {
+        if runtimes.contains_key("krun") {
+            return Some("krun".into());
+        }
+        if let Some(k) = runtimes.keys().find(|k| k.contains("kata")) {
+            return Some(k.clone());
+        }
+    }
+    if let Some(rt) = info
+        .pointer("/host/ociRuntime/name")
+        .and_then(Value::as_str)
+        && (rt == "krun" || rt.contains("kata"))
+    {
+        return Some(rt.to_owned());
+    }
+    None
+}
+
+fn engine_arch(info: &Value) -> Option<&'static str> {
+    let raw = info
+        .get("Architecture")
+        .and_then(Value::as_str)
+        .or_else(|| info.pointer("/host/arch").and_then(Value::as_str))?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "x86_64" | "amd64" => Some("x86_64"),
+        "aarch64" | "arm64" => Some("aarch64"),
+        _ => None,
+    }
 }
 
 pub(crate) fn create_body(
@@ -435,6 +568,7 @@ pub(crate) fn create_body(
     image: &str,
     script: &str,
     podman: bool,
+    runtime: Option<&str>,
 ) -> Value {
     let hostname = {
         let h = sanitize_label(&spec.name);
@@ -466,6 +600,9 @@ pub(crate) fn create_body(
         .filter(|n| !n.is_empty())
     {
         host_config["NetworkMode"] = json!(net);
+    }
+    if let Some(rt) = runtime.map(str::trim).filter(|r| !r.is_empty()) {
+        host_config["Runtime"] = json!(rt);
     }
     json!({
         "Hostname": hostname,
@@ -564,7 +701,8 @@ fn resolve_socket() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use turnout_protocol::ids::NodeId;
+    use crate::sandboxes::IncusOverrides;
+    use turnout_protocol::{ids::NodeId, sandboxes::GuestBootstrap};
 
     fn spec() -> CreateSpec {
         CreateSpec {
@@ -583,30 +721,99 @@ mod tests {
             cpus: None,
             mem_mib: None,
             network: None,
+            runtime: None,
+            incus: IncusOverrides::default(),
         }
     }
 
     #[test]
-    fn create_body_applies_limits_and_labels() {
+    fn create_body_applies_limits_runtime_and_labels() {
         let s = OciSettings {
             cpus: Some(4),
             mem_mib: Some(8192),
             network: Some("turnout-net".into()),
             ..Default::default()
         };
-        let b = create_body(&spec(), &s, DEFAULT_SANDBOX_OCI_IMAGE, "echo hi", false);
+        let b = create_body(
+            &spec(),
+            &s,
+            DEFAULT_SANDBOX_OCI_IMAGE,
+            "echo hi",
+            false,
+            Some("krun"),
+        );
         assert_eq!(b["Image"], DEFAULT_SANDBOX_OCI_IMAGE);
         assert_eq!(b["Labels"][LABEL_SANDBOX], "1");
         assert_eq!(b["HostConfig"]["NanoCpus"], 4_000_000_000i64);
         assert_eq!(b["HostConfig"]["Memory"], 8192i64 * 1024 * 1024);
         assert_eq!(b["HostConfig"]["NetworkMode"], "turnout-net");
+        assert_eq!(b["HostConfig"]["Runtime"], "krun");
         assert_eq!(b["HostConfig"]["Init"], true);
         assert_eq!(
             b["HostConfig"]["ExtraHosts"],
             json!(["host.docker.internal:host-gateway"])
         );
-        let bp = create_body(&spec(), &s, DEFAULT_SANDBOX_OCI_IMAGE, "echo hi", true);
+        let bp = create_body(
+            &spec(),
+            &s,
+            DEFAULT_SANDBOX_OCI_IMAGE,
+            "echo hi",
+            true,
+            None,
+        );
         assert!(bp["HostConfig"].get("ExtraHosts").is_none());
+        assert!(bp["HostConfig"].get("Runtime").is_none());
+    }
+
+    #[test]
+    fn splits_oci_image_refs_for_pull() {
+        assert_eq!(
+            split_image_ref("registry.fedoraproject.org/fedora:45"),
+            ("registry.fedoraproject.org/fedora", "45")
+        );
+        assert_eq!(
+            split_image_ref("localhost:5000/repo:tag"),
+            ("localhost:5000/repo", "tag")
+        );
+        assert_eq!(
+            split_image_ref("localhost:5000/repo"),
+            ("localhost:5000/repo", "latest")
+        );
+        assert_eq!(split_image_ref("fedora"), ("fedora", "latest"));
+        assert_eq!(split_image_ref("fedora:45"), ("fedora", "45"));
+        assert_eq!(
+            split_image_ref("ghcr.io/owner/img@sha256:deadbeef"),
+            ("ghcr.io/owner/img", "sha256:deadbeef")
+        );
+        assert_eq!(
+            split_image_ref("localhost:5000/owner/img:v1@sha256:deadbeef"),
+            ("localhost:5000/owner/img", "sha256:deadbeef")
+        );
+    }
+
+    #[test]
+    fn detects_vm_runtime_and_arch_from_info() {
+        assert_eq!(
+            detect_vm_runtime(&json!({"Runtimes": {"runc": {}, "krun": {}}})).as_deref(),
+            Some("krun")
+        );
+        assert_eq!(
+            detect_vm_runtime(&json!({"Runtimes": {"runc": {}, "kata-runtime": {}}})).as_deref(),
+            Some("kata-runtime")
+        );
+        assert_eq!(
+            detect_vm_runtime(&json!({"host": {"ociRuntime": {"name": "krun"}}})).as_deref(),
+            Some("krun")
+        );
+        assert!(detect_vm_runtime(&json!({"Runtimes": {"runc": {}}})).is_none());
+        assert_eq!(
+            engine_arch(&json!({"Architecture": "x86_64"})),
+            Some("x86_64")
+        );
+        assert_eq!(
+            engine_arch(&json!({"host": {"arch": "arm64"}})),
+            Some("aarch64")
+        );
     }
 
     #[test]

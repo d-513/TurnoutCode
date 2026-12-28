@@ -2,7 +2,7 @@
 //!
 //! One binary, two composable roles over one outbound iroh connection:
 //! * **runner** (`runner::*`): workspaces, Git/CAS sync, ACP harnesses, PTYs, tunnels.
-//! * **executor** (`executor::*`): sandboxes this computer runs itself (Firecracker), and
+//! * **executor** (`executor::*`): sandboxes this computer runs itself (Podman/Docker, Tart), and
 //!   forwarding to Incus / Docker / Podman APIs the Hub drives through this computer (`forward`).
 //!
 //! Also a library: the Tauri desktop app decides with [`attach`] whether to use a running
@@ -24,7 +24,7 @@
 //! | `agent_config` | W4    | find/read known agent dotfiles for import into Hub profiles  |
 //! | `node`         | W4    | routes HubRequests/streams to runner + executor; IPC status  |
 //! | `runner::*`    | W4    | workspace, acp, pty, git_proxy, cas_sync, tunnels, profile   |
-//! | `executor::*`  | W1    | `Executor` trait + firecracker, `forward` (route to APIs)    |
+//! | `executor::*`  | W1    | `Executor` trait + oci, tart, `forward` (route to APIs)      |
 
 pub mod agent_config;
 pub mod attach;

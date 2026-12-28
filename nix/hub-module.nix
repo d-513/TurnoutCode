@@ -30,6 +30,21 @@ let
       hub_iroh_advertise_addrs = cfg.irohAdvertiseAddrs;
     }
     // lib.optionalAttrs (cfg.guestUrl != null) { hub_guest_url = cfg.guestUrl; }
+    // lib.optionalAttrs (cfg.sandboxDefaultOciImage != null) {
+      sandbox_default_oci_image = cfg.sandboxDefaultOciImage;
+    }
+    // lib.optionalAttrs (cfg.sandboxDefaultIncusVmImage != null) {
+      sandbox_default_incus_vm_image = cfg.sandboxDefaultIncusVmImage;
+    }
+    // lib.optionalAttrs (cfg.sandboxDefaultIncusContainerImage != null) {
+      sandbox_default_incus_container_image = cfg.sandboxDefaultIncusContainerImage;
+    }
+    // lib.optionalAttrs (cfg.sandboxDefaultIncusCloudInit != null) {
+      sandbox_default_incus_cloud_init = cfg.sandboxDefaultIncusCloudInit;
+    }
+    // lib.optionalAttrs (cfg.sandboxDefaultTartImage != null) {
+      sandbox_default_tart_image = cfg.sandboxDefaultTartImage;
+    }
     // lib.optionalAttrs (cfg.oidc.issuer != null) (
       {
         oidc_issuer = cfg.oidc.issuer;
@@ -275,7 +290,60 @@ in
       type = types.nullOr types.str;
       default = null;
       example = "http://10.0.0.1:7878";
-      description = "Address sandboxes (Incus, Docker/Podman, Firecracker) reach the Hub at, when not the listen address.";
+      description = "Address sandboxes (Incus, Docker/Podman, Tart) reach the Hub at, when not the listen address.";
+    };
+
+    sandboxDefaultOciImage = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "registry.fedoraproject.org/fedora:45";
+      description = ''
+        Default OCI image for Podman/Docker containers and krun/kata microVMs
+        (`sandbox_default_oci_image` / `TURNOUT_SANDBOX_DEFAULT_OCI_IMAGE`).
+        Null: `registry.fedoraproject.org/fedora:45`.
+      '';
+    };
+
+    sandboxDefaultIncusVmImage = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "images:fedora/45/cloud";
+      description = ''
+        Default Incus VM image (`sandbox_default_incus_vm_image` / `TURNOUT_SANDBOX_DEFAULT_INCUS_VM_IMAGE`).
+        Null: `images:fedora/45/cloud`.
+      '';
+    };
+
+    sandboxDefaultIncusContainerImage = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "images:fedora/45/cloud";
+      description = ''
+        Default Incus container image (`sandbox_default_incus_container_image` /
+        `TURNOUT_SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE`). Accepts Incus aliases or OCI refs.
+        Null: `images:fedora/45/cloud`.
+      '';
+    };
+
+    sandboxDefaultIncusCloudInit = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "#cloud-config\npackages:\n  - git\n  - ripgrep\n";
+      description = ''
+        Default `cloud-init.user-data` passed to newly provisioned Incus sandboxes
+        (`sandbox_default_incus_cloud_init` / `TURNOUT_SANDBOX_DEFAULT_INCUS_CLOUD_INIT`).
+        Per-backend settings and `.turnout.toml` `[sandbox.incus] cloud_init` override this.
+      '';
+    };
+
+    sandboxDefaultTartImage = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
+      description = ''
+        Default Tart macOS VM base image (`sandbox_default_tart_image` / `TURNOUT_SANDBOX_DEFAULT_TART_IMAGE`).
+        Null: `ghcr.io/cirruslabs/macos-sequoia-base:latest`.
+      '';
     };
 
     settings = mkOption {

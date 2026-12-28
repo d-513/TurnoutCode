@@ -275,6 +275,7 @@ impl Scheduler {
             lines_deleted: 0,
             created_at: now,
             updated_at: now,
+            pinned_at: None,
             work: None,
             reconciling: false,
             task: None,
@@ -515,6 +516,37 @@ impl Scheduler {
             Err(e) if e.code == codes::NOT_FOUND => Err(ApiErr::NotFound(
                 "nothing listens on that port any more".into(),
             )),
+            Err(e) => Err(ApiErr::NodeOffline(e.message)),
+        }
+    }
+
+    pub async fn bg_output(
+        &self,
+        block_id: BlockId,
+        node: NodeId,
+        id: String,
+        lines: u32,
+    ) -> ApiResult<String> {
+        let req = HubRequest::BgOutput {
+            block_id,
+            id,
+            lines,
+        };
+        match self.dispatch.request(node, req).await {
+            Ok(turnout_protocol::rpc::DaemonResponse::BgOutput { output }) => Ok(output),
+            Ok(other) => Err(ApiErr::Internal(anyhow::anyhow!(
+                "unexpected BgOutput response: {other:?}"
+            ))),
+            Err(e) if e.code == codes::NOT_FOUND => Err(ApiErr::NotFound(e.message)),
+            Err(e) => Err(ApiErr::NodeOffline(e.message)),
+        }
+    }
+
+    pub async fn bg_stop(&self, block_id: BlockId, node: NodeId, id: String) -> ApiResult<()> {
+        let req = HubRequest::BgStop { block_id, id };
+        match self.dispatch.request(node, req).await {
+            Ok(_) => Ok(()),
+            Err(e) if e.code == codes::NOT_FOUND => Err(ApiErr::NotFound(e.message)),
             Err(e) => Err(ApiErr::NodeOffline(e.message)),
         }
     }

@@ -49,6 +49,7 @@ export function EventStream({
   tail,
   task,
   outcomes,
+  followSignal = 0,
 }: {
   projectId: ProjectId;
   blockId: BlockId;
@@ -77,12 +78,14 @@ export function EventStream({
   task?: Task | null;
   /** What its steps came to, each shown after the last item of its turn. */
   outcomes?: Outcome[];
+  /** Incremented when the user sends a prompt, jumping back to the end and resuming follow. */
+  followSignal?: number;
 }) {
   const view = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
   // Follows the end while the user is there; holds still when they are not (`useFollow`, `lib/follow.ts`).
-  const { jumpShown, toEnd, toElement } = useFollow(view, content, blockId);
+  const { jumpShown, toEnd, toElement } = useFollow(view, content, blockId, followSignal);
 
   const rows = useMemo(() => layout(items, blockId), [items, blockId]);
   const pinned = useMemo(() => {

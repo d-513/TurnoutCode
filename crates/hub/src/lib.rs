@@ -31,6 +31,7 @@ pub mod api;
 pub mod apps;
 pub mod artifacts;
 pub mod auth;
+pub mod bg;
 pub mod branches;
 pub mod browser;
 pub mod code;

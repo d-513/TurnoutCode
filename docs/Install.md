@@ -85,7 +85,7 @@ programs.turnout-desktop = {
     nodeName = "laptop";
     codeRoot = "~/code";
     runChats = true;                 # run chats here
-    hostSandboxes = false;           # no built-in sandboxes (Firecracker, containers) here
+    hostSandboxes = false;           # no built-in sandboxes (containers, krun/kata microVMs) here
     isolateNetwork = false;          # a network per chat (bubblewrap + passt)
     extraPackages = [ pkgs.claude-code pkgs.nodejs ];   # agent CLIs and tools the chats use
     # Language servers for the Code page (this daemon and the app's own). Default: the packages' set
@@ -93,7 +93,7 @@ programs.turnout-desktop = {
     # repo's Nix environment or on PATH wins. [ ] = none.
     languageServers = turnout.packages.${pkgs.system}.turnout-language-servers.servers ++ [ pkgs.clang-tools ];
     environmentFile = "%h/.config/turnout/daemon.env";  # TURNOUT_API_TOKEN=... (auto-enrol)
-    settings = { fc_vcpus = 4; };    # any other node option (CONFIG.md), as a node.toml
+    settings = { oci_cpus = 4; };    # any other node option (CONFIG.md), as a node.toml
   };
 };
 ```

@@ -84,6 +84,16 @@ describe("rankPalette with a query", () => {
     expect(ids(rankPalette([items[0]], "login", []))).toEqual(["s"]);
   });
 
+  it("ranks pinned chats ahead of ordinary idle chats", () => {
+    const items = [
+      chat("idle", "Refactor auth", { at: 100 }),
+      chat("pin", "Pinned auth", { pinned: true, at: 10 }),
+      chat("run", "Running auth", { status: "running", at: 5 }),
+    ];
+    expect(ids(rankPalette(items, "", []))).toEqual(["run", "pin", "idle"]);
+    expect(ids(rankPalette([items[0], items[1]], "auth", []))).toEqual(["pin", "idle"]);
+  });
+
   it("raises recent things and breaks ties by time", () => {
     const items = [chat("a", "Login form", { at: 1 }), chat("b", "Login page", { at: 5 }), chat("c", "Login api", { at: 3 })];
     expect(ids(rankPalette(items, "login", []))).toEqual(["b", "c", "a"]);

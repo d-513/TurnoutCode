@@ -35,6 +35,7 @@ export function Composer({
   writing,
   canSteer,
   onEditLast,
+  onSent,
   next,
 }: {
   detail: BlockDetail;
@@ -46,6 +47,8 @@ export function Composer({
   canSteer: boolean;
   /** Undefined: there is no message to edit. */
   onEditLast?: () => void;
+  /** Called right after a prompt is sent so the conversation jumps back to the end. */
+  onSent?: () => void;
   /** The natural next move of the last step (`lib/steps.ts::nextMove`). */
   next?: Chosen | null;
 }) {
@@ -117,6 +120,7 @@ export function Composer({
     }
     const ev = await sendPrompt(b.id, withQuotes(quotes, said), attachments, step ? stepRequest(step, plan) : null);
     changeDraft(b.id, { text: "", quotes: [], attachments: [], uploads: [], step: null });
+    onSent?.();
     // If it can't go now it keeps waiting, and the Hub says why.
     if (now) await steerMessage(b.id, ev.id).catch(() => {});
   };

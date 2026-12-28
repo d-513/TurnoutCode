@@ -7,7 +7,7 @@ import { Button, CopyButton, cx, ErrorLine, Modal } from "../../components/ui";
 import { CheckboxCard, Field, RadioCards, Select, TextField } from "../../components/form";
 import { IconClock, IconTerminal } from "../../components/icons";
 import { joinCommand, type NodeRolesChoice } from "../../lib/join";
-import { DEFAULT_INCUS_CONTAINER_IMAGE, DEFAULT_INCUS_VM_IMAGE, DEFAULT_OCI_IMAGE } from "./backendForm";
+import { DEFAULT_INCUS_CONTAINER_IMAGE, DEFAULT_INCUS_VM_IMAGE, DEFAULT_OCI_IMAGE, DEFAULT_TART_IMAGE } from "./backendForm";
 
 /** Terminal-style block with a copy button. */
 function CommandBlock({ command, testId }: { command: string; testId?: string }) {
@@ -116,7 +116,7 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
             />
             <CheckboxCard
               title="Run built-in sandboxes on it"
-              description="Sandboxes Turnout runs itself on this computer: Docker / Podman containers and Firecracker microVMs (needs KVM). For Incus or remote Docker/Podman, connect them under Sandbox Providers."
+              description="Sandboxes Turnout runs itself on this computer: Docker / Podman containers & KVM microVMs, or Tart macOS VMs. For Incus or remote Docker/Podman, connect them under Sandbox Providers."
               checked={roles.executors}
               onValue={(executors) => setRoles((r) => ({ ...r, executors }))}
             />
@@ -130,7 +130,7 @@ export function JoinTokenModal({ roles: initial, onClose }: { roles: NodeRolesCh
   );
 }
 
-/** A new sandbox on one backend, optionally scoped to a project (opinionated default: 1 per project, with Fedora bootc VMs on Incus). */
+/** A new sandbox on one backend, optionally scoped to a project (opinionated default: 1 per project, with VMs on Incus). */
 export function ProvisionModal({
   backend,
   projects = [],
@@ -146,8 +146,12 @@ export function ProvisionModal({
 }) {
   const caps = backend.capabilities;
   const both = caps.containers && caps.vms;
+  const settings = backend.settings as Record<string, unknown> | undefined;
   const defaultVm =
-    caps.vms && (!caps.containers || (backend.kind === "incus" && (backend.settings as Record<string, unknown> | undefined)?.default_vm !== false));
+    caps.vms &&
+    (!caps.containers ||
+      (backend.kind === "incus" && settings?.default_vm !== false) ||
+      (backend.kind === "oci" && settings?.default_vm === true));
   const [vm, setVm] = useState(defaultVm);
   const [projectId, setProjectId] = useState<string>(defaultProjectId ?? "");
   const [name, setName] = useState("");
@@ -200,10 +204,17 @@ export function ProvisionModal({
               label="Kind"
               value={vm ? "vm" : "container"}
               onChange={(v) => setVm(v === "vm")}
-              options={[
-                { value: "vm", title: "Fedora bootc VM", description: "Own kernel, full isolation, pre-baked dev & agent tools." },
-                { value: "container", title: "Container", description: "Starts fast, shares the server's kernel, reuses the Fedora bootc base." },
-              ]}
+              options={
+                backend.kind === "oci"
+                  ? [
+                      { value: "vm", title: "KVM microVM", description: "Own kernel via krun / kata-runtime from the same OCI image." },
+                      { value: "container", title: "Container", description: "Starts fast, shares the host kernel." },
+                    ]
+                  : [
+                      { value: "vm", title: "Virtual machine", description: "Own kernel, full isolation." },
+                      { value: "container", title: "Container", description: "Starts fast, shares the server's kernel." },
+                    ]
+              }
             />
           </Field>
         ) : null}
@@ -224,7 +235,7 @@ export function ProvisionModal({
         <Field label="Name" optional={!!projectId} hint={projectId ? "Leave empty to auto-name after the project (e.g. my-app, my-app-2)." : undefined}>
           <TextField autoFocus placeholder={projectId ? "Auto-named from project" : "sandbox-1"} autoComplete="off" spellCheck={false} value={name} onValue={setName} />
         </Field>
-        <Field label={kind.label} optional hint="Empty: the backend's Fedora bootc default.">
+        <Field label={kind.label} optional hint="Empty: uses .turnout.toml, backend, or Hub default.">
           <TextField mono placeholder={vm ? kind.vmPlaceholder : kind.placeholder} value={template} onValue={setTemplate} />
         </Field>
       </form>
@@ -235,7 +246,6 @@ export function ProvisionModal({
 const GENERIC = { label: "Image", placeholder: "", vmPlaceholder: "" };
 const KIND_TEXT: Partial<Record<string, { label: string; placeholder: string; vmPlaceholder: string }>> = {
   incus: { label: "Image", placeholder: DEFAULT_INCUS_CONTAINER_IMAGE, vmPlaceholder: DEFAULT_INCUS_VM_IMAGE },
-  firecracker: { label: "Root disk image", placeholder: "/var/lib/turnout/rootfs.ext4", vmPlaceholder: "/var/lib/turnout/rootfs.ext4" },
-  tart: { label: "Base VM image", placeholder: "ghcr.io/cirruslabs/macos-sequoia-base:latest", vmPlaceholder: "ghcr.io/cirruslabs/macos-sequoia-base:latest" },
+  tart: { label: "Base VM image", placeholder: DEFAULT_TART_IMAGE, vmPlaceholder: DEFAULT_TART_IMAGE },
   oci: { label: "Image", placeholder: DEFAULT_OCI_IMAGE, vmPlaceholder: DEFAULT_OCI_IMAGE },
 };

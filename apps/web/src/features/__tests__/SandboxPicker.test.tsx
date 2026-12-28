@@ -17,7 +17,7 @@ const incus: SandboxBackend = {
   name: "local-incus",
   kind: "incus",
   family: "connected",
-  description: "Fedora bootc VMs and containers",
+  description: "VMs and containers",
   route: { kind: "direct" },
   host_node: null,
   status: "ok",
@@ -34,7 +34,7 @@ const podman: SandboxBackend = {
   name: "Docker / Podman on sz-pc",
   kind: "oci",
   family: "built_in",
-  description: "Containers using the shared Fedora bootc base",
+  description: "OCI containers and KVM microVMs",
   route: null,
   host_node: "pc",
   status: "ok",
@@ -136,5 +136,103 @@ describe("NodeSelector", () => {
       }),
     );
     expect(onChange).toHaveBeenCalledWith({ kind: "node", nodeId: "vm-p1-2" });
+  });
+
+  it("supports OCI microVMs when host advertises VM capability and respects default_vm", async () => {
+    const p1 = project({ id: "p1", name: "TurnoutCode" });
+    const pc = node({ id: "pc", name: "sz-pc" });
+    const ociMicroVm: SandboxBackend = {
+      ...podman,
+      id: "pc/oci-krun",
+      name: "Podman (krun) on sz-pc",
+      capabilities: { containers: true, vms: true },
+      settings: { default_vm: true, runtime: "krun" },
+    };
+    const ociDefaultContainer: SandboxBackend = {
+      ...podman,
+      id: "pc/oci-both",
+      name: "Podman (mixed) on sz-pc",
+      capabilities: { containers: true, vms: true },
+      settings: { default_vm: false },
+    };
+
+    render(
+      <NodeSelector
+        project={p1}
+        nodes={[pc]}
+        backends={[ociMicroVm, ociDefaultContainer]}
+        value={{ kind: "node", nodeId: "pc" }}
+        onChange={() => {}}
+        localNodeId="pc"
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Node: sz-pc" }));
+    const list = within(screen.getByRole("listbox", { name: "Node" }));
+    expect(list.getByText("Auto-creates VM for TurnoutCode")).toBeTruthy();
+    expect(list.getByText("Auto-creates container for TurnoutCode")).toBeTruthy();
+  });
+
+  it("hides unconfigured (misconfigured) sandbox providers and omits the Sandboxes section when none are configured", async () => {
+    const p1 = project({ id: "p1", name: "TurnoutCode" });
+    const pc = node({ id: "pc", name: "sz-pc" });
+    const unconfiguredOci: SandboxBackend = {
+      id: "pc/oci-missing",
+      name: "Docker / Podman (unconfigured) on sz-pc",
+      kind: "oci",
+      family: "built_in",
+      description: "",
+      route: null,
+      host_node: "pc",
+      status: "misconfigured",
+      reason: "Podman/Docker is not installed",
+      capabilities: { containers: false, vms: false },
+      settings: {},
+      secrets_set: [],
+      sandbox_count: 0,
+      created_at: 0,
+    };
+    const unconfiguredTart: SandboxBackend = {
+      ...unconfiguredOci,
+      id: "pc/tart",
+      name: "macOS VMs (Tart) on sz-pc",
+      kind: "tart",
+      reason: "Tart is not installed",
+    };
+
+    const { rerender } = render(
+      <NodeSelector
+        project={p1}
+        nodes={[pc]}
+        backends={[unconfiguredOci, unconfiguredTart]}
+        value={{ kind: "node", nodeId: "pc" }}
+        onChange={() => {}}
+        localNodeId="pc"
+      />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Node: sz-pc" }));
+    const list = within(screen.getByRole("listbox", { name: "Node" }));
+    expect(list.getByText("Standalone nodes")).toBeTruthy();
+    expect(list.queryByText("Sandboxes")).toBeNull();
+    expect(list.queryByText(/unconfigured/)).toBeNull();
+    expect(list.queryByText(/Tart/)).toBeNull();
+
+    // When one provider IS configured, only that provider appears; unconfigured ones stay hidden.
+    rerender(
+      <NodeSelector
+        project={p1}
+        nodes={[pc]}
+        backends={[unconfiguredOci, podman, unconfiguredTart]}
+        value={{ kind: "node", nodeId: "pc" }}
+        onChange={() => {}}
+        localNodeId="pc"
+      />,
+    );
+    const updated = within(screen.getByRole("listbox", { name: "Node" }));
+    expect(updated.getByText("Sandboxes")).toBeTruthy();
+    expect(updated.getByText("Docker / Podman on sz-pc")).toBeTruthy();
+    expect(updated.queryByText(/unconfigured/)).toBeNull();
+    expect(updated.queryByText(/Tart/)).toBeNull();
   });
 });

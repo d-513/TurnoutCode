@@ -1,23 +1,29 @@
 //! Sandbox backends: where sandboxes (sandboxed child nodes) are made. Two families
 //! ([`BackendFamily`]):
 //!
-//! * **Built-in** (`oci`, `firecracker`): Turnout runs them itself on one of your computers. The
-//!   node finds what it can run ([`BuiltInCapability`] in `NodeCapabilities.built_in`, set up with
-//!   `TURNOUT_OCI_*` / `TURNOUT_FC_*` on that computer); the Hub lists one backend per computer and
-//!   type, with id [`built_in_id`], and lets you override its settings (such as `hub_url` or
-//!   `image`) from the Hub UI. Firecracker makes microVMs (own kernel); `oci` makes containers with
-//!   Podman or Docker using the shared Fedora bootc base image.
+//! * **Built-in** (`oci`, `tart`): Turnout runs them itself on one of your computers. The node
+//!   finds what it can run ([`BuiltInCapability`] in `NodeCapabilities.built_in`, set up with
+//!   `TURNOUT_OCI_*` / `TURNOUT_TART_*` on that computer); the Hub lists one backend per computer
+//!   and type, with id [`built_in_id`], and lets you override its settings (such as `hub_url`,
+//!   `image`, `runtime`, limits) from the Hub UI. On Linux with `/dev/kvm` and `krun` (or
+//!   `kata-runtime`), `oci` runs both standard containers and KVM microVMs from OCI images.
 //! * **Connected** (`incus`, `oci`): a system Turnout talks to through its API, driven by the
 //!   **Hub** (an Incus server, or a Docker/Podman daemon API). They are configured on the Hub
-//!   (`POST /sandbox-backends`); secrets (Incus client certificate and key) are sealed on the Hub
-//!   and only their names are ever returned. Each has a [`BackendRoute`]: the Hub connects itself
-//!   (`direct`), or through a computer it trusts (`via_node`): the Hub opens a `Forward` stream to
-//!   that node, which pipes bytes to exactly the configured target and refuses anything else.
-//!   Sandboxes are never routes.
+//!   (`POST /sandbox-backends`); secrets (Incus / TLS client certificate and key) are sealed on
+//!   the Hub and only their names are ever returned. Each has a [`BackendRoute`]: the Hub connects
+//!   itself (`direct`), or through a computer it trusts (`via_node`): the Hub opens a `Forward`
+//!   stream to that node, which pipes bytes to exactly the configured target and refuses anything
+//!   else. Sandboxes are never routes.
 //!
-//! Every backend uses the same shared Fedora bootc base (`sandboxes/Containerfile`) by default and
-//! bootstraps guests with [`bootstrap_script`], fetching `turnoutd` from
-//! `GET /api/v1/guest/turnoutd?arch=`.
+//! Each backend integrates with its runtime's native image pull mechanism (OCI registries for
+//! Podman/Docker and Incus OCI containers, Incus simplestreams/aliases for Incus VMs & containers,
+//! Tart OCI VM refs for macOS VMs). Projects may declare `[sandbox]` in `.turnout.toml`, falling
+//! back to per-backend settings, Hub global defaults, and built-in pullable defaults.
+//!
+//! Guests check [`GUEST_MARKER_FILE`] (`/etc/turnout/baked-daemon`), `$PATH`, and
+//! `/opt/turnout/turnoutd` first: if `turnoutd` is baked into the image, Turnout skips daemon
+//! injection and only supplies the join environment; otherwise Turnout injects `turnoutd` into
+//! `/opt/turnout` (pushed directly by the backend or fetched from `GET /api/v1/guest/turnoutd?arch=`).
 //!
 //! Routes (relative to `/api/v1`):
 //!
@@ -35,12 +41,12 @@ use crate::ids::{NodeId, ProjectId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Default shared Fedora bootc OCI image for Docker/Podman containers (`make sandbox-image`).
-pub const DEFAULT_SANDBOX_OCI_IMAGE: &str = "localhost/turnout-sandbox:latest";
-/// Default Fedora bootc VM image alias in Incus (`make sandbox-vm-image`).
-pub const DEFAULT_INCUS_VM_IMAGE: &str = "turnout-sandbox";
-/// Default Fedora bootc container image alias in Incus (`make sandbox-container-image`).
-pub const DEFAULT_INCUS_CONTAINER_IMAGE: &str = "turnout-sandbox-container";
+/// Default pullable OCI image for Docker/Podman containers and krun/kata microVMs.
+pub const DEFAULT_SANDBOX_OCI_IMAGE: &str = "registry.fedoraproject.org/fedora:45";
+/// Default pullable Fedora Cloud VM image in Incus (`images.linuxcontainers.org`).
+pub const DEFAULT_INCUS_VM_IMAGE: &str = "images:fedora/45/cloud";
+/// Default pullable Fedora Cloud container image in Incus (`images.linuxcontainers.org`).
+pub const DEFAULT_INCUS_CONTAINER_IMAGE: &str = "images:fedora/45/cloud";
 /// Default macOS base image for Tart Apple Virtualization VMs.
 pub const DEFAULT_TART_IMAGE: &str = "ghcr.io/cirruslabs/macos-sequoia-base:latest";
 
@@ -66,10 +72,9 @@ pub mod secrets {
 #[serde(rename_all = "snake_case")]
 pub enum SandboxBackendKind {
     Incus,
-    /// OCI containers through Podman (preferred, rootless) or Docker, built-in on a computer or
-    /// connected through the Docker/Podman HTTP API.
+    /// OCI containers and KVM microVMs (`--runtime krun` / `kata`) through Podman (preferred,
+    /// rootless) or Docker, built-in on a computer or connected through the Docker/Podman HTTP API.
     Oci,
-    Firecracker,
     /// macOS (and Linux) VMs via Tart (Apple `Virtualization.framework`), built-in on Apple Silicon Macs.
     Tart,
 }
@@ -79,7 +84,6 @@ impl SandboxBackendKind {
         match self {
             Self::Incus => "incus",
             Self::Oci => "oci",
-            Self::Firecracker => "firecracker",
             Self::Tart => "tart",
         }
     }
@@ -88,7 +92,6 @@ impl SandboxBackendKind {
         match self {
             Self::Incus => "Incus",
             Self::Oci => "Docker / Podman",
-            Self::Firecracker => "MicroVMs (Firecracker)",
             Self::Tart => "macOS VMs (Tart)",
         }
     }
@@ -100,22 +103,18 @@ impl SandboxBackendKind {
 
     /// Whether this kind can run as a built-in executor on a computer.
     pub fn supports_built_in(self) -> bool {
-        matches!(self, Self::Oci | Self::Firecracker | Self::Tart)
+        matches!(self, Self::Oci | Self::Tart)
     }
 
     /// One honest sentence on what it makes and how well it keeps agents apart.
     pub fn description(self) -> &'static str {
         match self {
             Self::Incus => {
-                "Fedora bootc VMs (default) and containers on an Incus server, through its API."
+                "VMs (default) and containers (Incus or OCI images) on an Incus server, through its API."
             }
             Self::Oci => {
-                "Containers using the shared Fedora bootc base image, via Podman (rootless \
-                 preferred) or Docker. Shares the host kernel; weaker isolation than a VM."
-            }
-            Self::Firecracker => {
-                "MicroVMs Turnout starts on this computer: each has its own kernel. Needs KVM, \
-                 a guest kernel and a root filesystem."
+                "OCI containers and KVM microVMs (with krun/kata) via Podman (rootless preferred) \
+                 or Docker. Standard containers share the host kernel; microVMs run their own kernel."
             }
             Self::Tart => {
                 "Apple Virtualization macOS (and Linux) VMs via Tart on Apple Silicon Macs: \
@@ -137,7 +136,6 @@ impl std::str::FromStr for SandboxBackendKind {
         Ok(match s {
             "incus" => Self::Incus,
             "oci" => Self::Oci,
-            "firecracker" => Self::Firecracker,
             "tart" => Self::Tart,
             other => return Err(format!("unknown sandbox backend kind `{other}`")),
         })
@@ -286,28 +284,43 @@ pub struct IncusSettings {
     /// Incus project (default `default`, or `user-<uid>` on `unix.socket.user`).
     #[serde(default)]
     pub project: Option<String>,
-    /// Container image (default [`DEFAULT_INCUS_CONTAINER_IMAGE`]). Also supports
-    /// `copy:<instance>[/<snapshot>]`, `images:<alias>`, a local alias, or a 64-hex fingerprint.
+    /// Container image (default [`DEFAULT_INCUS_CONTAINER_IMAGE`]). Supports `images:<alias>`,
+    /// `oci:<ref>` (or `ghcr.io/...`, `registry.fedoraproject.org/...`), `copy:<instance>[/<snapshot>]`,
+    /// a local alias, or a 64-hex fingerprint.
     #[serde(default)]
     pub image: Option<String>,
-    /// VM image (default [`DEFAULT_INCUS_VM_IMAGE`], Fedora bootc VM).
+    /// VM image (default [`DEFAULT_INCUS_VM_IMAGE`], Fedora Cloud VM).
     #[serde(default)]
     pub vm_image: Option<String>,
-    /// Opinionated default: provision Fedora bootc VMs unless overridden per request.
+    /// Opinionated default: provision VMs unless overridden per request or `.turnout.toml`.
     #[serde(default = "default_true")]
     pub default_vm: bool,
-    /// vCPU limit for VMs (default `4`).
+    /// vCPU limit for VMs / containers (default `4` for VMs).
     #[serde(default)]
     pub cpus: Option<u32>,
-    /// Memory limit for VMs (default `"4GiB"`).
+    /// Memory limit (default `"4GiB"` for VMs).
     #[serde(default)]
     pub memory: Option<String>,
     /// Root disk size for VMs (default `"30GiB"`).
     #[serde(default)]
     pub disk_size: Option<String>,
+    /// Root disk storage pool override (e.g. `"zfs-fast"`). Empty = profile default.
+    #[serde(default)]
+    pub storage_pool: Option<String>,
     /// Profile applied to new instances (default `default`).
     #[serde(default)]
     pub profile: Option<String>,
+    /// Optional `cloud-init.user-data` passed to new instances (user customization; Turnout's own
+    /// daemon injection still uses Incus exec/files, never cloud-init).
+    #[serde(default)]
+    pub cloud_init: Option<String>,
+    /// Optional `security.secureboot` setting for VMs (`None` = Incus default).
+    #[serde(default)]
+    pub secure_boot: Option<bool>,
+    /// Extra raw Incus instance config keys (e.g. `security.nesting`, `limits.cpu.allowance`).
+    /// `user.turnout.*` keys are reserved and refused.
+    #[serde(default)]
+    pub extra_config: BTreeMap<String, String>,
     /// PEM certificate of the server to trust instead of the system roots (self-signed Incus).
     #[serde(default)]
     pub server_cert: Option<String>,
@@ -331,7 +344,11 @@ impl Default for IncusSettings {
             cpus: None,
             memory: None,
             disk_size: None,
+            storage_pool: None,
             profile: None,
+            cloud_init: None,
+            secure_boot: None,
+            extra_config: BTreeMap::new(),
             server_cert: None,
             insecure_tls: false,
             hub_url: None,
@@ -349,16 +366,23 @@ pub struct OciSettings {
     /// Connected only: local Unix socket path (default: Podman user socket, else `/var/run/docker.sock`).
     #[serde(default)]
     pub socket: Option<String>,
-    /// OCI image for new containers (default [`DEFAULT_SANDBOX_OCI_IMAGE`], shared Fedora bootc base).
+    /// OCI image for new sandboxes (empty: Hub global default / [`DEFAULT_SANDBOX_OCI_IMAGE`]).
     #[serde(default)]
     pub image: Option<String>,
-    /// CPU limit per container (default `2`).
+    /// Default to KVM microVMs (`--runtime krun` / `kata`) when supported by this host.
+    #[serde(default)]
+    pub default_vm: bool,
+    /// Optional explicit OCI runtime (e.g. `"krun"`, `"kata"`). Empty = runtime default (or
+    /// auto-detected microVM runtime when `vm = true`).
+    #[serde(default)]
+    pub runtime: Option<String>,
+    /// CPU limit per sandbox (default `2`).
     #[serde(default)]
     pub cpus: Option<u32>,
-    /// Memory limit per container in MiB (default `4096`).
+    /// Memory limit per sandbox in MiB (default `4096`).
     #[serde(default)]
     pub mem_mib: Option<u32>,
-    /// Docker/Podman network to attach containers to (`host` and `none` are refused).
+    /// Docker/Podman network to attach sandboxes to (`host` and `none` are refused).
     #[serde(default)]
     pub network: Option<String>,
     /// PEM server certificate for TLS-enabled Docker/Podman endpoints.
@@ -372,21 +396,10 @@ pub struct OciSettings {
     pub hub_url: Option<String>,
 }
 
-/// Hub-stored overrides for Built-in Firecracker microVM backends.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
-pub struct FirecrackerSettings {
-    /// Optional override rootfs path on the host node.
-    #[serde(default)]
-    pub rootfs: Option<String>,
-    /// The Hub's address as guests reach it (overrides global `hub_guest_url`).
-    #[serde(default)]
-    pub hub_url: Option<String>,
-}
-
 /// Hub-stored overrides for Built-in Tart macOS VM backends (Apple Silicon Macs).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct TartSettings {
-    /// Base Tart VM image name or OCI reference (default [`DEFAULT_TART_IMAGE`]).
+    /// Base Tart VM image name or OCI reference (empty: Hub global default / [`DEFAULT_TART_IMAGE`]).
     #[serde(default)]
     pub image: Option<String>,
     /// vCPU limit per VM (default `4`).
@@ -398,6 +411,45 @@ pub struct TartSettings {
     /// The Hub's address as guests reach it (overrides global `hub_guest_url`).
     #[serde(default)]
     pub hub_url: Option<String>,
+}
+
+/// Validate extra Incus config keys (`user.turnout.*` is reserved for Turnout metadata).
+pub fn validate_incus_extra_config(cfg: &BTreeMap<String, String>) -> Result<(), String> {
+    for k in cfg.keys() {
+        let trimmed = k.trim();
+        if trimmed.is_empty()
+            || trimmed
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
+            return Err(format!("invalid Incus config key `{k}`"));
+        }
+        if trimmed.starts_with("user.turnout.") {
+            return Err(format!("Incus config key `{k}` is reserved for Turnout"));
+        }
+    }
+    Ok(())
+}
+
+/// Parse a human memory string (`"8GiB"`, `"4096MiB"`, `"4G"`, `"4096M"`, `"4096"`) into MiB.
+pub fn parse_memory_mib(raw: &str) -> Option<u32> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let idx = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let num: u64 = s[..idx].parse().ok()?;
+    if num == 0 {
+        return None;
+    }
+    let unit = s[idx..].trim().to_ascii_lowercase();
+    let mib = match unit.as_str() {
+        "" | "m" | "mb" | "mib" => num,
+        "g" | "gb" | "gib" => num.checked_mul(1024)?,
+        "k" | "kb" | "kib" => (num / 1024).max(1),
+        _ => return None,
+    };
+    u32::try_from(mib).ok()
 }
 
 /// A built-in sandbox type a computer knows (`NodeCapabilities.built_in`), available or not.
@@ -493,14 +545,28 @@ impl GuestBootstrap {
     }
 }
 
-/// Where the guest unpacks the download.
+/// Where Turnout injects `turnoutd` when the image does not already bake it.
 pub const GUEST_DIR: &str = "/opt/turnout";
+/// Fallback directory where connected OCI backends pre-push `turnoutd` without clobbering any
+/// baked `/opt/turnout/turnoutd`.
+pub const GUEST_INJECTED_DIR: &str = "/opt/turnout-injected";
+/// Text marker file images can ship to declare a baked `turnoutd` binary even when it isn't on
+/// `$PATH`. May be empty (defaults to `/opt/turnout/turnoutd` or `turnoutd` on `$PATH`) or hold
+/// the absolute path to the `turnoutd` executable on its first non-empty line.
+pub const GUEST_MARKER_FILE: &str = "/etc/turnout/baked-daemon";
 pub const GUEST_UNIT: &str = "/etc/systemd/system/turnoutd.service";
 pub const GUEST_SCRIPT: &str = "/etc/turnout/bootstrap.sh";
-/// Default PATH inside Turnout's Fedora bootc sandboxes (includes Rust, Nix, and /usr/local/bin).
-pub const GUEST_PATH: &str = "/usr/local/cargo/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// Default PATH inside Turnout sandboxes (includes Rust, Nix, `/opt/turnout`, and `/usr/local/bin`).
+pub const GUEST_PATH: &str = "/opt/turnout:/usr/local/cargo/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// Set once the guest bootstrap has finished inside an OCI container.
+pub const GUEST_DONE_MARKER: &str = "/var/lib/turnout/.bootstrapped";
 
 pub fn systemd_unit() -> String {
+    systemd_unit_for("/usr/local/bin/turnoutd")
+}
+
+/// systemd unit starting `daemon_bin` (either the baked binary or the injected `/opt/turnout/turnoutd`).
+pub fn systemd_unit_for(daemon_bin: &str) -> String {
     format!(
         "[Unit]\n\
          Description=Turnout node daemon (sandbox)\n\
@@ -511,7 +577,7 @@ pub fn systemd_unit() -> String {
          Environment=HOME=/root IS_SANDBOX=1 RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo\n\
          Environment=PATH={GUEST_PATH}\n\
          EnvironmentFile={GUEST_ENV_FILE}\n\
-         ExecStart=/usr/local/bin/turnoutd --host-sandboxes off\n\
+         ExecStart={daemon_bin} --host-sandboxes off\n\
          RuntimeDirectory=turnout\n\
          RuntimeDirectoryMode=0700\n\
          Restart=always\n\
@@ -525,121 +591,132 @@ pub fn systemd_unit() -> String {
 /// How the guest's `turnoutd` is kept running once [`bootstrap_script`] has set it up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestStart {
-    /// A systemd service ([`systemd_unit`] at [`GUEST_UNIT`]): VMs and system containers.
+    /// A systemd service ([`systemd_unit_for`] at [`GUEST_UNIT`]): VMs and system containers.
     Systemd,
     /// Nothing: the caller runs `turnoutd` itself (OCI containers have no init system).
     Caller,
 }
 
-/// Run as root in the guest after the env file (and for [`GuestStart::Systemd`] the unit) is
-/// in place. On Turnout's opinionated Fedora bootc base image (where tools and agents are baked
-/// in), this skips all package installs and only downloads `turnoutd` from the Hub. On plain
-/// Fedora or Debian/Ubuntu images, it installs the missing prerequisites via `dnf` or `apt-get`.
+/// Minimal POSIX shell snippet that resolves a baked `turnoutd` binary into `$TURNOUTD_BIN`:
+/// 1. [`GUEST_MARKER_FILE`] (`/etc/turnout/baked-daemon`), optionally naming a path on line 1
+/// 2. `command -v turnoutd` on `$PATH`
+/// 3. `/opt/turnout/turnoutd`
+/// 4. `/opt/turnout-injected/turnoutd` (pre-pushed by the backend before start)
+///
+/// Leaves `$TURNOUTD_BIN` empty if none is present.
+pub const RESOLVE_DAEMON_SNIPPET: &str = r#"TURNOUTD_BIN=""
+if [ -f /etc/turnout/baked-daemon ]; then
+  baked_path="$(awk '!/^[ \t]*#/ && NF { sub(/^[ \t]+/, ""); sub(/[ \t\r]+$/, ""); print; exit }' /etc/turnout/baked-daemon 2>/dev/null || true)"
+  if [ -n "$baked_path" ] && [ -x "$baked_path" ]; then
+    TURNOUTD_BIN="$baked_path"
+  fi
+fi
+if [ -z "$TURNOUTD_BIN" ] && command -v turnoutd >/dev/null 2>&1; then
+  TURNOUTD_BIN="$(command -v turnoutd)"
+fi
+if [ -z "$TURNOUTD_BIN" ] && [ -x /opt/turnout/turnoutd ]; then
+  TURNOUTD_BIN="/opt/turnout/turnoutd"
+fi
+if [ -z "$TURNOUTD_BIN" ] && [ -x /opt/turnout-injected/turnoutd ]; then
+  TURNOUTD_BIN="/opt/turnout-injected/turnoutd"
+fi"#;
+
+/// Minimal, distro-agnostic guest bootstrap:
+/// * Checks [`GUEST_MARKER_FILE`] (`/etc/turnout/baked-daemon`), `$PATH`, `/opt/turnout/turnoutd`,
+///   and `/opt/turnout-injected/turnoutd`. If `turnoutd` is already present, skips all downloads.
+/// * Otherwise downloads `turnoutd` from the Hub (`GET /api/v1/guest/turnoutd?arch=`) into
+///   `/opt/turnout` using `curl` or `wget` and symlinks `/usr/local/bin/turnoutd`.
+/// * Never runs package managers (`dnf`/`apt`) or installs tools/browsers/agents behind the user's back.
+/// * Sets `/root/.gitconfig` user.name/user.email if `git` is installed.
 pub fn bootstrap_script(guest: &GuestBootstrap, start: GuestStart) -> String {
     let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let start_cmd = match start {
+        GuestStart::Systemd => {
+            "if [ -n \"$TURNOUTD_BIN\" ] && [ \"$TURNOUTD_BIN\" != \"/usr/local/bin/turnoutd\" ]; then\n  mkdir -p /usr/local/bin\n  ln -sf \"$TURNOUTD_BIN\" /usr/local/bin/turnoutd\nfi\nsystemctl daemon-reload\nsystemctl enable --now turnoutd.service\n"
+        }
+        GuestStart::Caller => "",
+    };
     format!(
         r#"set -e
-export DEBIAN_FRONTEND=noninteractive HOME=/root
+export HOME=/root
 export PATH="{GUEST_PATH}:$PATH"
 set -a; . {GUEST_ENV_FILE}; set +a
 has() {{ command -v "$1" >/dev/null 2>&1; }}
-has_claude() {{ has claude-agent-acp || has claude-code-acp; }}
-has_agent() {{ has_claude || has codex-acp || has codex || has agy || has opencode; }}
-apt_updated=0
-apt_install() {{
-  if [ "$apt_updated" = 0 ]; then apt-get update -qq && apt_updated=1; fi
-  apt-get install -y -qq --no-install-recommends "$@"
-}}
-# Wait for DHCP / networking before hitting packages or the Hub (applies to pre-baked images too).
-for i in $(seq 20); do
-  if has curl && curl -fsS --connect-timeout 2 --max-time 3 "$TURNOUT_HUB_URL/api/v1/health" >/dev/null 2>&1; then break; fi
-  if [ -f /etc/turnout-sandbox-image ] && has ip && ip -4 addr show scope global 2>/dev/null | grep -q 'inet '; then
-    [ "$i" -ge 5 ] && break
-  elif [ ! -f /etc/turnout-sandbox-image ]; then
-    getent hosts fedoraproject.org >/dev/null 2>&1 && break
-    getent hosts deb.debian.org >/dev/null 2>&1 && break
-  fi
-  sleep 1
-done
-# Pre-baked Fedora bootc image fast path: only fetch turnoutd and configure git.
-if [ ! -f /etc/turnout-sandbox-image ]; then
-  if ! has git || ! has curl || ! has tar || ! has rg; then
-    if has dnf; then
-      dnf -y install -q --setopt=install_weak_deps=False git ca-certificates curl tar ripgrep procps-ng >/dev/null
-    elif has apt-get; then
-      apt_install git ca-certificates curl tar ripgrep procps >/dev/null
-    else
-      echo "no dnf or apt-get here: use Turnout's Fedora bootc image (make sandbox-image) or bake in git, curl, tar and an agent" >&2
-      exit 1
-    fi
-  fi
-  if ! has chromium && ! has chrome-headless-shell; then
-    if has dnf; then
-      dnf -y install -q --setopt=install_weak_deps=False chromium >/dev/null 2>&1 || echo "chromium not installed: no browser tools here" >&2
-    elif has apt-get; then
-      apt_install chromium >/dev/null 2>&1 || echo "chromium not installed: no browser tools here" >&2
-    fi
-  fi
-  if ! has sway; then
-    if has dnf; then
-      dnf -y install -q --setopt=install_weak_deps=False sway wayvnc xorg-x11-server-Xwayland dbus-daemon at-spi2-core >/dev/null 2>&1 || echo "sway not installed: no screen here" >&2
-    elif has apt-get; then
-      apt_install sway wayvnc xwayland dbus at-spi2-core >/dev/null 2>&1 || echo "sway not installed: no screen here" >&2
-    fi
-  fi
-  major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
-  if [ "$major" -lt 22 ] && ! has_agent; then
-    case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=arm64 ;; *) echo "no Node build for $(uname -m)" >&2; exit 1 ;; esac
-    base=https://nodejs.org/dist/latest-v24.x
-    tmp=$(mktemp -d); cd "$tmp"
-    curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 -o sums $base/SHASUMS256.txt
-    file=$(sed -n "s/^[0-9a-f]*  \(node-v[0-9.]*-linux-$arch.tar.gz\)$/\1/p" sums)
-    curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 -O "$base/$file"
-    grep "  $file$" sums | sha256sum -c - >/dev/null
-    tar -xzf "$file" -C /usr/local --strip-components=1 --no-same-owner
-    cd /; rm -rf "$tmp"
-  fi
-  has_agent || npm install -g --silent --no-fund --no-audit @agentclientprotocol/claude-agent-acp
-  if ! has agy && has bash; then
-    tmp=$(mktemp -d)
-    {{ curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 -o "$tmp/install.sh" https://antigravity.google/cli/install.sh &&
-      timeout 300 bash "$tmp/install.sh" --dir /usr/local/bin >/dev/null 2>&1; }} ||
-      echo "Antigravity could not be installed" >&2
-    rm -rf "$tmp"
-  fi
-fi
-# turnoutd from the Hub, with the join token this guest is about to use.
-target_dir="{GUEST_DIR}"
-if [ -L "{GUEST_DIR}" ]; then target_dir="$(readlink -f "{GUEST_DIR}")"; fi
-mkdir -p "$(dirname "$target_dir")"
-rm -rf "${{target_dir}}.new" && mkdir -p "${{target_dir}}.new"
-tarball="${{target_dir}}.tar"
-rm -f "$tarball"
-if ! curl -fsSL --connect-timeout 5 --max-time 60 --retry 3 --retry-delay 2 --retry-all-errors \
-  -H "Authorization: Bearer $TURNOUT_JOIN_TOKEN" \
-  -o "$tarball" "$TURNOUT_HUB_URL/api/v1/guest/turnoutd?arch=$(uname -m)"; then
+{RESOLVE_DAEMON_SNIPPET}
+if [ -z "$TURNOUTD_BIN" ]; then
+  # Wait briefly for networking / Hub reachability before fetching turnoutd.
+  for i in $(seq 20); do
+    if has curl && curl -fsS --connect-timeout 2 --max-time 3 "$TURNOUT_HUB_URL/api/v1/health" >/dev/null 2>&1; then break; fi
+    if has wget && wget -q -T 3 -O /dev/null "$TURNOUT_HUB_URL/api/v1/health" >/dev/null 2>&1; then break; fi
+    sleep 1
+  done
+  target_dir="{GUEST_DIR}"
+  if [ -L "{GUEST_DIR}" ]; then target_dir="$(readlink -f "{GUEST_DIR}")"; fi
+  mkdir -p "$(dirname "$target_dir")"
+  rm -rf "${{target_dir}}.new" && mkdir -p "${{target_dir}}.new"
+  tarball="${{target_dir}}.tar"
   rm -f "$tarball"
-  echo "failed to download turnoutd from $TURNOUT_HUB_URL (check Hub URL in Settings or sandbox backend, and host firewall rules)" >&2
-  exit 1
+  url="$TURNOUT_HUB_URL/api/v1/guest/turnoutd?arch=$(uname -m)"
+  if has curl; then
+    curl -fsSL --connect-timeout 5 --max-time 60 --retry 3 --retry-delay 2 --retry-all-errors \
+      -H "Authorization: Bearer $TURNOUT_JOIN_TOKEN" \
+      -o "$tarball" "$url" || {{ rm -f "$tarball"; echo "failed to download turnoutd from $TURNOUT_HUB_URL" >&2; exit 1; }}
+  elif has wget; then
+    wget -q -T 60 --header="Authorization: Bearer $TURNOUT_JOIN_TOKEN" \
+      -O "$tarball" "$url" || {{ rm -f "$tarball"; echo "failed to download turnoutd from $TURNOUT_HUB_URL" >&2; exit 1; }}
+  else
+    echo "turnoutd is not baked in this image and neither curl nor wget is installed to fetch it" >&2
+    exit 1
+  fi
+  tar -xf "$tarball" -C "${{target_dir}}.new"
+  rm -f "$tarball"
+  rm -rf "$target_dir" && mv "${{target_dir}}.new" "$target_dir"
+  mkdir -p /usr/local/bin
+  ln -sf "{GUEST_DIR}/turnoutd" /usr/local/bin/turnoutd
+  TURNOUTD_BIN="/usr/local/bin/turnoutd"
 fi
-tar -xf "$tarball" -C "${{target_dir}}.new"
-rm -f "$tarball"
-rm -rf "$target_dir" && mv "${{target_dir}}.new" "$target_dir"
-mkdir -p /usr/local/bin
-ln -sf "{GUEST_DIR}/turnoutd" /usr/local/bin/turnoutd
 if has git; then
   git config --file /root/.gitconfig user.name {name}
   git config --file /root/.gitconfig user.email {email}
 fi
-{start}"#,
+{start_cmd}"#,
         name = q(&guest.git_name),
         email = q(&guest.git_email),
-        start = match start {
-            GuestStart::Systemd =>
-                "systemctl daemon-reload\nsystemctl enable --now turnoutd.service\n",
-            GuestStart::Caller => "",
-        },
     )
+}
+
+/// Shared entrypoint script for OCI containers and krun/kata microVMs (both built-in and
+/// connected Docker/Podman): writes the env file, runs [`bootstrap_script`] once (skipping
+/// download whenever `turnoutd` is baked or pre-injected), then `exec`s `turnoutd`.
+pub fn container_script(guest: &GuestBootstrap) -> Result<String, String> {
+    let env = guest.env_file()?;
+    let setup = bootstrap_script(guest, GuestStart::Caller);
+    Ok(format!(
+        r#"set -e
+export PATH="{GUEST_PATH}:$PATH"
+mkdir -p /etc/turnout /run/turnout /var/lib/turnout
+chmod 700 /run/turnout /etc/turnout
+cat > {GUEST_ENV_FILE} <<'TURNOUT_ENV_END'
+{env}TURNOUT_ENV_END
+chmod 600 {GUEST_ENV_FILE}
+if [ ! -e {GUEST_DONE_MARKER} ]; then
+  if ! ( {setup} ); then
+    echo "turnout: setting up the sandbox failed; trying again in 30 s" >&2
+    sleep 30
+    exit 1
+  fi
+  touch {GUEST_DONE_MARKER}
+fi
+set -a; . {GUEST_ENV_FILE}; set +a
+export HOME=/root IS_SANDBOX=1 RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
+{RESOLVE_DAEMON_SNIPPET}
+if [ -z "$TURNOUTD_BIN" ]; then
+  echo "turnout: turnoutd executable not found after bootstrap" >&2
+  exit 1
+fi
+exec "$TURNOUTD_BIN" --host-sandboxes off
+"#
+    ))
 }
 
 /// Lowercase `[a-z0-9-]`, collapsed dashes, trimmed.
@@ -730,11 +807,12 @@ mod tests {
         assert!(!SandboxBackendKind::Incus.supports_built_in());
         assert!(SandboxBackendKind::Oci.supports_connected());
         assert!(SandboxBackendKind::Oci.supports_built_in());
-        assert!(!SandboxBackendKind::Firecracker.supports_connected());
-        assert!(SandboxBackendKind::Firecracker.supports_built_in());
+        assert!(!SandboxBackendKind::Tart.supports_connected());
+        assert!(SandboxBackendKind::Tart.supports_built_in());
         assert!("proxmox".parse::<SandboxBackendKind>().is_err());
+        assert!("firecracker".parse::<SandboxBackendKind>().is_err());
 
-        for kind in [SandboxBackendKind::Firecracker, SandboxBackendKind::Oci] {
+        for kind in [SandboxBackendKind::Oci, SandboxBackendKind::Tart] {
             let id = built_in_id(n, kind);
             assert_eq!(parse_built_in_id(&id), Some((n, kind)));
         }
@@ -746,9 +824,21 @@ mod tests {
     }
 
     #[test]
-    fn incus_settings_default_to_vm() {
+    fn incus_settings_and_memory_parser() {
         let s: IncusSettings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(s.default_vm);
+        assert_eq!(parse_memory_mib("8GiB"), Some(8192));
+        assert_eq!(parse_memory_mib("4096MiB"), Some(4096));
+        assert_eq!(parse_memory_mib("4G"), Some(4096));
+        assert_eq!(parse_memory_mib("2048"), Some(2048));
+        assert_eq!(parse_memory_mib("0"), None);
+        assert_eq!(parse_memory_mib("bad"), None);
+
+        let mut extra = BTreeMap::new();
+        extra.insert("security.nesting".into(), "true".into());
+        assert!(validate_incus_extra_config(&extra).is_ok());
+        extra.insert("user.turnout.node_id".into(), "x".into());
+        assert!(validate_incus_extra_config(&extra).is_err());
     }
 
     #[test]
@@ -769,7 +859,7 @@ mod tests {
     }
 
     #[test]
-    fn script_supports_fedora_bootc_fast_path_and_fallback() {
+    fn script_checks_baked_marker_and_injects_only_turnoutd() {
         let g = GuestBootstrap {
             hub_url: "http://h:1".into(),
             hub_endpoint_id: "e".into(),
@@ -779,32 +869,32 @@ mod tests {
             git_email: "o@x".into(),
         };
         let s = bootstrap_script(&g, GuestStart::Systemd);
-        assert!(s.contains("/etc/turnout-sandbox-image"));
-        assert!(s.contains("--connect-timeout 5"));
-        assert!(
-            s.find("Wait for DHCP").unwrap()
-                < s.find("if [ ! -f /etc/turnout-sandbox-image ]").unwrap(),
-            "DHCP wait must run before the pre-baked image fast-path check"
-        );
-        assert!(s.contains("has dnf"));
-        assert!(s.contains("has apt-get"));
+        assert!(s.contains(GUEST_MARKER_FILE));
+        assert!(s.contains("/opt/turnout/turnoutd"));
+        assert!(s.contains("/opt/turnout-injected/turnoutd"));
+        assert!(!s.contains("apt-get"), "never runs package managers");
+        assert!(!s.contains("dnf "), "never runs package managers");
         assert!(s.contains("user.name 'O'\\''Brien'"));
         assert!(s.contains("api/v1/guest/turnoutd?arch=$(uname -m)"));
         assert!(s.ends_with("systemctl enable --now turnoutd.service\n"));
         assert!(!bootstrap_script(&g, GuestStart::Caller).contains("systemctl"));
         assert!(systemd_unit().contains("--host-sandboxes off"));
-        assert!(systemd_unit().contains("/usr/local/cargo/bin"));
-        assert!(systemd_unit().contains("/nix/var/nix/profiles/default/bin"));
 
-        let syntax = std::process::Command::new("sh")
-            .args(["-n", "-c", &s])
-            .output()
-            .unwrap();
-        assert!(
-            syntax.status.success(),
-            "{}",
-            String::from_utf8_lossy(&syntax.stderr)
-        );
+        let cs = container_script(&g).unwrap();
+        assert!(cs.contains(GUEST_MARKER_FILE));
+        assert!(cs.contains("exec \"$TURNOUTD_BIN\" --host-sandboxes off"));
+
+        for script in [&s, &cs] {
+            let syntax = std::process::Command::new("sh")
+                .args(["-n", "-c", script])
+                .output()
+                .unwrap();
+            assert!(
+                syntax.status.success(),
+                "{}",
+                String::from_utf8_lossy(&syntax.stderr)
+            );
+        }
     }
 
     #[test]

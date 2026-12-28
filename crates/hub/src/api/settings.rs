@@ -8,7 +8,9 @@ use crate::{
     scheduler::{Scheduler, ops::validate_branch},
     settings::{
         self, AGENT_LIMITS, DEFAULT_BRANCH, HELPER_AGENT, HUB_GUEST_URL, MIN_POLL_SECS,
-        ORIGIN_POLL_SECS, PREVIEW_DOMAIN, SANDBOX_GIT_EMAIL, SANDBOX_GIT_NAME,
+        ORIGIN_POLL_SECS, PREVIEW_DOMAIN, SANDBOX_DEFAULT_INCUS_CLOUD_INIT,
+        SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE, SANDBOX_DEFAULT_INCUS_VM_IMAGE,
+        SANDBOX_DEFAULT_OCI_IMAGE, SANDBOX_DEFAULT_TART_IMAGE, SANDBOX_GIT_EMAIL, SANDBOX_GIT_NAME,
         SANDBOX_IDLE_STOP_MINS, SYNC_MODE,
     },
     state::AppState,
@@ -26,6 +28,10 @@ use turnout_protocol::{
 const MAX_POLL_SECS: u64 = 86_400;
 /// Upper bound of idle sandbox auto-stop (7 days).
 const MAX_IDLE_STOP_MINS: u32 = 10_080;
+/// Maximum length for sandbox default image references.
+const MAX_IMAGE_REF_LEN: usize = 500;
+/// Maximum size for Incus `cloud-init.user-data` (64 KiB).
+const MAX_CLOUD_INIT_BYTES: usize = 65_536;
 
 pub async fn get(State(state): State<AppState>) -> ApiResult<Json<HubSettings>> {
     Ok(Json(settings::effective(&state).await?))
@@ -167,6 +173,39 @@ pub async fn update(
         }
         writes.push((SANDBOX_IDLE_STOP_MINS, mins.to_string()));
     }
+    for (key, value) in [
+        (SANDBOX_DEFAULT_OCI_IMAGE, req.sandbox_default_oci_image),
+        (
+            SANDBOX_DEFAULT_INCUS_VM_IMAGE,
+            req.sandbox_default_incus_vm_image,
+        ),
+        (
+            SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE,
+            req.sandbox_default_incus_container_image,
+        ),
+        (SANDBOX_DEFAULT_TART_IMAGE, req.sandbox_default_tart_image),
+    ] {
+        if let Some(img) = value {
+            check_unlocked(key)?;
+            match img.map(|s| s.trim().to_owned()) {
+                Some(s) if !s.is_empty() => {
+                    validate_image_ref(key, &s)?;
+                    writes.push((key, s));
+                }
+                _ => deletes.push(key),
+            }
+        }
+    }
+    if let Some(ci) = req.sandbox_default_incus_cloud_init {
+        check_unlocked(SANDBOX_DEFAULT_INCUS_CLOUD_INIT)?;
+        match ci {
+            Some(s) if !s.trim().is_empty() => {
+                validate_cloud_init(&s)?;
+                writes.push((SANDBOX_DEFAULT_INCUS_CLOUD_INIT, s));
+            }
+            _ => deletes.push(SANDBOX_DEFAULT_INCUS_CLOUD_INIT),
+        }
+    }
     if !writes.is_empty() || !deletes.is_empty() {
         let now = now_ms();
         let mut tx = db::begin_write(&state.db).await?;
@@ -212,6 +251,32 @@ fn validate_git_field(field: &str, v: &str) -> ApiResult<()> {
     Ok(())
 }
 
+fn validate_image_ref(field: &str, v: &str) -> ApiResult<()> {
+    if v.len() > MAX_IMAGE_REF_LEN
+        || v.bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(ApiErr::BadRequest(format!(
+            "{field} must be {MAX_IMAGE_REF_LEN} characters or fewer with no whitespace or control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_cloud_init(v: &str) -> ApiResult<()> {
+    if v.len() > MAX_CLOUD_INIT_BYTES {
+        return Err(ApiErr::BadRequest(format!(
+            "{SANDBOX_DEFAULT_INCUS_CLOUD_INIT} must be {MAX_CLOUD_INIT_BYTES} bytes or fewer"
+        )));
+    }
+    if v.bytes().any(|b| b == 0) {
+        return Err(ApiErr::BadRequest(format!(
+            "{SANDBOX_DEFAULT_INCUS_CLOUD_INIT} must not contain NUL bytes"
+        )));
+    }
+    Ok(())
+}
+
 /// Hostname suffix: dot-separated labels of `[a-z0-9-]`, no leading/trailing `-`.
 fn validate_domain(d: &str) -> ApiResult<()> {
     let ok = !d.is_empty()
@@ -232,7 +297,7 @@ fn validate_domain(d: &str) -> ApiResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_domain;
+    use super::{validate_cloud_init, validate_domain, validate_image_ref};
 
     #[test]
     fn domains() {
@@ -247,5 +312,18 @@ mod tests {
         for bad in ["", "a..b", "-a.com", "a_b.com", "a b", "x.com/", "a-.com"] {
             assert!(validate_domain(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn sandbox_image_and_cloud_init_validation() {
+        assert!(validate_image_ref("img", "registry.fedoraproject.org/fedora:45").is_ok());
+        assert!(validate_image_ref("img", "images:fedora/45/cloud").is_ok());
+        assert!(validate_image_ref("img", "bad ref").is_err());
+        assert!(validate_image_ref("img", "bad\nref").is_err());
+        assert!(validate_image_ref("img", &"a".repeat(501)).is_err());
+
+        assert!(validate_cloud_init("#cloud-config\npackages: [ripgrep]\n").is_ok());
+        assert!(validate_cloud_init(&"x".repeat(65_537)).is_err());
+        assert!(validate_cloud_init("a\0b").is_err());
     }
 }

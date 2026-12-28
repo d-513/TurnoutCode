@@ -7,7 +7,7 @@ import type { Route } from "../../lib/router";
 import { setToken } from "../../api/client";
 import { appStore, resetAppStore } from "../../store/app";
 import { isSettled } from "../../store/settled";
-import { block, graph, lane, project } from "../../test/fixtures";
+import { block, callBody, graph, lane, mockFetch, project } from "../../test/fixtures";
 
 beforeEach(() => {
   setToken("t");
@@ -90,6 +90,77 @@ describe("sidebar", () => {
     await userEvent.click(within(settledRow).getByRole("button", { name: "Bring back" }));
     expect(isSettled(a.id)).toBe(false);
     await waitFor(() => expect(chats().queryByRole("button", { name: /settled/ })).toBeNull());
+  });
+
+  it("pins a chat into the Pinned section and unpins it again via the Hub API", async () => {
+    const { a, side } = mount();
+    const fetch = mockFetch({
+      [`PATCH /blocks/${a.id}`]: (body) => ({
+        ...a,
+        pinned_at: (body as { pinned?: boolean }).pinned ? 123456 : null,
+      }),
+    });
+    expect(side.queryByRole("region", { name: "Pinned" })).toBeNull();
+    const main = within(side.getByRole("region", { name: "main" }));
+    const row = main.getByText("Fix flaky test").closest("li")!;
+    await userEvent.click(within(row).getByRole("button", { name: "Pin chat" }));
+
+    await waitFor(() => expect(callBody(fetch, `PATCH /blocks/${a.id}`)).toEqual({ pinned: true }));
+    const pinned = within(await side.findByRole("region", { name: "Pinned" }));
+    expect(pinned.getByText("Fix flaky test")).toBeTruthy();
+    expect(pinned.getByText("main")).toBeTruthy();
+
+    await userEvent.click(pinned.getByRole("button", { name: "Unpin chat" }));
+    await waitFor(() => expect(side.queryByRole("region", { name: "Pinned" })).toBeNull());
+  });
+
+  it("switches grouping between Branch, Flat, and Status and filters active chats via the filter button", async () => {
+    const a = block({ id: "c-a", branch: "main", title: "Fix flaky test", status: "completed", updated_at: 20 });
+    const b = block({ id: "c-b", branch: "feat/x", title: "Add JWT", status: "running", updated_at: 10 });
+    appStore.set((s) => ({
+      ...s,
+      projects: [project()],
+      nodes: [],
+      graphs: {
+        p1: graph([lane({ branch: "main", blocks: [a] }), lane({ branch: "feat/x", parent_branch: "main", blocks: [b] })]),
+      },
+    }));
+    render(
+      <Layout route={{ name: "project", projectId: "p1" }}>
+        <div>page</div>
+      </Layout>,
+    );
+    const side = within(document.querySelector("aside") as HTMLElement);
+
+    // Default: Branches grouping.
+    expect(side.getByRole("region", { name: "Branches" })).toBeTruthy();
+
+    // Switch to Flat view: shows chats in a flat list with their branch subtitle.
+    await userEvent.click(side.getByRole("button", { name: "Group and filter chats" }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /Flat/ }));
+    const flatSection = within(side.getByRole("region", { name: "Chats" }));
+    expect(flatSection.getByText("Fix flaky test")).toBeTruthy();
+    expect(flatSection.getByText("Add JWT")).toBeTruthy();
+    expect(flatSection.getByText("feat/x")).toBeTruthy();
+    expect(side.queryByRole("region", { name: "feat/x" })).toBeNull();
+
+    // Switch to Status grouping: puts Working and Ready into collapsible sections.
+    await userEvent.click(side.getByRole("button", { name: "Group and filter chats" }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /Status/ }));
+    expect(within(side.getByRole("region", { name: "Working" })).getByText("Add JWT")).toBeTruthy();
+    expect(within(side.getByRole("region", { name: "Ready" })).getByText("Fix flaky test")).toBeTruthy();
+
+    // Filter to Active only: Ready disappears, Working remains.
+    await userEvent.click(side.getByRole("button", { name: "Group and filter chats" }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /Active/ }));
+    expect(side.queryByRole("region", { name: "Ready" })).toBeNull();
+    expect(within(side.getByRole("region", { name: "Working" })).getByText("Add JWT")).toBeTruthy();
+
+    // Reset restores Branch grouping and All chats.
+    await userEvent.click(side.getByRole("button", { name: "Group and filter chats" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(side.getByRole("region", { name: "Branches" })).toBeTruthy();
+    expect(side.getByRole("region", { name: "main" })).toBeTruthy();
   });
 });
 

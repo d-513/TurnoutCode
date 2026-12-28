@@ -1,6 +1,6 @@
 // Add or configure a sandbox backend:
-//  * Connected: Incus (Fedora bootc VMs & containers) or Docker / Podman Engine API
-//  * Built-in: override Hub URL, image, CPU/RAM/network for a computer's local Docker/Podman or Firecracker
+//  * Connected: Incus (VMs & containers) or Docker / Podman Engine API
+//  * Built-in: override Hub URL, image, runtime, CPU/RAM/network for a computer's local Docker/Podman or Tart
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import type { BackendTestResult, Node, SandboxBackend } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
@@ -28,6 +28,7 @@ import {
   updateBody,
   type ApiKind,
   type BackendDraft,
+  type SecureBootChoice,
 } from "./backendForm";
 
 const SECRET_INFO: Record<string, { label: string; hint: string; pem: boolean }> = {
@@ -73,8 +74,6 @@ export function BackendDialog({
     update((d) => ({ ...d, incus: { ...d.incus, [k]: v } }));
   const oci = <K extends keyof BackendDraft["oci"]>(k: K) => (v: BackendDraft["oci"][K]) =>
     update((d) => ({ ...d, oci: { ...d.oci, [k]: v } }));
-  const fc = <K extends keyof BackendDraft["firecracker"]>(k: K) => (v: BackendDraft["firecracker"][K]) =>
-    update((d) => ({ ...d, firecracker: { ...d.firecracker, [k]: v } }));
   const tart = <K extends keyof BackendDraft["tart"]>(k: K) => (v: BackendDraft["tart"][K]) =>
     update((d) => ({ ...d, tart: { ...d.tart, [k]: v } }));
 
@@ -149,22 +148,9 @@ export function BackendDialog({
       ? `It still has ${saved.sandbox_count === 1 ? "a sandbox" : `${saved.sandbox_count} sandboxes`}. Destroy them first.`
       : null;
   const label = BACKEND_LABEL[draft.kind];
-  const hubUrl =
-    draft.kind === "incus"
-      ? draft.incus.hub_url
-      : draft.kind === "oci"
-        ? draft.oci.hub_url
-        : draft.kind === "tart"
-          ? draft.tart.hub_url
-          : draft.firecracker.hub_url;
-  const setHubUrl = (v: string) =>
-    draft.kind === "incus"
-      ? incus("hub_url")(v)
-      : draft.kind === "oci"
-        ? oci("hub_url")(v)
-        : draft.kind === "tart"
-          ? tart("hub_url")(v)
-          : fc("hub_url")(v);
+  const hubUrl = draft.kind === "incus" ? draft.incus.hub_url : draft.kind === "oci" ? draft.oci.hub_url : draft.tart.hub_url;
+  const setHubUrl = (v: string) => (draft.kind === "incus" ? incus("hub_url")(v) : draft.kind === "oci" ? oci("hub_url")(v) : tart("hub_url")(v));
+  const showMore = more || (shown && Boolean(errors.cpus || errors.extra_config));
 
   return (
     <Modal
@@ -174,7 +160,7 @@ export function BackendDialog({
           ? "Override the Hub URL, base image, or resource limits for sandboxes created on this computer."
           : saved
             ? undefined
-            : "Connect Incus (Fedora bootc VMs & containers) or a Docker / Podman daemon API, directly or through a computer."
+            : "Connect Incus (VMs & containers) or a Docker / Podman daemon API, directly or through a computer."
       }
       onClose={onClose}
       size="lg"
@@ -223,8 +209,8 @@ export function BackendDialog({
               value={draft.kind === "oci" ? "oci" : "incus"}
               onChange={(kind) => update((d) => ({ ...emptyDraft(kind, "connected"), name: d.name, route: d.route, routeNode: d.routeNode }))}
               options={[
-                { value: "incus", title: "Incus", description: "Fedora bootc VMs (default) and containers." },
-                { value: "oci", title: "Docker / Podman", description: "Containers using the shared Fedora bootc base image." },
+                { value: "incus", title: "Incus", description: "VMs (default) and containers from Incus or OCI images." },
+                { value: "oci", title: "Docker / Podman", description: "OCI containers and KVM microVMs (with krun / kata)." },
               ]}
             />
           </Field>
@@ -318,8 +304,18 @@ export function BackendDialog({
 
         {draft.kind === "oci" ? (
           <div className="grid gap-x-4 sm:grid-cols-3">
-            <Field label="Base image" optional className="sm:col-span-3" hint="Shared Fedora bootc image (`make sandbox-image`), or any OCI image.">
+            <Field label="Base image" optional className="sm:col-span-3" hint="Any pullable OCI image. Empty uses Hub default or Fedora 45.">
               <TextField mono placeholder={DEFAULT_OCI_IMAGE} value={draft.oci.image} onValue={oci("image")} />
+            </Field>
+            <Checkbox
+              className="mb-3 sm:col-span-3"
+              label="Default to KVM microVMs when available"
+              description="Run OCI images inside a lightweight KVM microVM (krun / kata-runtime) when this host supports it."
+              checked={draft.oci.default_vm}
+              onValue={oci("default_vm")}
+            />
+            <Field label="OCI runtime" optional className="sm:col-span-3" hint="Leave empty for the default runtime (or auto-detected krun / kata-runtime for microVMs).">
+              <TextField mono placeholder="krun or kata-runtime" value={draft.oci.runtime} onValue={oci("runtime")} />
             </Field>
             <Field label="vCPUs" optional error={err("cpus")}>
               <TextField mono inputMode="numeric" placeholder="2" value={draft.oci.cpus} onValue={oci("cpus")} />
@@ -333,19 +329,13 @@ export function BackendDialog({
           </div>
         ) : null}
 
-        {draft.kind === "firecracker" ? (
-          <Field label="Root disk image override" optional error={err("rootfs")} hint="Absolute path on this computer. Empty uses TURNOUT_FC_ROOTFS.">
-            <TextField mono placeholder="/var/lib/turnout/rootfs.ext4" value={draft.firecracker.rootfs} onValue={fc("rootfs")} />
-          </Field>
-        ) : null}
-
         {draft.kind === "tart" ? (
           <div className="grid gap-x-4 sm:grid-cols-2">
             <Field
               label="Base VM image"
               optional
               className="sm:col-span-2"
-              hint="Local Tart VM name or OCI reference (e.g. ghcr.io/cirruslabs/macos-sequoia-base:latest). Empty uses TURNOUT_TART_IMAGE."
+              hint="Local Tart VM name or OCI reference. Empty uses Hub default or macOS Sequoia base."
             >
               <TextField mono placeholder={DEFAULT_TART_IMAGE} value={draft.tart.image} onValue={tart("image")} />
             </Field>
@@ -393,23 +383,23 @@ export function BackendDialog({
 
         {draft.kind === "incus" ? (
           <>
-            <Button size="sm" variant="ghost" className="-ml-2 mb-2" aria-expanded={more} onClick={() => setMore((m) => !m)}>
-              {more ? "Fewer Incus settings" : "Image, project & VM sizing"}
+            <Button size="sm" variant="ghost" className="-ml-2 mb-2" aria-expanded={showMore} onClick={() => setMore((m) => !m)}>
+              {showMore ? "Fewer Incus settings" : "Image, project, sizing & cloud-init"}
             </Button>
-            {more ? (
+            {showMore ? (
               <div className="border-t border-line pt-3">
                 <Checkbox
                   className="mb-3"
-                  label="Default to Fedora bootc VMs"
-                  description="Opinionated default: one isolated VM per project. Turn off to default to containers."
+                  label="Default to VMs"
+                  description="One isolated VM per project by default. Turn off to default to containers."
                   checked={draft.incus.default_vm}
                   onValue={incus("default_vm")}
                 />
                 <div className="grid gap-x-4 sm:grid-cols-2">
-                  <Field label="VM image" optional hint="Built with `make sandbox-vm-image`.">
+                  <Field label="VM image" optional hint="Incus image ref, alias, or copy:. Empty uses Hub default.">
                     <TextField mono placeholder={DEFAULT_INCUS_VM_IMAGE} value={draft.incus.vm_image} onValue={incus("vm_image")} />
                   </Field>
-                  <Field label="Container image" optional hint="Built with `make sandbox-container-image`.">
+                  <Field label="Container image" optional hint="Incus ref, oci:<ref>, or alias. Empty uses Hub default.">
                     <TextField mono placeholder={DEFAULT_INCUS_CONTAINER_IMAGE} value={draft.incus.image} onValue={incus("image")} />
                   </Field>
                   <Field label="Incus project" optional>
@@ -417,6 +407,21 @@ export function BackendDialog({
                   </Field>
                   <Field label="Profile" optional>
                     <TextField mono placeholder="default" value={draft.incus.profile} onValue={incus("profile")} />
+                  </Field>
+                  <Field label="Storage pool" optional hint="Root disk pool override. Empty uses the profile default.">
+                    <TextField mono placeholder="default (or zfs-fast)" value={draft.incus.storage_pool} onValue={incus("storage_pool")} />
+                  </Field>
+                  <Field label="Secure Boot" optional hint="VM security.secureboot setting.">
+                    <Select<SecureBootChoice>
+                      label="Secure Boot"
+                      value={draft.incus.secure_boot}
+                      onChange={incus("secure_boot")}
+                      options={[
+                        { value: "inherit", label: "Inherit" },
+                        { value: "enabled", label: "Enabled" },
+                        { value: "disabled", label: "Disabled" },
+                      ]}
+                    />
                   </Field>
                 </div>
                 <div className="grid gap-x-4 sm:grid-cols-3">
@@ -430,6 +435,33 @@ export function BackendDialog({
                     <TextField mono placeholder="30GiB" value={draft.incus.disk_size} onValue={incus("disk_size")} />
                   </Field>
                 </div>
+                <Field
+                  label="Cloud-init user-data"
+                  optional
+                  hint="Merged/overridable per-repo in .turnout.toml. Never needed for turnoutd itself."
+                >
+                  <TextArea
+                    mono
+                    rows={3}
+                    placeholder={"#cloud-config\npackages:\n  - ripgrep"}
+                    value={draft.incus.cloud_init}
+                    onValue={incus("cloud_init")}
+                  />
+                </Field>
+                <Field
+                  label="Extra Incus config"
+                  optional
+                  error={err("extra_config")}
+                  hint="One key=value per line (e.g. security.nesting=true). user.turnout.* keys are reserved."
+                >
+                  <TextArea
+                    mono
+                    rows={2}
+                    placeholder={"security.nesting=true\nlimits.cpu.allowance=80%"}
+                    value={draft.incus.extra_config}
+                    onValue={incus("extra_config")}
+                  />
+                </Field>
               </div>
             ) : null}
           </>

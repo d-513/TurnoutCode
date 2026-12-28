@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { block, lane } from "../test/fixtures";
-import { projectTree, unfolded } from "./sidebar";
+import { block, lane, node } from "../test/fixtures";
+import { filterBranchNodes, flatChats, groupedChats, parseSidebarView, projectTree, sidebarViewSummary, unfolded } from "./sidebar";
 
 describe("the sidebar's tree", () => {
   const chats = [
@@ -136,5 +136,68 @@ describe("subagents, settled and archived in the sidebar's tree", () => {
     const t = projectTree({ lanes, chats, settled: new Set() });
     expect(t.branches.find((n) => n.branch === "feat/x")!.needs).toBe(true);
     expect(t.branches.find((n) => n.branch === "main")!.needs).toBe(false);
+  });
+
+  it("collects pinned chats newest-pinned first, floats them to the top of their branch, and excludes settled ones", () => {
+    const chats = [
+      block({ id: "a", branch: "feat/x", status: "completed", updated_at: 100 }),
+      block({ id: "b", branch: "feat/x", status: "completed", updated_at: 10, pinned_at: 500 }),
+      block({ id: "c", branch: "main", status: "completed", updated_at: 20, pinned_at: 900 }),
+      block({ id: "d", branch: "main", status: "completed", updated_at: 30, pinned_at: 800 }),
+    ];
+    const t = projectTree({ lanes, chats, settled: new Set(["d"]), defaultBranch: "main" });
+    expect(t.pinned.map((c) => c.id)).toEqual(["c", "b"]);
+    expect(t.branches.find((n) => n.branch === "feat/x")!.chats.map((c) => c.id)).toEqual(["b", "a"]);
+  });
+
+  it("supports flat, status, agent, and node groupings plus active/needs_you filters without leaking archived branches", () => {
+    const laptop = node({ id: "n1", name: "macbook" });
+    const sandbox = node({ id: "n2", name: "api-vm", isolation_tier: "sandboxed" });
+    const chats = [
+      block({ id: "a", branch: "main", status: "completed", harness: "claude_code", target_node_id: "n1", updated_at: 10 }),
+      block({ id: "b", branch: "feat/x", status: "running", harness: "codex", target_node_id: "n2", updated_at: 50 }),
+      block({ id: "c", branch: "feat/x", status: "needs_approval", harness: "claude_code", target_node_id: null, updated_at: 30 }),
+      block({ id: "d", branch: "main", status: "failed", harness: "codex", target_node_id: "n1", updated_at: 40, pinned_at: 999 }),
+      block({ id: "arch", branch: "old", status: "running", harness: "claude_code", updated_at: 200 }),
+    ];
+    const t = projectTree({ lanes, chats, settled: new Set(), defaultBranch: "main" });
+
+    // Flat: pinned first, then newest first; archived branch excluded.
+    expect(flatChats(t, "all").chats.map((c) => c.id)).toEqual(["d", "b", "c", "a"]);
+    expect(flatChats(t, "active").chats.map((c) => c.id)).toEqual(["d", "b", "c"]);
+    expect(flatChats(t, "needs_you").chats.map((c) => c.id)).toEqual(["c"]);
+
+    // Filtered branch nodes drop branches without matching chats.
+    expect(filterBranchNodes(t, "needs_you").map((n) => n.branch)).toEqual(["feat/x"]);
+
+    // Status grouping orders Needs you -> Working -> Failed -> Ready.
+    const byStatus = groupedChats(t, "status", "all", [laptop, sandbox]);
+    expect(byStatus.groups.map((g) => [g.label, g.chats.map((c) => c.id)])).toEqual([
+      ["Needs you", ["c"]],
+      ["Working", ["b"]],
+      ["Failed", ["d"]],
+      ["Ready", ["a"]],
+    ]);
+
+    // Agent grouping orders by most recent activity in each harness.
+    const byAgent = groupedChats(t, "agent", "all", [laptop, sandbox]);
+    expect(byAgent.groups.map((g) => [g.key, g.chats.map((c) => c.id)])).toEqual([
+      ["codex", ["d", "b"]],
+      ["claude_code", ["c", "a"]],
+    ]);
+
+    // Node grouping puts assigned nodes newest-first and unassigned last.
+    const byNode = groupedChats(t, "node", "all", [laptop, sandbox]);
+    expect(byNode.groups.map((g) => [g.label, g.key, g.chats.map((c) => c.id)])).toEqual([
+      ["api-vm", "sandbox", ["b"]],
+      ["macbook", "host", ["d", "a"]],
+      ["Unassigned", "any", ["c"]],
+    ]);
+
+    // View parsing & summaries.
+    expect(parseSidebarView("bad json")).toEqual({ groupBy: "branch", filter: "all" });
+    expect(sidebarViewSummary({ groupBy: "branch", filter: "all" })).toBeNull();
+    expect(sidebarViewSummary({ groupBy: "flat", filter: "needs_you" })).toBe("Flat · Needs you");
+    expect(sidebarViewSummary({ groupBy: "status", filter: "all" })).toBe("By status");
   });
 });

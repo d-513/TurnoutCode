@@ -97,7 +97,7 @@ async fn a_real_browser_opens_types_clicks_and_shoots() {
     let ports = policy::Allowed::block(port..=port);
     let call = |name: &'static str, args: Value| {
         let (b, ports) = (&browsers, ports.clone());
-        async move { b.call(chat, ports, name, &args).await }
+        async move { b.call(chat, ports, None, name, &args).await }
     };
 
     let url = format!("http://localhost:{port}/");
@@ -370,6 +370,7 @@ async fn the_user_watches_takes_over_and_clicks() {
         .call(
             chat,
             policy::Allowed::block(port..=port),
+            None,
             "browser_navigate",
             &nav,
         )
@@ -425,6 +426,7 @@ async fn the_user_watches_takes_over_and_clicks() {
         let agent = browsers.call(
             chat,
             policy::Allowed::block(port..=port),
+            None,
             "browser_wait",
             &wait,
         );
@@ -456,4 +458,209 @@ fn a_configured_browser_that_is_missing_finds_nothing() {
     let exe = tmp.path().join("chrome");
     std::fs::write(&exe, "").unwrap();
     assert_eq!(find(Some(&exe)), Some(exe));
+}
+
+const FEATURES_PAGE: &str = r#"<!doctype html><title>Features</title>
+<label>First <input id="first"></label>
+<label>Second <input id="second"></label>
+<button id="go" onclick="document.getElementById('out').textContent = first.value + '+' + second.value">Submit</button>
+<button id="off" disabled>Disabled</button>
+<div style="position:relative; display:inline-block">
+  <button id="covered" onclick="document.getElementById('out').textContent = 'Underneath'">Under</button>
+  <div id="overlay" style="position:absolute; inset:0; background:rgba(0,0,0,0.4)" onclick="this.remove()">Cookie banner</div>
+</div>
+<label>Upload <input id="file" type="file" onchange="document.getElementById('files').textContent = Array.from(this.files).map(f => f.name).join(',')"></label>
+<p id="out"></p>
+<p id="files"></p>"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn actionability_annotate_batch_upload_and_tabs() {
+    let Some(exe) = find(None) else {
+        eprintln!(
+            "skipped: no browser on PATH (chrome-headless-shell, chromium, google-chrome-stable)"
+        );
+        return;
+    };
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = server.accept().await {
+            tokio::spawn(async move {
+                let mut b = vec![0; 8192];
+                let n = s.read(&mut b).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&b[..n]);
+                let path = head.split(' ').nth(1).unwrap_or("/").to_owned();
+                let page = match path.as_str() {
+                    "/two" => "<!doctype html><title>Tab Two</title><p>Hello from tab two</p>",
+                    _ => FEATURES_PAGE,
+                };
+                let r = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                );
+                let _ = s.write_all(r.as_bytes()).await;
+            });
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("repo");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("sample.txt"), "hello upload").unwrap();
+    let outside = tmp.path().join("outside.txt");
+    std::fs::write(&outside, "secret").unwrap();
+
+    let (browsers, stop) = start(exe, tmp.path()).await;
+    let chat = BlockId::new();
+    let ports = policy::Allowed::block(port..=port);
+    let call = |name: &'static str, args: Value| {
+        let (b, ports, ws) = (&browsers, ports.clone(), workspace.clone());
+        async move { b.call(chat, ports, Some(&ws), name, &args).await }
+    };
+
+    let url = format!("http://127.0.0.1:{port}/");
+    let snap = text(&call("browser_navigate", json!({"url": url})).await.unwrap());
+    let first = ref_of(&snap, "textbox \"First\"");
+    let second = ref_of(&snap, "textbox \"Second\"");
+    let go = ref_of(&snap, "button \"Submit\"");
+    let off = ref_of(&snap, "button \"Disabled\"");
+    let covered = ref_of(&snap, "button \"Under\"");
+    let overlay = ref_of(&snap, "clickable \"Cookie banner\"");
+    let file = ref_of(&snap, "Upload");
+
+    // 1. Pre-click actionability: disabled button and covered button fail clearly.
+    let err = call("browser_click", json!({"ref": off}))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("disabled"), "{err}");
+
+    let err = call("browser_click", json!({"ref": covered}))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("covered by") && err.to_string().contains("#overlay"),
+        "{err}"
+    );
+    // Dismissing the overlay lets the click succeed.
+    call("browser_click", json!({"ref": overlay}))
+        .await
+        .unwrap();
+    let r = call("browser_click", json!({"ref": covered}))
+        .await
+        .unwrap();
+    assert!(text(&r).contains("Underneath"), "{}", text(&r));
+
+    // 2. Annotated screenshot draws [eN] boxes and returns a legend of interactive elements.
+    let r = call("browser_screenshot", json!({"annotate": true}))
+        .await
+        .unwrap();
+    let t = text(&r);
+    assert!(t.contains("Annotated elements:"), "{t}");
+    assert!(t.contains(&format!("[{go}]")), "{t}");
+    let jpeg = r.shot.as_ref().map(|(j, _)| j.clone()).unwrap();
+    assert!(jpeg.starts_with(&[0xff, 0xd8]));
+
+    // 3. Batching runs multiple steps and returns one diff; stops on error.
+    let r = call(
+        "browser_batch",
+        json!({
+            "steps": [
+                {"tool": "type", "ref": first, "text": "alpha"},
+                {"tool": "type", "ref": second, "text": "beta"},
+                {"tool": "click", "ref": go},
+            ]
+        }),
+    )
+    .await
+    .unwrap();
+    let t = text(&r);
+    assert!(t.contains("alpha+beta"), "{t}");
+
+    let r = call(
+        "browser_batch",
+        json!({
+            "steps": [
+                {"tool": "type", "ref": first, "text": "gamma", "clear": true},
+                {"tool": "click", "ref": off},
+                {"tool": "click", "ref": go},
+            ]
+        }),
+    )
+    .await
+    .unwrap();
+    let t = text(&r);
+    assert!(
+        t.contains("Step 2 failed:") && t.contains("disabled"),
+        "{t}"
+    );
+    assert!(!t.contains("gamma+beta"), "step 3 must not have run: {t}");
+
+    // 4a. Workspace-scoped upload succeeds inside workspace and rejects outside.
+    let err = call(
+        "browser_upload",
+        json!({"ref": file, "paths": ["../outside.txt"]}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("outside"), "{err}");
+
+    let r = call(
+        "browser_upload",
+        json!({"ref": file, "paths": ["sample.txt"]}),
+    )
+    .await
+    .unwrap();
+    assert!(text(&r).contains("sample.txt"), "{}", text(&r));
+
+    // 4b. Tabs: open, list, switch, close, refuse closing last tab.
+    let r = call(
+        "browser_tabs",
+        json!({"action": "new", "url": format!("http://127.0.0.1:{port}/two")}),
+    )
+    .await
+    .unwrap();
+    assert!(text(&r).contains("Hello from tab two"), "{}", text(&r));
+
+    let list = text(&call("browser_tabs", json!({})).await.unwrap());
+    assert!(list.contains("Tabs (2):"), "{list}");
+    assert!(
+        list.contains("Features") && list.contains("Tab Two"),
+        "{list}"
+    );
+
+    let r = call("browser_tabs", json!({"action": "switch", "tab": 1}))
+        .await
+        .unwrap();
+    assert!(text(&r).contains("Title: Features"), "{}", text(&r));
+
+    // Close background tab 2.
+    let r = call("browser_tabs", json!({"action": "close", "tab": 2}))
+        .await
+        .unwrap();
+    assert!(text(&r).contains("Closed tab 2"), "{}", text(&r));
+
+    // Open tab 3, then close the current tab (omitting `tab`): switches back to tab 1.
+    call(
+        "browser_tabs",
+        json!({"action": "new", "url": format!("http://127.0.0.1:{port}/two")}),
+    )
+    .await
+    .unwrap();
+    let r = call("browser_tabs", json!({"action": "close"}))
+        .await
+        .unwrap();
+    let t = text(&r);
+    assert!(
+        t.contains("Closed tab 3; now on tab 1.") && t.contains("Title: Features"),
+        "{t}"
+    );
+
+    // Cannot close the only remaining tab.
+    let err = call("browser_tabs", json!({"action": "close"}))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("only tab"), "{err}");
+
+    call("browser_close", json!({})).await.unwrap();
+    stop.cancel();
 }

@@ -9,15 +9,15 @@
 
 /** Within this many pixels of the end, moving down, counts as being back at the end. */
 export const NEAR = 48;
-/** The end itself: rounding and fractional pixels. A clamp after content shrank lands here too. */
-export const AT_END = 2;
+/** The end itself: rounding and fractional pixels (WebKit/Tauri DPR clamping). A clamp after content shrank lands here too. */
+export const AT_END = 4;
 
 export type Follow = {
   following: boolean;
   /** The scroll position last seen. */
   top: number;
-  /** What this code wrote last, until the scroll event it causes is seen. */
-  wrote: number | null;
+  /** Inclusive range `[min, max]` of programmatic scrollTop values written since the last settled scroll event. */
+  wrote: [number, number] | null;
   /** The scrollbar (or the list by a pointer) is held: the user drags. */
   held: boolean;
   /** Something new came in while the user looked elsewhere. */
@@ -30,6 +30,10 @@ export const start = (): Follow => ({ following: true, top: 0, wrote: null, held
 
 export const distance = (m: Metrics) => Math.max(0, m.height - m.top - m.client);
 export const bottom = (m: Metrics) => Math.max(0, m.height - m.client);
+
+/** Merge a programmatic scroll write into the in-flight `wrote` range. */
+export const withWrite = (prev: [number, number] | null, actual: number): [number, number] =>
+  prev ? [Math.min(prev[0], actual), Math.max(prev[1], actual)] : [actual, actual];
 
 /** The user means to go up (wheel or touchpad up, a key up, a finger pulling down): stop following now, before the
  *  scroll event says so. Without a scroll there is nothing to see, but the next growth must not pull them back. */
@@ -54,9 +58,12 @@ export function hold(s: Follow, held: boolean, m: Metrics): Follow {
   return { ...s, held: false, following: end, unseen: end ? false : s.unseen };
 }
 
-/** A scroll event. Our own writes are recognised and change nothing. */
+/** A scroll event. Our own writes (including earlier in-flight writes when streaming rapidly) are recognised and change nothing. */
 export function scrolled(s: Follow, m: Metrics): Follow {
-  if (s.wrote !== null && Math.abs(m.top - s.wrote) <= 1) return { ...s, top: m.top, wrote: null };
+  if (s.wrote !== null && m.top >= s.wrote[0] - 1 && m.top <= s.wrote[1] + 1) {
+    const settled = Math.abs(m.top - s.top) <= 1;
+    return { ...s, top: settled ? m.top : s.top, wrote: settled ? null : s.wrote };
+  }
   const d = distance(m);
   const up = m.top < s.top - 0.5;
   let following = s.following;
@@ -73,7 +80,7 @@ export function resized(s: Follow, m: Metrics, grew: boolean): { next: Follow; t
   if (s.following && !s.held) {
     const to = bottom(m);
     if (Math.abs(to - m.top) <= 0.5) return { next: { ...s, top: m.top }, to: null };
-    return { next: { ...s, wrote: to, top: to }, to };
+    return { next: { ...s, wrote: withWrite(s.wrote, to), top: to }, to };
   }
   // Nothing is below the view (it all fits, or the user is at the end anyway): follow again.
   if (!s.held && distance(m) <= AT_END) return { next: { ...s, following: true, unseen: false }, to: null };
@@ -88,17 +95,17 @@ export function keep(s: Follow, m: Metrics, before: number | null, after: number
   if (Math.abs(delta) < 0.5) return { next: s, to: null };
   const to = Math.min(bottom(m), Math.max(0, m.top + delta));
   if (Math.abs(to - m.top) < 0.5) return { next: s, to: null };
-  return { next: { ...s, wrote: to, top: to }, to };
+  return { next: { ...s, wrote: withWrite(s.wrote, to), top: to }, to };
 }
 
 /** "Jump to latest": back to the end, and following. */
 export function jump(s: Follow, m: Metrics): { next: Follow; to: number } {
   const to = bottom(m);
-  return { next: { ...s, following: true, unseen: false, held: false, wrote: to, top: to }, to };
+  return { next: { ...s, following: true, unseen: false, held: false, wrote: withWrite(s.wrote, to), top: to }, to };
 }
 
-/** Show "Jump to latest": away from the end, and either something new came in or the end is more than a screen away. */
-export const showJump = (s: Follow, m: Metrics) => !s.following && distance(m) > NEAR && (s.unseen || distance(m) > m.client);
+/** Show "Jump to latest": away from the end, and either something new came in or scrolled noticeably above the bottom. */
+export const showJump = (s: Follow, m: Metrics) => !s.following && distance(m) > NEAR && (s.unseen || distance(m) > 80);
 
 /** Keys that move a scroller up (and those that move it down, which may bring the user back to the end). */
 export const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);

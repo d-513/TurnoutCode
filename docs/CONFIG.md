@@ -66,6 +66,11 @@ All options accept `hub.toml`, `TURNOUT_<NAME>`, and `--<flag>` unless noted (`�
 | `sandbox_git_name` | none | yes | Git `user.name` configured inside newly provisioned sandboxes |
 | `sandbox_git_email` | none | yes | Git `user.email` configured inside newly provisioned sandboxes |
 | `sandbox_idle_stop_mins` | `0` (disabled) | yes | auto-stop idle sandboxes after N minutes (`0..=10080`) |
+| `sandbox_default_oci_image` | `registry.fedoraproject.org/fedora:45` | yes | default OCI image for Podman/Docker containers and `krun`/`kata` microVMs |
+| `sandbox_default_incus_vm_image` | `images:fedora/45/cloud` | yes | default Incus VM image |
+| `sandbox_default_incus_container_image` | `images:fedora/45/cloud` | yes | default Incus container image (Incus alias or OCI ref) |
+| `sandbox_default_incus_cloud_init` | none | yes | default `cloud-init.user-data` passed to newly provisioned Incus sandboxes |
+| `sandbox_default_tart_image` | `ghcr.io/cirruslabs/macos-sequoia-base:latest` | yes | default base Tart macOS VM image |
 
 ### Authentication, secrets & OIDC
 
@@ -137,19 +142,14 @@ Flags belong to `turnoutd run`. Options marked *no flag* are read from `TURNOUT_
 | Option | Default | Meaning |
 |---|---|---|
 | `oci_runtime` | `podman`, else `docker` | `podman`, `docker`, an executable path, or `off` |
-| `oci_image` | `localhost/turnout-sandbox:latest` | container sandbox base image (Fedora bootc) |
-| `oci_cpus` / `oci_mem_mib` | `2` / `4096` | container CPU and memory (MiB) limits |
-| `oci_network` | per-container default | runtime network name (`host` is refused) |
-| `fc_kernel`, `fc_rootfs` | none | Firecracker guest kernel (`vmlinux`) and template ext4 rootfs (both required) |
-| `fc_bin`, `fc_jailer` | `firecracker`, `jailer` on `PATH` | Firecracker executables |
-| `fc_use_jailer` | `off` | launch Firecracker VMs through Jailer (requires root) |
-| `fc_uid`, `fc_gid` | `10000` | Jailer UID / GID |
-| `fc_chroot_base` | `/var/lib/turnout/jailer` | Jailer chroot base directory |
-| `fc_vcpus`, `fc_mem_mib` | `2` / `2048` | Firecracker VM size |
+| `oci_microvm_runtime` | auto (`krun` / `kata-runtime` with `/dev/kvm`) | OCI runtime for KVM microVMs (`krun`, `kata-runtime`, an executable path, or `off`) |
+| `oci_cpus` / `oci_mem_mib` | `2` / `4096` | CPU and memory (MiB) limits for OCI containers and microVMs |
+| `oci_network` | per-container default | runtime network name (`host` and `none` are refused) |
 | `tart_bin` | `tart` on `PATH` | Apple Silicon macOS Tart CLI binary |
-| `tart_image` | `ghcr.io/cirruslabs/macos-sequoia-base:latest` | default base Tart VM image (also overridable in Nodes UI) |
 | `tart_cpus`, `tart_mem_mib` | `4` / `4096` | default Tart VM size (also overridable in Nodes UI) |
 | `tart_ssh_user`, `tart_ssh_password`, `tart_ssh_key` | `admin`, `admin`, none | SSH credentials for bootstrapping Tart guests (key disables password askpass) |
+
+Default sandbox images are configured at the Hub level (`sandbox_default_*` above), per sandbox backend (Nodes UI), or per repository in `.turnout.toml` (`[sandbox]`).
 
 `turnoutd join <hub_url> [--join-token T | --api-token T] [--node-name N] [--run-chats off] [--host-sandboxes off] [--no-service]` writes `hub_url`, `node_name`, and roles into `node.toml`.
 
@@ -183,3 +183,52 @@ Env-only switches accepted by the binaries (`1`/`true`/`yes`/`on` vs `0`/`false`
 | `TURNOUT_NO_DOTENV` | all | `off` | skip loading `.env` (set automatically by NixOS services and container image) |
 | `TURNOUT_ALLOW_INSECURE_KEY` | `turnout-hub` | `off` | allow the all-zero `TURNOUT_SECRET_KEY` placeholder in throwaway dev |
 | `RUST_LOG` | `turnout-hub`, `turnoutd`, `turnout-desktop` | `info` | `tracing_subscriber` log filter |
+
+## Repository sandbox config (`.turnout.toml`)
+
+A repository may declare per-project sandbox images, sizing, and backend overrides in `.turnout.toml` at the repo root. Precedence when provisioning a sandbox: **explicit request `template`/`vm` > `[sandbox.<backend>]` > `[sandbox]` > backend settings > Hub `sandbox_default_*` > built-in pullable defaults**.
+
+```toml
+[sandbox]
+image = "ghcr.io/myorg/app-dev:latest"   # default OCI image (Docker/Podman, krun/kata microVMs, Incus OCI containers)
+vm = true                                # prefer VM (true) or container (false) when the backend supports both
+cpus = 4
+memory = "8GiB"                          # passed verbatim to Incus; parsed as MiB for OCI and Tart
+
+[sandbox.incus]
+image = "images:fedora/45/cloud"         # images:<alias>, oci:<ref>, copy:<instance>[/<snap>], local alias, or fingerprint
+vm = true
+cpus = 4
+memory = "8GiB"
+disk_size = "40GiB"
+storage_pool = "zfs-fast"
+profile = "default"
+project = "default"
+cloud_init = "#cloud-config\npackages: [git, ripgrep]\n"
+secure_boot = false
+config = { "security.nesting" = "true" } # extra raw Incus instance config (`user.turnout.*` is reserved and refused)
+
+[sandbox.oci]
+image = "ghcr.io/myorg/app-dev:latest"
+vm = true                                # request a krun/kata microVM when supported by the host
+cpus = 4
+mem_mib = 8192
+network = "dev-net"                      # `host` and `none` are refused
+runtime = "krun"                         # explicit OCI runtime override (e.g. "krun", "kata")
+
+[sandbox.tart]
+image = "ghcr.io/cirruslabs/macos-sequoia-xcode:latest"
+cpus = 6
+mem_mib = 8192
+```
+
+### Baked `turnoutd` detection vs transparent injection
+
+Turnout never runs package managers (`dnf`/`apt`) or installs tools, browsers, or coding agents inside a sandbox behind your back. At sandbox start it resolves `turnoutd` in this order:
+
+1. **`/etc/turnout/baked-daemon`** — optional marker file custom dev images can ship (empty = `/opt/turnout/turnoutd` or `turnoutd` on `$PATH`, or first non-empty line = absolute path to an executable `turnoutd`, even outside `$PATH`).
+2. **`turnoutd` on `$PATH`**.
+3. **`/opt/turnout/turnoutd`**.
+4. **`/opt/turnout-injected/turnoutd`** — fallback location where connected OCI backends pre-push `turnoutd` without clobbering a baked binary.
+
+If a baked `turnoutd` is found, Turnout skips daemon injection and download and only writes the join environment (`/etc/turnout/turnoutd.env`). Otherwise Turnout transparently injects only `turnoutd` into `/opt/turnout` (pushed directly by the backend or fetched from `GET /api/v1/guest/turnoutd?arch=`). See [`sandboxes/Containerfile`](../sandboxes/Containerfile) and `make sandbox-image` for an optional Fedora 45 dev image template supporting `--with-turnoutd <path>`.

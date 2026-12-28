@@ -111,7 +111,7 @@ in
       hostSandboxes = mkOption {
         type = types.bool;
         default = true;
-        description = "TURNOUT_HOST_SANDBOXES: run built-in sandboxes here (Firecracker microVMs, Podman/Docker containers).";
+        description = "TURNOUT_HOST_SANDBOXES: run built-in sandboxes here (Podman/Docker containers and krun/kata microVMs, Tart macOS VMs).";
       };
 
       allowUiConfigEdit = mkOption {
@@ -133,11 +133,14 @@ in
             PATH. Rootless Podman needs `/run/wrappers/bin` (newuidmap) on PATH, which `extraPath` has.
           '';
         };
-        image = mkOption {
+        microvmRuntime = mkOption {
           type = types.nullOr types.str;
           default = null;
-          example = "localhost/turnout-sandbox:latest";
-          description = "TURNOUT_OCI_IMAGE: image for new container sandboxes (null: localhost/turnout-sandbox:latest, Fedora bootc).";
+          example = "krun";
+          description = ''
+            TURNOUT_OCI_MICROVM_RUNTIME: OCI runtime for KVM microVMs (`krun`, `kata-runtime`, a path, or `off`).
+            Null: auto-detect `krun` or `kata-runtime` when `/dev/kvm` is accessible.
+          '';
         };
         cpus = mkOption {
           type = types.nullOr types.ints.positive;
@@ -197,7 +200,7 @@ in
         default = { };
         example = {
           harness_cmd_codex = "codex-acp";
-          fc_vcpus = 4;
+          oci_cpus = 4;
         };
         description = ''
           Any other node option (docs/CONFIG.md) as a node.toml, read by this service and the desktop app's own
@@ -287,7 +290,9 @@ in
       // lib.optionalAttrs (!cfg.hostSandboxes) { TURNOUT_HOST_SANDBOXES = "0"; }
       // lib.optionalAttrs cfg.isolateNetwork { TURNOUT_ISOLATE_NETWORK = "1"; }
       // lib.optionalAttrs (cfg.oci.runtime != null) { TURNOUT_OCI_RUNTIME = cfg.oci.runtime; }
-      // lib.optionalAttrs (cfg.oci.image != null) { TURNOUT_OCI_IMAGE = cfg.oci.image; }
+      // lib.optionalAttrs (cfg.oci.microvmRuntime != null) {
+        TURNOUT_OCI_MICROVM_RUNTIME = cfg.oci.microvmRuntime;
+      }
       // lib.optionalAttrs (cfg.oci.cpus != null) { TURNOUT_OCI_CPUS = toString cfg.oci.cpus; }
       // lib.optionalAttrs (cfg.oci.memMib != null) { TURNOUT_OCI_MEM_MIB = toString cfg.oci.memMib; }
       // lib.optionalAttrs (cfg.oci.network != null) { TURNOUT_OCI_NETWORK = cfg.oci.network; }

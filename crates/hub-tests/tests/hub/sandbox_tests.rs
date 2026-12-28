@@ -1,6 +1,6 @@
 //! Sandbox backends:
-//! * Incus (direct + via node, Fedora bootc VM default + containers, start/stop/destroy)
-//! * Connected Docker / Podman Engine API (direct + via node, shared Fedora bootc base)
+//! * Incus (direct + via node, Fedora 45 cloud VM default + containers + OCI pulls, start/stop/destroy)
+//! * Connected Docker / Podman Engine API (direct + via node, Fedora 45 OCI default + microVM runtime)
 //! * Project-scoped sandboxes (1 per project auto-provisioned, reused, 2nd sandbox auto-named)
 //! * Global `hub_guest_url` setting + per-backend `hub_url` + built-in backend overrides
 //! * Security: nodes forward only to configured targets, secrets never come back, Proxmox is gone.
@@ -228,7 +228,7 @@ fn incus_direct_and_through_a_node() {
             .await;
         assert_eq!(test["ok"], true, "{test}");
 
-        // Opinionated default on Incus: Fedora bootc virtual-machine (`turnout-sandbox`).
+        // Opinionated default on Incus: Fedora 45 cloud virtual-machine (`images:fedora/45/cloud`).
         let id = via_sock["id"].as_str().unwrap();
         let before = f.seen.all().len();
         let child = hub
@@ -251,8 +251,9 @@ fn incus_direct_and_through_a_node() {
             reqs[1].1
         );
         assert!(
-            reqs[1].1.contains("\"alias\":\"turnout-sandbox\""),
-            "Fedora bootc alias: {}",
+            reqs[1].1.contains("\"protocol\":\"simplestreams\"")
+                && reqs[1].1.contains("\"alias\":\"fedora/45/cloud\""),
+            "Fedora 45 cloud simplestreams image: {}",
             reqs[1].1
         );
         let env = reqs
@@ -385,8 +386,8 @@ fn connected_docker_podman_direct_and_via_node() {
             .find(|(l, _)| l.starts_with("POST /containers/create"))
             .expect("container created");
         assert!(
-            created.1.contains("localhost/turnout-sandbox:latest"),
-            "shared Fedora bootc base: {}",
+            created.1.contains("registry.fedoraproject.org/fedora:45"),
+            "default Fedora 45 OCI image: {}",
             created.1
         );
         assert!(
@@ -708,12 +709,23 @@ fn secrets_never_come_back_and_proxmox_is_gone() {
                 "POST",
                 "/sandbox-backends",
                 Some(
+                    json!({"name": "x", "kind": "tart", "route": {"kind": "direct"},
+                    "settings": {}}),
+                ),
+            )
+            .await;
+        assert_eq!(st, 400, "tart is built-in only");
+        let (st, _) = hub
+            .call(
+                "POST",
+                "/sandbox-backends",
+                Some(
                     json!({"name": "x", "kind": "firecracker", "route": {"kind": "direct"},
                     "settings": {}}),
                 ),
             )
             .await;
-        assert_eq!(st, 400, "firecracker is built-in only");
+        assert!(st == 400 || st == 422, "firecracker is gone: {st}");
 
         let (_, patched) = hub
             .call(
@@ -862,5 +874,313 @@ fn sandbox_git_author_and_idle_auto_stop() {
         );
         let row = db::nodes::get(&hub.state.db, nid).await.unwrap().unwrap();
         assert_eq!(row.status, NodeStatus::Offline);
+    });
+}
+
+#[test]
+fn sandbox_repo_config_hub_defaults_and_incus_options() {
+    run(None, async {
+        let hub = real::hub().await;
+        let fi = fake().await;
+        let fd = fake_oci().await;
+
+        // 1. Set Hub global sandbox defaults via PATCH /settings.
+        let (st, settings) = hub
+            .call(
+                "PATCH",
+                "/settings",
+                Some(json!({
+                    "hub_guest_url": "http://10.0.0.1:7878",
+                    "sandbox_default_oci_image": "registry.fedoraproject.org/fedora:44",
+                    "sandbox_default_incus_vm_image": "images:debian/13/cloud",
+                    "sandbox_default_incus_cloud_init": "#cloud-config\npackage_update: true\n",
+                })),
+            )
+            .await;
+        assert_eq!(st, 200, "{settings}");
+        assert_eq!(
+            settings["sandbox_default_oci_image"],
+            "registry.fedoraproject.org/fedora:44"
+        );
+        assert_eq!(
+            settings["sandbox_default_incus_vm_image"],
+            "images:debian/13/cloud"
+        );
+        assert_eq!(
+            settings["sandbox_default_incus_cloud_init"],
+            "#cloud-config\npackage_update: true\n"
+        );
+
+        let incus = backend(
+            &hub,
+            json!({"name": "lab-incus", "kind": "incus", "route": {"kind": "direct"},
+                   "settings": {"socket": fi.socket, "hub_url": "http://10.0.0.1:7878"}}),
+        )
+        .await;
+        let incus_id = incus["id"].as_str().unwrap().to_owned();
+
+        let oci = backend(
+            &hub,
+            json!({"name": "lab-oci", "kind": "oci", "route": {"kind": "direct"},
+                   "settings": {"socket": fd.socket, "hub_url": "http://10.0.0.1:7878"}}),
+        )
+        .await;
+        let oci_id = oci["id"].as_str().unwrap().to_owned();
+
+        // 2. Provisioning without a project inherits Hub global defaults.
+        let before = fi.seen.all().len();
+        let _ = hub
+            .post(
+                &format!("/sandbox-backends/{incus_id}/provision"),
+                json!({"name": "hub-default-box"}),
+            )
+            .await;
+        let create_body: Value = serde_json::from_str(
+            &fi.seen.all()[before..]
+                .iter()
+                .find(|(l, _)| l.starts_with("POST /1.0/instances"))
+                .expect("incus create")
+                .1,
+        )
+        .unwrap();
+        assert_eq!(create_body["source"]["alias"], "debian/13/cloud");
+        assert_eq!(
+            create_body["config"]["cloud-init.user-data"],
+            "#cloud-config\npackage_update: true\n"
+        );
+        assert!(
+            create_body["config"].get("security.secureboot").is_none(),
+            "secureboot is no longer forced unconditionally: {create_body}"
+        );
+
+        // 3. Create a local repo with `.turnout.toml` overriding Incus + OCI sandbox config.
+        let repo_dir = tempfile::tempdir().unwrap();
+        let run_git = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo_dir.path())
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-b", "main"]);
+        std::fs::write(
+            repo_dir.path().join(".turnout.toml"),
+            r##"
+[sandbox]
+cpus = 4
+memory = "8GiB"
+
+[sandbox.incus]
+image = "ghcr.io/acme/dev-box:45"
+vm = false
+storage_pool = "zfs-fast"
+disk_size = "40GiB"
+secure_boot = true
+cloud_init = "#cloud-config\npackages: [ripgrep]\n"
+config = { "security.nesting" = "true" }
+
+[sandbox.oci]
+image = "ghcr.io/acme/oci-dev:latest"
+vm = true
+runtime = "krun"
+"##,
+        )
+        .unwrap();
+        run_git(&["add", ".turnout.toml"]);
+        run_git(&["commit", "-m", "add turnout toml"]);
+
+        let proj = hub
+            .post(
+                "/projects",
+                json!({
+                    "name": "Custom Repo",
+                    "origin_url": repo_dir.path().to_str().unwrap(),
+                }),
+            )
+            .await;
+        let pid = proj["id"].as_str().unwrap();
+
+        // 4. Incus provision for this project picks up OCI pull + all Incus overrides.
+        let before_i = fi.seen.all().len();
+        let (st, child_i) = hub
+            .call(
+                "POST",
+                &format!("/sandbox-backends/{incus_id}/provision"),
+                Some(json!({"project_id": pid})),
+            )
+            .await;
+        assert_eq!(st, 200, "{child_i}");
+        let body_i: Value = serde_json::from_str(
+            &fi.seen.all()[before_i..]
+                .iter()
+                .find(|(l, _)| l.starts_with("POST /1.0/instances"))
+                .expect("incus repo create")
+                .1,
+        )
+        .unwrap();
+        assert_eq!(body_i["type"], "container");
+        assert_eq!(body_i["source"]["protocol"], "oci");
+        assert_eq!(body_i["source"]["server"], "https://ghcr.io");
+        assert_eq!(body_i["source"]["alias"], "acme/dev-box:45");
+        assert_eq!(body_i["config"]["limits.cpu"], "4");
+        assert_eq!(body_i["config"]["limits.memory"], "8GiB");
+        assert_eq!(body_i["config"]["security.secureboot"], "true");
+        assert_eq!(body_i["config"]["security.nesting"], "true");
+        assert_eq!(
+            body_i["config"]["cloud-init.user-data"],
+            "#cloud-config\npackages: [ripgrep]\n"
+        );
+        assert_eq!(body_i["devices"]["root"]["pool"], "zfs-fast");
+        assert_eq!(body_i["devices"]["root"]["size"], "40GiB");
+
+        // 5. OCI provision for this project picks up OCI image + microVM runtime from `.turnout.toml`.
+        let before_d = fd.seen.all().len();
+        let (st, child_d) = hub
+            .call(
+                "POST",
+                &format!("/sandbox-backends/{oci_id}/provision"),
+                Some(json!({"project_id": pid})),
+            )
+            .await;
+        assert_eq!(st, 200, "{child_d}");
+        let body_d: Value = serde_json::from_str(
+            &fd.seen.all()[before_d..]
+                .iter()
+                .find(|(l, _)| l.starts_with("POST /containers/create"))
+                .expect("oci repo create")
+                .1,
+        )
+        .unwrap();
+        assert_eq!(body_d["Image"], "ghcr.io/acme/oci-dev:latest");
+        assert_eq!(body_d["HostConfig"]["Runtime"], "krun");
+        assert_eq!(body_d["HostConfig"]["NanoCpus"], 4_000_000_000u64);
+        assert_eq!(body_d["HostConfig"]["Memory"], 8u64 * 1024 * 1024 * 1024);
+    });
+}
+
+#[test]
+fn incus_baked_daemon_skips_download_and_push() {
+    fn fake_incus_baked(seen: Seen) -> Router {
+        async fn record(
+            State(seen): State<Seen>,
+            method: axum::http::Method,
+            uri: Uri,
+            body: String,
+        ) -> (axum::http::StatusCode, String) {
+            let line = format!(
+                "{method} {}",
+                uri.path_and_query().map_or("", |p| p.as_str())
+            );
+            let is_probe = line.ends_with("/exec") && body.contains("BAKED=");
+            seen.0.lock().unwrap().push((line, body));
+            let path = uri.path();
+            if path == "/1.0" {
+                return (
+                    axum::http::StatusCode::OK,
+                    json!({"type": "sync", "metadata": {
+                        "auth": "trusted", "environment": {"driver": "lxc | qemu"}}})
+                    .to_string(),
+                );
+            }
+            if path == "/1.0/logs/probe.stdout" {
+                return (
+                    axum::http::StatusCode::OK,
+                    "ARCH=x86_64\nBAKED=/custom/opt/turnoutd\nSYSTEMD=1\n".to_owned(),
+                );
+            }
+            if path == "/1.0/operations/op-probe/wait" {
+                return (
+                    axum::http::StatusCode::OK,
+                    json!({"type": "sync", "metadata": {
+                    "status": "Success", "err": "", "metadata": {
+                        "return": 0,
+                        "output": {"1": "/1.0/logs/probe.stdout"}
+                    }}})
+                    .to_string(),
+                );
+            }
+            if path.starts_with("/1.0/operations/") {
+                return (
+                    axum::http::StatusCode::OK,
+                    json!({"type": "sync", "metadata": {
+                        "status": "Success", "err": "", "metadata": {"return": 0, "output": {}}}}
+                    )
+                    .to_string(),
+                );
+            }
+            if path.ends_with("/files") {
+                return (
+                    axum::http::StatusCode::OK,
+                    json!({"type": "sync", "metadata": {}}).to_string(),
+                );
+            }
+            if path.ends_with("/state") && method == axum::http::Method::GET {
+                return (
+                    axum::http::StatusCode::OK,
+                    json!({"type": "sync", "metadata": {"status": "Running"}}).to_string(),
+                );
+            }
+            let op_path = if is_probe {
+                "/1.0/operations/op-probe"
+            } else {
+                "/1.0/operations/op1"
+            };
+            (
+                axum::http::StatusCode::OK,
+                json!({"type": "async", "status_code": 100, "operation": op_path}).to_string(),
+            )
+        }
+        Router::new()
+            .route("/{*rest}", any(record))
+            .with_state(seen)
+    }
+
+    run(None, async {
+        let hub = real::hub().await;
+        let f = start_fake(fake_incus_baked, "incus-baked.sock").await;
+        let incus = backend(
+            &hub,
+            json!({"name": "baked-incus", "kind": "incus", "route": {"kind": "direct"},
+                   "settings": {"socket": f.socket, "hub_url": "http://10.0.0.1:7878"}}),
+        )
+        .await;
+        let bid = incus["id"].as_str().unwrap();
+
+        let (st, child) = hub
+            .call(
+                "POST",
+                &format!("/sandbox-backends/{bid}/provision"),
+                Some(json!({"name": "baked-box"})),
+            )
+            .await;
+        assert_eq!(st, 200, "{child}");
+
+        let reqs = f.seen.all();
+        assert!(
+            reqs.iter()
+                .any(|(l, _)| l.contains("/files?path=%2Fetc%2Fturnout%2Fturnoutd.env")),
+            "env file must still be pushed: {reqs:?}"
+        );
+        let unit = reqs
+            .iter()
+            .find(|(l, _)| l.contains("/files?path=%2Fetc%2Fsystemd%2Fsystem%2Fturnoutd.service"))
+            .expect("systemd unit pointing to baked binary must be pushed");
+        assert!(
+            unit.1
+                .contains("ExecStart=/custom/opt/turnoutd --host-sandboxes off"),
+            "systemd unit must launch the baked binary: {}",
+            unit.1
+        );
+        assert!(
+            !reqs
+                .iter()
+                .any(|(l, _)| l.contains("turnoutd.tar") || l.contains("bootstrap.sh")),
+            "baked guest must skip tar upload and bootstrap download: {reqs:?}"
+        );
     });
 }

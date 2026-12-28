@@ -78,6 +78,7 @@ impl Node {
                 cpus,
                 mem_mib,
                 network,
+                runtime,
             } => {
                 let p = self.executor(kind)?;
                 self.child_status(child_node_id, NodeStatus::Provisioning, None)
@@ -91,6 +92,7 @@ impl Node {
                     cpus,
                     mem_mib,
                     network,
+                    runtime,
                 };
                 match p.provision(&spec).await {
                     Ok(instance) => Ok(DaemonResponse::Provisioned { instance }),

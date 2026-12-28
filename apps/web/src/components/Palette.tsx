@@ -5,7 +5,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { Block, CodeEntry } from "../bindings";
 import { api } from "../api/client";
-import { useApp } from "../store/app";
+import { pinChat, useApp } from "../store/app";
 import { useSettled, settleChat, unsettleChat } from "../store/settled";
 import { cleanAddress, recordVisit, useRecent } from "../store/recent";
 import { getMemory } from "../store/remembered";
@@ -20,7 +20,7 @@ import { titleOf } from "../features/dashboards/words";
 import { SETTINGS, TAB_LABEL } from "../features/settings/searchIndex";
 import { Popover, sheetsHere } from "./Popover";
 import { SearchInput } from "./form/text";
-import { IconSearch } from "./icons";
+import { IconPin, IconSearch } from "./icons";
 import { IconButton } from "./ui";
 import { StatusMark } from "./status";
 import { PlaceIcon } from "./PlaceIcon";
@@ -162,6 +162,7 @@ function PalettePanel({ route, anchor, onClose }: { route: Route; anchor: RefObj
       <span className="flex w-3 shrink-0 justify-center">{item.status ? <StatusMark status={item.status} label={false} className={item.settled ? "opacity-50" : undefined} /> : item.place ? <PlaceIcon place={item.place} size={13} className="text-faint" /> : null}</span>
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
         <Title item={item} ranges={highlight(item.title, query)} />
+        {item.pinned ? <IconPin size={11} fill="currentColor" className="shrink-0 self-center text-faint" /> : null}
         {item.detail ? <span className="min-w-0 shrink-[2] truncate text-xs text-faint">{item.detail}</span> : null}
       </span>
       <span className="shrink-0 text-xs text-faint">{KIND_WORD[item.kind]}</span>
@@ -303,6 +304,7 @@ export function usePaletteItems(route: Route): PaletteItem[] {
             detail: `${nameOf(pid)} › ${b.branch}`,
             href: href({ name: "block", blockId: b.id, tab: "session" }),
             status: b.status,
+            pinned: b.pinned_at != null,
             settled: settled.has(b.id),
             at: b.updated_at,
           });
@@ -411,6 +413,17 @@ export function usePaletteItems(route: Route): PaletteItem[] {
         href: href({ name: "new-chat", projectId, ...(branch ? { branch } : {}) }),
       });
     if (here) {
+      const isSubagent = !!here.started_by && !here.started_by.detached;
+      if (!isSubagent) {
+        const pinned = here.pinned_at != null;
+        out.push({
+          id: "action:pin",
+          kind: "action",
+          title: pinned ? "Unpin this chat" : "Pin this chat",
+          detail: chatTitle(here),
+          run: () => void pinChat(here.id, !pinned).catch(() => {}),
+        });
+      }
       const isSettled = settled.has(here.id);
       out.push({
         id: "action:settle",

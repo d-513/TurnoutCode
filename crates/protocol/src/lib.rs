@@ -25,6 +25,7 @@ pub mod agents;
 pub mod api;
 pub mod apps;
 pub mod artifacts;
+pub mod bg;
 pub mod browser;
 pub mod cas;
 pub mod codegraph;
@@ -89,6 +90,10 @@ pub fn specta_types() -> specta::Types {
     // ports
     t.register_mut::<ports::OpenPort>()
         .register_mut::<ports::ChatPorts>();
+    // background commands
+    t.register_mut::<bg::BgStatus>()
+        .register_mut::<bg::BgCommand>()
+        .register_mut::<bg::BgOutputResponse>();
     // apps
     t.register_mut::<config::AppCommand>()
         .register_mut::<config::CommandKind>()
@@ -296,9 +301,12 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<sandboxes::ProvisionSandboxRequest>()
         .register_mut::<sandboxes::IncusSettings>()
         .register_mut::<sandboxes::OciSettings>()
-        .register_mut::<sandboxes::FirecrackerSettings>()
         .register_mut::<sandboxes::TartSettings>()
-        .register_mut::<sandboxes::BuiltInCapability>();
+        .register_mut::<sandboxes::BuiltInCapability>()
+        .register_mut::<config::SandboxRepoConfig>()
+        .register_mut::<config::IncusRepoConfig>()
+        .register_mut::<config::OciRepoConfig>()
+        .register_mut::<config::TartRepoConfig>();
     // users / auth
     t.register_mut::<users::UserRole>()
         .register_mut::<users::User>()

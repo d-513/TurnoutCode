@@ -4,15 +4,16 @@
 //! * Without `url` and `socket` on a `direct` route the socket is found like the `incus` CLI
 //!   does: `/run/incus` or `/var/lib/incus`, and the `incus-user` socket (project
 //!   `user-<uid>`) when only that one is writable.
-//! * Opinionated default: Fedora bootc VMs (`turnout-sandbox`, built with `make sandbox-vm-image`)
-//!   when the server has the `qemu` driver and `default_vm` is true; containers use
-//!   `turnout-sandbox-container` (`make sandbox-container-image`), or any `images:<alias>`,
-//!   `copy:<instance>[/<snapshot>]`, local alias or 64-hex fingerprint.
-//! * Guest setup: once the instance answers, the env file, the unit and the bootstrap script
-//!   (`turnout_protocol::sandboxes::bootstrap_script`) are pushed into it and the script runs.
+//! * Default images: Fedora Cloud (`images:fedora/45/cloud`) for both VMs (default when `qemu` is
+//!   available) and containers. Also supports native OCI pulls (`oci:<ref>` or direct registry
+//!   refs such as `registry.fedoraproject.org/fedora:45`, `ghcr.io/...`), `images:<alias>`,
+//!   `copy:<instance>[/<snapshot>]`, local aliases, and 64-hex fingerprints.
+//! * Guest setup: probes for a baked `turnoutd` first; if absent, pushes the Hub's local
+//!   `turnoutd` tarball directly over Incus `/files` (works without `curl`/`wget` in the guest),
+//!   falling back to `bootstrap_script` Hub download when the Hub lacks a binary for that arch.
 
 use super::{
-    CreateSpec, Problem, SandboxBackend,
+    CreateSpec, Problem, SandboxBackend, guest,
     route::{self, Endpoint, Http, Tls},
 };
 use crate::state::AppState;
@@ -27,8 +28,10 @@ use turnout_protocol::{
     model::NodeStatus,
     sandboxes::{
         BackendRoute, DEFAULT_INCUS_CONTAINER_IMAGE, DEFAULT_INCUS_VM_IMAGE, ForwardTarget,
-        GUEST_ENV_FILE, GUEST_SCRIPT, GUEST_UNIT, GuestStart, IncusSettings, SandboxBackendKind,
-        SandboxCapabilities, bootstrap_script, instance_name, parse_target, secrets, systemd_unit,
+        GUEST_DIR, GUEST_DONE_MARKER, GUEST_ENV_FILE, GUEST_PATH, GUEST_SCRIPT, GUEST_UNIT,
+        GuestStart, IncusSettings, RESOLVE_DAEMON_SNIPPET, SandboxBackendKind, SandboxCapabilities,
+        bootstrap_script, instance_name, parse_target, secrets, systemd_unit, systemd_unit_for,
+        validate_incus_extra_config,
     },
 };
 
@@ -68,7 +71,7 @@ impl Incus {
         }
     }
 
-    async fn connect(&self) -> Result<Conn, Problem> {
+    async fn connect(&self, project_override: Option<&str>) -> Result<Conn, Problem> {
         let url = self
             .settings
             .url
@@ -91,7 +94,18 @@ impl Incus {
                 ));
             }
         }
-        let mut project = self.settings.project.clone().filter(|p| !p.is_empty());
+        let mut project = project_override
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                self.settings
+                    .project
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned)
+            });
         // Through a computer to host:port without a URL: Incus' HTTPS API at that address.
         let routed_url = match (&url, &self.route) {
             (None, BackendRoute::ViaNode { target, .. }) => match parse_target(target) {
@@ -131,8 +145,10 @@ impl Incus {
         Ok(Conn { http, project })
     }
 
-    async fn conn(&self) -> anyhow::Result<Conn> {
-        self.connect().await.map_err(|p| anyhow!(p.reason))
+    async fn conn(&self, project_override: Option<&str>) -> anyhow::Result<Conn> {
+        self.connect(project_override)
+            .await
+            .map_err(|p| anyhow!(p.reason))
     }
 }
 
@@ -287,7 +303,12 @@ impl Conn {
         Ok(())
     }
 
-    async fn setup_guest(&self, instance: &str, spec: &CreateSpec) -> anyhow::Result<()> {
+    async fn setup_guest(
+        &self,
+        instance: &str,
+        spec: &CreateSpec,
+        guest_daemon_dir: Option<&Path>,
+    ) -> anyhow::Result<()> {
         // A VM answers once its agent is up; a container almost immediately.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
         loop {
@@ -299,6 +320,18 @@ impl Conn {
                 _ => tokio::time::sleep(Duration::from_secs(1)).await,
             }
         }
+        let probe_script = format!(
+            "export PATH=\"{GUEST_PATH}:$PATH\"\n\
+             {RESOLVE_DAEMON_SNIPPET}\n\
+             if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then s=1; else s=0; fi\n\
+             printf 'ARCH=%s\\nBAKED=%s\\nSYSTEMD=%s\\n' \"$(uname -m 2>/dev/null || true)\" \"$TURNOUTD_BIN\" \"$s\"\n"
+        );
+        let probe = self
+            .exec(instance, &["sh", "-c", &probe_script])
+            .await
+            .context("probing guest environment")?;
+        let (arch, baked, has_systemd) = parse_probe_output(&probe.stdout);
+
         self.sh(
             instance,
             "creating guest directories",
@@ -306,21 +339,112 @@ impl Conn {
         )
         .await?;
         let env = spec.guest.env_file().map_err(|e| anyhow!(e))?;
-        let script = bootstrap_script(&spec.guest, GuestStart::Systemd);
-        let unit = systemd_unit();
-        for (path, mode, text) in [
-            (GUEST_ENV_FILE, "0600", env.as_str()),
-            (GUEST_UNIT, "0644", unit.as_str()),
-            (GUEST_SCRIPT, "0700", script.as_str()),
-        ] {
-            self.push(instance, path, mode, text.as_bytes()).await?;
+        self.push(instance, GUEST_ENV_FILE, "0600", env.as_bytes())
+            .await?;
+
+        let git = git_config_snippet(spec);
+
+        // 1. Baked daemon detected: never download or push turnoutd, just start it.
+        if let Some(baked_bin) = baked {
+            tracing::info!(
+                instance,
+                baked = %baked_bin,
+                has_systemd,
+                "using baked turnoutd in Incus guest"
+            );
+            if has_systemd {
+                let unit = systemd_unit_for(&baked_bin);
+                self.push(instance, GUEST_UNIT, "0644", unit.as_bytes())
+                    .await?;
+                let script = format!(
+                    "set -e\n\
+                     {git}\
+                     systemctl daemon-reload\n\
+                     systemctl enable --now turnoutd.service\n\
+                     mkdir -p /var/lib/turnout\n\
+                     touch {GUEST_DONE_MARKER}\n"
+                );
+                return self.sh(instance, "starting baked turnoutd", &script).await;
+            }
+            let bg = launch_bg_snippet(&baked_bin);
+            let script = format!("set -e\n{git}{bg}");
+            return self.sh(instance, "starting baked turnoutd", &script).await;
         }
+
+        // 2. Direct push via Incus `/files` when the Hub has a daemon bundle for the guest arch
+        //    (works even in minimal images without curl/wget).
+        if let Some(ref arch_str) = arch
+            && let Ok(tar) = guest::daemon_tar(guest_daemon_dir, arch_str).await
+        {
+            tracing::info!(
+                instance,
+                arch = %arch_str,
+                has_systemd,
+                "pushing turnoutd tar directly into Incus guest"
+            );
+            self.push(instance, "/tmp/turnoutd.tar", "0600", &tar)
+                .await?;
+            if has_systemd {
+                let unit = systemd_unit_for("/usr/local/bin/turnoutd");
+                self.push(instance, GUEST_UNIT, "0644", unit.as_bytes())
+                    .await?;
+            }
+            let start = if has_systemd {
+                format!(
+                    "systemctl daemon-reload\n\
+                     systemctl enable --now turnoutd.service\n\
+                     mkdir -p /var/lib/turnout\n\
+                     touch {GUEST_DONE_MARKER}\n"
+                )
+            } else {
+                launch_bg_snippet("/usr/local/bin/turnoutd")
+            };
+            let unpack = format!(
+                "set -e\n\
+                 target_dir=\"{GUEST_DIR}\"\n\
+                 if [ -L \"{GUEST_DIR}\" ]; then target_dir=\"$(readlink -f \"{GUEST_DIR}\")\"; fi\n\
+                 mkdir -p \"$(dirname \"$target_dir\")\"\n\
+                 rm -rf \"${{target_dir}}.new\" && mkdir -p \"${{target_dir}}.new\"\n\
+                 tar -xf /tmp/turnoutd.tar -C \"${{target_dir}}.new\"\n\
+                 rm -f /tmp/turnoutd.tar\n\
+                 rm -rf \"$target_dir\" && mv \"${{target_dir}}.new\" \"$target_dir\"\n\
+                 mkdir -p /usr/local/bin\n\
+                 ln -sf \"{GUEST_DIR}/turnoutd\" /usr/local/bin/turnoutd\n\
+                 {git}\
+                 {start}"
+            );
+            return self
+                .sh(instance, "installing pushed turnoutd", &unpack)
+                .await;
+        }
+
+        // 3. Fallback: run `bootstrap_script` (downloads `turnoutd` from Hub HTTP endpoint).
+        let use_systemd = has_systemd || arch.is_none();
+        let start_mode = if use_systemd {
+            GuestStart::Systemd
+        } else {
+            GuestStart::Caller
+        };
+        let script = bootstrap_script(&spec.guest, start_mode);
+        if use_systemd {
+            let unit = systemd_unit();
+            self.push(instance, GUEST_UNIT, "0644", unit.as_bytes())
+                .await?;
+        }
+        self.push(instance, GUEST_SCRIPT, "0700", script.as_bytes())
+            .await?;
         self.sh(
             instance,
             "setting up the guest",
             &format!("sh {GUEST_SCRIPT}"),
         )
-        .await
+        .await?;
+        if !use_systemd {
+            let bg = launch_bg_snippet("/usr/local/bin/turnoutd");
+            self.sh(instance, "starting turnoutd", &format!("set -e\n{bg}"))
+                .await?;
+        }
+        Ok(())
     }
 
     async fn destroy(&self, instance: &str) -> anyhow::Result<()> {
@@ -344,7 +468,7 @@ impl SandboxBackend for Incus {
     }
 
     async fn probe(&self) -> Result<SandboxCapabilities, Problem> {
-        let c = self.connect().await?;
+        let c = self.connect(None).await?;
         let v = c
             .call("GET", "/1.0", None)
             .await
@@ -368,30 +492,23 @@ impl SandboxBackend for Incus {
     /// deleted again, so nothing half-made is left behind.
     async fn create(&self, spec: &CreateSpec) -> anyhow::Result<String> {
         spec.guest.env_vars().map_err(|e| anyhow!(e))?;
-        let c = self.conn().await?;
+        validate_incus_extra_config(&self.settings.extra_config).map_err(|e| anyhow!(e))?;
+        validate_incus_extra_config(&spec.incus.extra_config).map_err(|e| anyhow!(e))?;
+        let project_override = spec
+            .incus
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let c = self.conn(project_override).await?;
         let body = create_body(spec, &self.settings);
         let name = body["name"].as_str().unwrap_or_default().to_owned();
-        if let Err(e) = c.call("POST", "/1.0/instances", Some(&body)).await {
-            let msg = format!("{e:#}");
-            if msg.to_ascii_lowercase().contains("not found")
-                && body["source"]["alias"]
-                    .as_str()
-                    .is_some_and(|a| a == DEFAULT_VM_IMAGE || a == DEFAULT_CONTAINER_IMAGE)
-            {
-                let cmd = if body["type"] == "virtual-machine" {
-                    "make sandbox-vm-image"
-                } else {
-                    "make sandbox-container-image"
-                };
-                bail!(
-                    "{msg}. Import the Fedora bootc image with `{cmd}` or set a different image \
-                     in this backend's settings."
-                );
-            }
-            return Err(e);
-        }
+        c.call("POST", "/1.0/instances", Some(&body)).await?;
         tracing::info!(instance = %name, child = %spec.child, "incus instance created");
-        if let Err(e) = c.setup_guest(&name, spec).await {
+        if let Err(e) = c
+            .setup_guest(&name, spec, self.state.config.guest_daemon_dir.as_deref())
+            .await
+        {
             tracing::warn!(instance = %name, error = format!("{e:#}"), "guest setup failed");
             if let Err(e) = c.destroy(&name).await {
                 tracing::warn!(instance = %name, error = %e, "removing failed guest");
@@ -399,28 +516,41 @@ impl SandboxBackend for Incus {
             return Err(e.context(format!("setting up {name}")));
         }
         tracing::info!(instance = %name, child = %spec.child, "incus guest ready");
-        Ok(name)
+        let default_proj = self
+            .settings
+            .project
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        Ok(match project_override {
+            Some(p) if default_proj != Some(p) => format!("{name}@{p}"),
+            _ => name,
+        })
     }
 
     async fn start(&self, instance: &str) -> anyhow::Result<()> {
-        self.conn().await?.set_state(instance, "start", false).await
+        let (inst, proj) = split_instance(instance);
+        self.conn(proj).await?.set_state(inst, "start", false).await
     }
 
     async fn stop(&self, instance: &str) -> anyhow::Result<()> {
-        self.conn().await?.set_state(instance, "stop", false).await
+        let (inst, proj) = split_instance(instance);
+        self.conn(proj).await?.set_state(inst, "stop", false).await
     }
 
     async fn destroy(&self, instance: &str) -> anyhow::Result<()> {
-        self.conn().await?.destroy(instance).await
+        let (inst, proj) = split_instance(instance);
+        self.conn(proj).await?.destroy(inst).await
     }
 
     async fn status(&self, instance: &str) -> anyhow::Result<NodeStatus> {
+        let (inst, proj) = split_instance(instance);
         let v = self
-            .conn()
+            .conn(proj)
             .await?
             .call(
                 "GET",
-                &format!("/1.0/instances/{}/state", urlencode(instance)),
+                &format!("/1.0/instances/{}/state", urlencode(inst)),
                 None,
             )
             .await?;
@@ -505,66 +635,207 @@ fn exec_body(argv: &[&str]) -> Value {
     })
 }
 
+fn split_instance(instance: &str) -> (&str, Option<&str>) {
+    match instance.split_once('@') {
+        Some((name, proj)) if !proj.is_empty() => (name, Some(proj)),
+        _ => (instance, None),
+    }
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn git_config_snippet(spec: &CreateSpec) -> String {
+    format!(
+        "if command -v git >/dev/null 2>&1; then\n\
+         git config --file /root/.gitconfig user.name {name}\n\
+         git config --file /root/.gitconfig user.email {email}\n\
+         fi\n",
+        name = sh_quote(&spec.guest.git_name),
+        email = sh_quote(&spec.guest.git_email),
+    )
+}
+
+fn launch_bg_snippet(bin: &str) -> String {
+    format!(
+        "mkdir -p /var/lib/turnout /run/turnout\n\
+         chmod 700 /run/turnout\n\
+         set -a; . {GUEST_ENV_FILE}; set +a\n\
+         export HOME=/root IS_SANDBOX=1 RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo\n\
+         export PATH=\"{GUEST_PATH}:$PATH\"\n\
+         nohup {bin} --host-sandboxes off >/var/log/turnoutd.log 2>&1 </dev/null &\n\
+         touch {GUEST_DONE_MARKER}\n",
+        bin = sh_quote(bin),
+    )
+}
+
+pub(crate) fn parse_probe_output(stdout: &str) -> (Option<String>, Option<String>, bool) {
+    let mut arch = None;
+    let mut baked = None;
+    let mut has_systemd = false;
+    for line in stdout.lines() {
+        let line = line.trim();
+        if let Some(v) = line.strip_prefix("ARCH=") {
+            let v = v.trim();
+            if !v.is_empty() {
+                arch = Some(v.to_owned());
+            }
+        } else if let Some(v) = line.strip_prefix("BAKED=") {
+            let v = v.trim();
+            if !v.is_empty()
+                && !v
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            {
+                baked = Some(v.to_owned());
+            }
+        } else if let Some(v) = line.strip_prefix("SYSTEMD=") {
+            has_systemd = v.trim() == "1";
+        }
+    }
+    (arch, baked, has_systemd)
+}
+
+fn parse_oci_ref(raw: &str) -> (String, String) {
+    let r = raw.trim();
+    if let Some((first, rest)) = r.split_once('/')
+        && !rest.is_empty()
+        && (first.contains('.') || first.contains(':') || first == "localhost")
+    {
+        return (format!("https://{first}"), rest.to_owned());
+    }
+    let alias = if r.contains('/') {
+        r.to_owned()
+    } else {
+        format!("library/{r}")
+    };
+    ("https://docker.io".to_owned(), alias)
+}
+
+/// Convert an image specifier into an Incus `POST /1.0/instances` `source` object.
+pub(crate) fn image_source(tmpl: &str) -> Value {
+    let tmpl = tmpl.trim();
+    if let Some(src) = tmpl.strip_prefix("copy:") {
+        json!({ "type": "copy", "source": src, "instance_only": true })
+    } else if let Some(oci_ref) = tmpl.strip_prefix("oci:") {
+        let (server, alias) = parse_oci_ref(oci_ref);
+        json!({
+            "type": "image",
+            "protocol": "oci",
+            "server": server,
+            "alias": alias,
+            "mode": "pull",
+        })
+    } else if let Some(alias) = tmpl.strip_prefix("images:") {
+        json!({
+            "type": "image",
+            "alias": alias,
+            "server": IMAGES_SERVER,
+            "protocol": "simplestreams",
+            "mode": "pull",
+        })
+    } else if tmpl.len() == 64 && tmpl.bytes().all(|b| b.is_ascii_hexdigit()) {
+        json!({ "type": "image", "fingerprint": tmpl })
+    } else if let Some((first, rest)) = tmpl.split_once('/')
+        && !rest.is_empty()
+        && (first.contains('.') || first == "localhost" || first.starts_with("localhost:"))
+    {
+        json!({
+            "type": "image",
+            "protocol": "oci",
+            "server": format!("https://{first}"),
+            "alias": rest,
+            "mode": "pull",
+        })
+    } else {
+        json!({ "type": "image", "alias": tmpl })
+    }
+}
+
 /// `POST /1.0/instances` body.
 pub(crate) fn create_body(spec: &CreateSpec, s: &IncusSettings) -> Value {
     let name = instance_name(&spec.name, spec.child);
     let want_vm = spec.vm.unwrap_or(s.default_vm);
-    let image = |v: &Option<String>| v.clone().filter(|i| !i.trim().is_empty());
+    let non_empty = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+            .map(str::to_owned)
+    };
     let default = if want_vm {
-        image(&s.vm_image)
-            .or_else(|| image(&s.image))
+        non_empty(&s.vm_image)
+            .or_else(|| non_empty(&spec.incus.default_vm_image))
             .unwrap_or_else(|| DEFAULT_VM_IMAGE.to_owned())
     } else {
-        image(&s.image).unwrap_or_else(|| DEFAULT_CONTAINER_IMAGE.to_owned())
+        non_empty(&s.image)
+            .or_else(|| non_empty(&spec.incus.default_container_image))
+            .unwrap_or_else(|| DEFAULT_CONTAINER_IMAGE.to_owned())
     };
-    let tmpl = spec
-        .template
-        .clone()
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or(default);
+    let tmpl = non_empty(&spec.template).unwrap_or(default);
     let (vm, tmpl) = match tmpl.strip_prefix("vm:") {
         Some(rest) => (true, rest.to_owned()),
         None => (want_vm, tmpl),
     };
-    let source = if let Some(src) = tmpl.strip_prefix("copy:") {
-        json!({ "type": "copy", "source": src, "instance_only": true })
-    } else if let Some(alias) = tmpl.strip_prefix("images:") {
-        json!({
-            "type": "image", "alias": alias, "server": IMAGES_SERVER,
-            "protocol": "simplestreams", "mode": "pull",
-        })
-    } else if tmpl.len() == 64 && tmpl.bytes().all(|b| b.is_ascii_hexdigit()) {
-        json!({ "type": "image", "fingerprint": tmpl })
-    } else {
-        json!({ "type": "image", "alias": tmpl })
-    };
-    // The join token only travels in the guest's env file, never in instance config.
-    let mut config = json!({ "user.turnout.node_id": spec.child.to_string() });
-    if vm {
-        let cpus = s.cpus.unwrap_or(DEFAULT_VM_CPUS).max(1);
-        let memory = s
-            .memory
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .unwrap_or(DEFAULT_VM_MEMORY);
-        config["limits.cpu"] = json!(cpus.to_string());
-        config["limits.memory"] = json!(memory);
-        // Fedora bootc qcow2 images built with bootc-image-builder may not carry Incus's
-        // OVMF Secure Boot keys; disable Secure Boot on VMs so they always boot cleanly.
-        config["security.secureboot"] = json!("false");
-    } else {
-        if let Some(cpus) = s.cpus.filter(|&c| c > 0) {
-            config["limits.cpu"] = json!(cpus.to_string());
-        }
-        if let Some(mem) = s.memory.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-            config["limits.memory"] = json!(mem);
+    let source = image_source(&tmpl);
+
+    let mut config = serde_json::Map::new();
+    // Apply backend extra_config first, then per-provision overrides on top.
+    for (k, v) in s.extra_config.iter().chain(spec.incus.extra_config.iter()) {
+        let k = k.trim();
+        if !k.is_empty()
+            && !k.starts_with("user.turnout.")
+            && !k
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
+            config.insert(k.to_owned(), json!(v));
         }
     }
-    let profile = s
-        .profile
-        .clone()
-        .filter(|p| !p.is_empty())
+
+    let mem_from_mib = spec.mem_mib.filter(|&m| m > 0).map(|m| format!("{m}MiB"));
+    let memory = mem_from_mib
+        .or_else(|| non_empty(&spec.incus.memory))
+        .or_else(|| non_empty(&s.memory));
+    let cpus = spec.cpus.or(s.cpus);
+
+    if vm {
+        let cpus = cpus.unwrap_or(DEFAULT_VM_CPUS).max(1);
+        let mem = memory.unwrap_or_else(|| DEFAULT_VM_MEMORY.to_owned());
+        config.insert("limits.cpu".into(), json!(cpus.to_string()));
+        config.insert("limits.memory".into(), json!(mem));
+    } else {
+        if let Some(cpus) = cpus.filter(|&c| c > 0) {
+            config.insert("limits.cpu".into(), json!(cpus.to_string()));
+        }
+        if let Some(mem) = memory {
+            config.insert("limits.memory".into(), json!(mem));
+        }
+    }
+
+    if let Some(sb) = spec.incus.secure_boot.or(s.secure_boot) {
+        config.insert(
+            "security.secureboot".into(),
+            json!(if sb { "true" } else { "false" }),
+        );
+    }
+
+    let cloud_init = spec
+        .incus
+        .cloud_init
+        .as_deref()
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| s.cloud_init.as_deref().filter(|c| !c.trim().is_empty()));
+    if let Some(ci) = cloud_init {
+        config.insert("cloud-init.user-data".into(), json!(ci));
+    }
+
+    // Always set Turnout's own metadata LAST so extra_config can never clobber it.
+    // The join token only travels in the guest's env file, never in instance config.
+    config.insert("user.turnout.node_id".into(), json!(spec.child.to_string()));
+
+    let profile = non_empty(&spec.incus.profile)
+        .or_else(|| non_empty(&s.profile))
         .unwrap_or_else(|| "default".into());
     let mut body = json!({
         "name": name,
@@ -572,23 +843,33 @@ pub(crate) fn create_body(spec: &CreateSpec, s: &IncusSettings) -> Value {
         "start": true,
         "source": source,
         "profiles": [profile],
-        "config": config,
+        "config": Value::Object(config),
         "description": format!("turnout sandbox {}", spec.child),
     });
+
+    let disk_size = non_empty(&spec.incus.disk_size).or_else(|| non_empty(&s.disk_size));
+    let storage_pool = non_empty(&spec.incus.storage_pool).or_else(|| non_empty(&s.storage_pool));
     if vm {
-        let disk = s
-            .disk_size
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-            .unwrap_or(DEFAULT_VM_DISK);
-        body["devices"] = json!({
-            "root": {
-                "path": "/",
-                "type": "disk",
-                "size": disk,
-            }
-        });
+        let disk = disk_size.unwrap_or_else(|| DEFAULT_VM_DISK.to_owned());
+        let mut root = serde_json::Map::new();
+        root.insert("path".into(), json!("/"));
+        root.insert("type".into(), json!("disk"));
+        root.insert("size".into(), json!(disk));
+        if let Some(pool) = storage_pool {
+            root.insert("pool".into(), json!(pool));
+        }
+        body["devices"] = json!({ "root": Value::Object(root) });
+    } else if disk_size.is_some() || storage_pool.is_some() {
+        let mut root = serde_json::Map::new();
+        root.insert("path".into(), json!("/"));
+        root.insert("type".into(), json!("disk"));
+        if let Some(disk) = disk_size {
+            root.insert("size".into(), json!(disk));
+        }
+        if let Some(pool) = storage_pool {
+            root.insert("pool".into(), json!(pool));
+        }
+        body["devices"] = json!({ "root": Value::Object(root) });
     }
     body
 }
@@ -608,6 +889,7 @@ pub(crate) fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sandboxes::IncusOverrides;
     use turnout_protocol::{ids::NodeId, sandboxes::GuestBootstrap};
 
     fn spec(template: Option<&str>, vm: Option<bool>) -> CreateSpec {
@@ -627,63 +909,237 @@ mod tests {
             cpus: None,
             mem_mib: None,
             network: None,
+            runtime: None,
+            incus: IncusOverrides::default(),
         }
     }
 
     #[test]
-    fn create_body_defaults_to_fedora_bootc_vm_and_supports_containers() {
+    fn image_source_supports_all_six_formats() {
+        // 1. copy:<instance>
+        assert_eq!(
+            image_source("copy:tmpl/base"),
+            json!({"type": "copy", "source": "tmpl/base", "instance_only": true})
+        );
+        // 2. oci:<ref> (with registry, org/repo, and bare Docker Hub image)
+        assert_eq!(
+            image_source("oci:ghcr.io/acme/dev:latest"),
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://ghcr.io",
+                "alias": "acme/dev:latest",
+                "mode": "pull",
+            })
+        );
+        assert_eq!(
+            image_source("oci:ubuntu:24.04"),
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://docker.io",
+                "alias": "library/ubuntu:24.04",
+                "mode": "pull",
+            })
+        );
+        assert_eq!(
+            image_source("oci:myorg/tool:v2"),
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://docker.io",
+                "alias": "myorg/tool:v2",
+                "mode": "pull",
+            })
+        );
+        assert_eq!(
+            image_source("oci:localhost:5000/app:dev"),
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://localhost:5000",
+                "alias": "app:dev",
+                "mode": "pull",
+            })
+        );
+        // 3. Direct registry OCI ref without `oci:` prefix
+        assert_eq!(
+            image_source("registry.fedoraproject.org/fedora:45"),
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://registry.fedoraproject.org",
+                "alias": "fedora:45",
+                "mode": "pull",
+            })
+        );
+        assert_eq!(
+            image_source("ghcr.io/owner/img:tag"),
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://ghcr.io",
+                "alias": "owner/img:tag",
+                "mode": "pull",
+            })
+        );
+        assert_eq!(
+            image_source("docker.io/library/ubuntu:24.04"),
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://docker.io",
+                "alias": "library/ubuntu:24.04",
+                "mode": "pull",
+            })
+        );
+        assert_eq!(
+            image_source("localhost/my-dev:1"),
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://localhost",
+                "alias": "my-dev:1",
+                "mode": "pull",
+            })
+        );
+        // 4. images:<alias> (simplestreams)
+        assert_eq!(
+            image_source("images:fedora/45/cloud"),
+            json!({
+                "type": "image",
+                "alias": "fedora/45/cloud",
+                "server": IMAGES_SERVER,
+                "protocol": "simplestreams",
+                "mode": "pull",
+            })
+        );
+        // 5. 64-hex fingerprint
+        let fp = "a".repeat(64);
+        assert_eq!(
+            image_source(&fp),
+            json!({"type": "image", "fingerprint": fp})
+        );
+        // 6. Local alias
+        assert_eq!(
+            image_source("my-local-image"),
+            json!({"type": "image", "alias": "my-local-image"})
+        );
+        assert_eq!(
+            image_source("team/local-alias"),
+            json!({"type": "image", "alias": "team/local-alias"})
+        );
+    }
+
+    #[test]
+    fn create_body_defaults_and_overrides() {
         let s = IncusSettings::default();
-        // Default: Fedora bootc VM with CPU, RAM, and 30GiB root disk.
+        // Default: Fedora Cloud VM (simplestreams) with CPU, RAM, 30GiB disk, and Incus default Secure Boot.
         let b = create_body(&spec(None, None), &s);
         assert_eq!(b["type"], "virtual-machine");
         assert_eq!(b["start"], true);
-        assert_eq!(
-            b["source"],
-            json!({"type": "image", "alias": DEFAULT_VM_IMAGE})
-        );
+        assert_eq!(b["source"]["protocol"], "simplestreams");
+        assert_eq!(b["source"]["alias"], "fedora/45/cloud");
         assert_eq!(b["config"]["limits.cpu"], "4");
         assert_eq!(b["config"]["limits.memory"], "4GiB");
-        assert_eq!(b["config"]["security.secureboot"], "false");
+        assert!(b["config"].get("security.secureboot").is_none());
         assert_eq!(b["devices"]["root"]["size"], "30GiB");
+        assert!(b["devices"]["root"].get("pool").is_none());
         assert!(
             !b.to_string().contains("tok_ABC123-xyz"),
             "no token in config"
         );
 
-        // Explicit container uses shared container alias.
+        // Explicit container uses default container image; no devices unless disk/pool set.
         let b = create_body(&spec(None, Some(false)), &s);
         assert_eq!(b["type"], "container");
-        assert_eq!(
-            b["source"],
-            json!({"type": "image", "alias": DEFAULT_CONTAINER_IMAGE})
-        );
+        assert_eq!(b["source"]["protocol"], "simplestreams");
+        assert_eq!(b["source"]["alias"], "fedora/45/cloud");
         assert!(b["config"].get("security.secureboot").is_none());
         assert!(b.get("devices").is_none());
 
-        // Copy + vm prefix + simplestreams + fingerprint.
-        let b = create_body(&spec(Some("vm:copy:tmpl/base"), Some(false)), &s);
+        // Per-provision overrides + extra_config + cloud_init + storage_pool + secure_boot.
+        let mut s_cfg = IncusSettings {
+            storage_pool: Some("backend-pool".into()),
+            cloud_init: Some("#cloud-config\npackages: [git]\n".into()),
+            secure_boot: Some(false),
+            extra_config: BTreeMap::from([
+                ("security.nesting".into(), "false".into()),
+                ("limits.cpu.allowance".into(), "50%".into()),
+                ("user.turnout.node_id".into(), "evil".into()),
+            ]),
+            ..s.clone()
+        };
+        let mut sp = spec(Some("vm:copy:tmpl/base"), Some(false));
+        sp.cpus = Some(8);
+        sp.incus = IncusOverrides {
+            memory: Some("16GiB".into()),
+            disk_size: Some("80GiB".into()),
+            storage_pool: Some("zfs-fast".into()),
+            profile: Some("dev".into()),
+            project: Some("work".into()),
+            cloud_init: Some("#cloud-config\npackages: [ripgrep]\n".into()),
+            secure_boot: Some(true),
+            extra_config: BTreeMap::from([
+                ("security.nesting".into(), "true".into()),
+                ("user.turnout.node_id".into(), "also-evil".into()),
+            ]),
+            default_vm_image: Some("images:ubuntu/24.04/cloud".into()),
+            default_container_image: None,
+        };
+        let b = create_body(&sp, &s_cfg);
         assert_eq!(b["type"], "virtual-machine");
         assert_eq!(
             b["source"],
-            json!({"type":"copy","source":"tmpl/base","instance_only":true})
+            json!({"type": "copy", "source": "tmpl/base", "instance_only": true})
         );
-        let vm = IncusSettings {
-            vm_image: Some("images:fedora/42/cloud".into()),
-            cpus: Some(6),
-            memory: Some("8GiB".into()),
-            disk_size: Some("50GiB".into()),
-            ..s.clone()
-        };
-        let b = create_body(&spec(None, Some(true)), &vm);
-        assert_eq!(b["source"]["alias"], "fedora/42/cloud");
-        assert_eq!(b["source"]["protocol"], "simplestreams");
-        assert_eq!(b["config"]["limits.cpu"], "6");
-        assert_eq!(b["config"]["limits.memory"], "8GiB");
-        assert_eq!(b["devices"]["root"]["size"], "50GiB");
+        assert_eq!(b["profiles"], json!(["dev"]));
+        assert_eq!(b["config"]["limits.cpu"], "8");
+        assert_eq!(b["config"]["limits.memory"], "16GiB");
+        assert_eq!(b["config"]["security.secureboot"], "true");
+        assert_eq!(b["config"]["security.nesting"], "true");
+        assert_eq!(b["config"]["limits.cpu.allowance"], "50%");
+        assert_eq!(
+            b["config"]["cloud-init.user-data"],
+            "#cloud-config\npackages: [ripgrep]\n"
+        );
+        assert_eq!(b["config"]["user.turnout.node_id"], sp.child.to_string());
+        assert_eq!(b["devices"]["root"]["size"], "80GiB");
+        assert_eq!(b["devices"]["root"]["pool"], "zfs-fast");
 
-        let fp = "a".repeat(64);
-        let b = create_body(&spec(Some(&fp), Some(false)), &s);
-        assert_eq!(b["source"]["fingerprint"], fp);
+        // Hub global default_vm_image applies when backend vm_image is unset.
+        s_cfg.vm_image = None;
+        let mut sp2 = spec(None, Some(true));
+        sp2.incus.default_vm_image = Some("images:debian/13/cloud".into());
+        let b2 = create_body(&sp2, &s_cfg);
+        assert_eq!(b2["source"]["alias"], "debian/13/cloud");
+        assert_eq!(b2["config"]["security.secureboot"], "false");
+        assert_eq!(
+            b2["config"]["cloud-init.user-data"],
+            "#cloud-config\npackages: [git]\n"
+        );
+    }
+
+    #[test]
+    fn parses_probe_output_and_instance_project() {
+        assert_eq!(
+            parse_probe_output("ARCH=x86_64\nBAKED=/opt/turnout/turnoutd\nSYSTEMD=1\n"),
+            (
+                Some("x86_64".into()),
+                Some("/opt/turnout/turnoutd".into()),
+                true
+            )
+        );
+        assert_eq!(
+            parse_probe_output("ARCH=aarch64\nBAKED=\nSYSTEMD=0\n"),
+            (Some("aarch64".into()), None, false)
+        );
+        assert_eq!(parse_probe_output(""), (None, None, false));
+        assert_eq!(split_instance("tc-box-12345678"), ("tc-box-12345678", None));
+        assert_eq!(
+            split_instance("tc-box-12345678@work"),
+            ("tc-box-12345678", Some("work"))
+        );
     }
 
     #[test]

@@ -156,6 +156,14 @@ describe("sync_changed", () => {
     expect(s.appRevs.p1).toBe(2);
     s = reduceServerEvent(s, { type: "ports_changed", block_id: "b", ports: null });
     expect(s.portsRev).toBe(1);
+    const withDetail = { ...s, details: { b: { block: { id: "b" } as never, dependencies: [], lease: null, workspace: null, pr: null, live: [], pins: [], browser: null, ports: null, bg_commands: [] } } };
+    const afterBg = reduceServerEvent(withDetail, {
+      type: "bg_commands_changed",
+      block_id: "b",
+      commands: [{ id: "bg-1", command: "sleep 60", cwd: "", status: "running", exit_code: null, signal: null, started_at: 1, ended_at: null }],
+    });
+    expect(afterBg.details.b.bg_commands).toHaveLength(1);
+    expect(afterBg.details.b.bg_commands?.[0].id).toBe("bg-1");
     // Output nobody shows is not kept.
     expect(reduceServerEvent(s, { type: "app_output", run_id: "r1", offset: 0, text: "hi" }).appOutputs).toEqual({});
     s = { ...s, appOutputs: { r1: { start: 0, text: "hi" } } };

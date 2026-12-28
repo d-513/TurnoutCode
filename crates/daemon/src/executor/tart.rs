@@ -5,7 +5,6 @@
 //! | Var | Meaning |
 //! |---|---|
 //! | `TURNOUT_TART_BIN` | `tart` executable (default: `tart` on `$PATH`) |
-//! | `TURNOUT_TART_IMAGE` | base VM image name or OCI ref (default [`DEFAULT_TART_IMAGE`]; overridable from Hub UI) |
 //! | `TURNOUT_TART_CPUS` | default vCPUs per VM (default `4`; overridable from Hub UI) |
 //! | `TURNOUT_TART_MEM_MIB` | default RAM in MiB per VM (default `4096`; overridable from Hub UI) |
 //! | `TURNOUT_TART_SSH_USER` | guest SSH username for bootstrap (default `"admin"`, Cirrus Labs images) |
@@ -17,7 +16,7 @@
 //! guests the host's own `turnoutd` binary is shared read-only over VirtioFS and started as a
 //! sandboxed daemon (`turnoutd --host-sandboxes off`), so agents run natively inside the VM.
 
-use super::{Executor, ProvisionSpec, Unavailable, firecracker::which};
+use super::{Executor, ProvisionSpec, Unavailable, which};
 use anyhow::{Context, anyhow, bail};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -38,7 +37,6 @@ const SSH_POLL_INTERVAL: Duration = Duration::from_millis(500);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TartConfig {
     pub tart_bin: PathBuf,
-    pub default_image: String,
     pub cpus: u32,
     pub mem_mib: u32,
     pub ssh_user: String,
@@ -60,8 +58,6 @@ impl TartConfig {
             .or_else(|| find_bin("tart"))?;
         Some(Self {
             tart_bin,
-            default_image: get("TURNOUT_TART_IMAGE")
-                .unwrap_or_else(|| DEFAULT_TART_IMAGE.to_owned()),
             cpus: num("TURNOUT_TART_CPUS", 4),
             mem_mib: num("TURNOUT_TART_MEM_MIB", 4096),
             ssh_user: get("TURNOUT_TART_SSH_USER").unwrap_or_else(|| "admin".into()),
@@ -85,7 +81,7 @@ impl TartProvider {
         if !cfg!(target_os = "macos") {
             return Err(Unavailable::absent(
                 "Tart requires macOS on Apple Silicon",
-                "Use Incus, Docker/Podman, or Firecracker on Linux hosts.",
+                "Use Incus or Docker/Podman on Linux hosts.",
             ));
         }
         if !cfg!(target_arch = "aarch64") {
@@ -337,9 +333,8 @@ impl Executor for TartProvider {
 
     fn detail(&self) -> String {
         format!(
-            "{} (default image: {})",
-            self.cfg.tart_bin.display(),
-            self.cfg.default_image
+            "{} (default: {DEFAULT_TART_IMAGE})",
+            self.cfg.tart_bin.display()
         )
     }
 
@@ -355,7 +350,7 @@ impl Executor for TartProvider {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(&self.cfg.default_image);
+            .unwrap_or(DEFAULT_TART_IMAGE);
         let cpus = spec.cpus.unwrap_or(self.cfg.cpus).max(1);
         let mem_mib = spec.mem_mib.unwrap_or(self.cfg.mem_mib).max(512);
 
@@ -534,6 +529,31 @@ pub fn guest_env_file(guest: &GuestBootstrap) -> Result<String, String> {
     Ok(vars.iter().map(|(k, v)| format!("{k}={v}\n")).collect())
 }
 
+/// POSIX shell snippet resolving a baked `turnoutd` binary into `$TURNOUTD_BIN` before falling
+/// back to copying from the VirtioFS share or downloading from the Hub:
+/// 1. `/etc/turnout/baked-daemon` (first non-empty, non-`#` comment line if executable)
+/// 2. `$SANDBOX_HOME/baked-daemon` (`$HOME/.turnout-sandbox/baked-daemon`)
+/// 3. `command -v turnoutd` on `$PATH` (including `/opt/homebrew/bin` and `/usr/local/bin`)
+/// 4. `/opt/turnout/turnoutd`
+const RESOLVE_BAKED_DAEMON_SNIPPET: &str = r##"TURNOUTD_BIN=""
+for marker in /etc/turnout/baked-daemon "$SANDBOX_HOME/baked-daemon"; do
+  if [ -z "$TURNOUTD_BIN" ] && [ -f "$marker" ]; then
+    baked_path="$(awk '{ sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); if ($0 != "" && substr($0, 1, 1) != "#") { print; exit } }' "$marker" 2>/dev/null || true)"
+    if [ -n "$baked_path" ] && [ -x "$baked_path" ]; then
+      TURNOUTD_BIN="$baked_path"
+    fi
+  fi
+done
+if [ -z "$TURNOUTD_BIN" ]; then
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+  if command -v turnoutd >/dev/null 2>&1; then
+    TURNOUTD_BIN="$(command -v turnoutd)"
+  fi
+fi
+if [ -z "$TURNOUTD_BIN" ] && [ -x /opt/turnout/turnoutd ]; then
+  TURNOUTD_BIN="/opt/turnout/turnoutd"
+fi"##;
+
 /// Bootstrap script executed inside the Tart VM over SSH once booted.
 pub fn guest_bootstrap_script(guest: &GuestBootstrap) -> String {
     let git_name = shell_quote(&guest.git_name);
@@ -569,18 +589,24 @@ if command -v git >/dev/null 2>&1; then
   git config --global init.defaultBranch main
 fi
 
-if [ "$(uname -s)" = "Darwin" ] && [ -x "$SHARE/turnoutd" ]; then
-  cp "$SHARE/turnoutd" "$BIN_DIR/turnoutd"
-  chmod 755 "$BIN_DIR/turnoutd"
-else
-  TMPDIR_DL="$(mktemp -d)"
-  trap 'rm -rf "$TMPDIR_DL"' EXIT
-  curl -fsSL --connect-timeout 5 --max-time 60 --retry 3 \
-    -H "Authorization: Bearer $TURNOUT_JOIN_TOKEN" \
-    -o "$TMPDIR_DL/turnoutd.tar" "$TURNOUT_HUB_URL/api/v1/guest/turnoutd?arch=$(uname -m)"
-  mkdir -p "$SANDBOX_HOME/opt"
-  tar -xf "$TMPDIR_DL/turnoutd.tar" -C "$SANDBOX_HOME/opt"
-  ln -sf "$SANDBOX_HOME/opt/turnoutd" "$BIN_DIR/turnoutd"
+{RESOLVE_BAKED_DAEMON_SNIPPET}
+
+if [ -z "$TURNOUTD_BIN" ]; then
+  if [ "$(uname -s)" = "Darwin" ] && [ -x "$SHARE/turnoutd" ]; then
+    cp "$SHARE/turnoutd" "$BIN_DIR/turnoutd"
+    chmod 755 "$BIN_DIR/turnoutd"
+    TURNOUTD_BIN="$BIN_DIR/turnoutd"
+  else
+    TMPDIR_DL="$(mktemp -d)"
+    trap 'rm -rf "$TMPDIR_DL"' EXIT
+    curl -fsSL --connect-timeout 5 --max-time 60 --retry 3 \
+      -H "Authorization: Bearer $TURNOUT_JOIN_TOKEN" \
+      -o "$TMPDIR_DL/turnoutd.tar" "$TURNOUT_HUB_URL/api/v1/guest/turnoutd?arch=$(uname -m)"
+    mkdir -p "$SANDBOX_HOME/opt"
+    tar -xf "$TMPDIR_DL/turnoutd.tar" -C "$SANDBOX_HOME/opt"
+    ln -sf "$SANDBOX_HOME/opt/turnoutd" "$BIN_DIR/turnoutd"
+    TURNOUTD_BIN="$BIN_DIR/turnoutd"
+  fi
 fi
 
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -597,7 +623,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>set -a; . "$SANDBOX_HOME/turnoutd.env"; export TURNOUT_HOME="$SANDBOX_HOME" TURNOUT_RUNTIME_DIR="$SANDBOX_HOME/run" TURNOUT_CODE_ROOT="$SANDBOX_HOME/code" PATH="$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; set +a; exec "$BIN_DIR/turnoutd" --host-sandboxes off</string>
+    <string>set -a; . "$SANDBOX_HOME/turnoutd.env"; export TURNOUT_HOME="$SANDBOX_HOME" TURNOUT_RUNTIME_DIR="$SANDBOX_HOME/run" TURNOUT_CODE_ROOT="$SANDBOX_HOME/code" PATH="$BIN_DIR:/opt/turnout:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; set +a; exec "$TURNOUTD_BIN" --host-sandboxes off</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -609,10 +635,10 @@ PLIST_EOF
   UID_NUM="$(id -u)"
   launchctl bootout "gui/$UID_NUM/dev.turnout.sandbox" 2>/dev/null || true
   if ! launchctl bootstrap "gui/$UID_NUM" "$PLIST" 2>/dev/null; then
-    nohup /bin/sh -c 'set -a; . "'"$SANDBOX_HOME"'/turnoutd.env"; export TURNOUT_HOME="'"$SANDBOX_HOME"'" TURNOUT_RUNTIME_DIR="'"$SANDBOX_HOME"'/run" TURNOUT_CODE_ROOT="'"$SANDBOX_HOME"'/code" PATH="'"$BIN_DIR"':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; set +a; exec "'"$BIN_DIR"'/turnoutd" --host-sandboxes off' >"$SANDBOX_HOME/turnoutd.log" 2>&1 </dev/null &
+    nohup /bin/sh -c 'set -a; . "'"$SANDBOX_HOME"'/turnoutd.env"; export TURNOUT_HOME="'"$SANDBOX_HOME"'" TURNOUT_RUNTIME_DIR="'"$SANDBOX_HOME"'/run" TURNOUT_CODE_ROOT="'"$SANDBOX_HOME"'/code" PATH="'"$BIN_DIR"':/opt/turnout:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"; set +a; exec "'"$TURNOUTD_BIN"'" --host-sandboxes off' >"$SANDBOX_HOME/turnoutd.log" 2>&1 </dev/null &
   fi
 else
-  nohup "$BIN_DIR/turnoutd" --host-sandboxes off >"$SANDBOX_HOME/turnoutd.log" 2>&1 </dev/null &
+  nohup "$TURNOUTD_BIN" --host-sandboxes off >"$SANDBOX_HOME/turnoutd.log" 2>&1 </dev/null &
 fi
 "#
     )
@@ -640,7 +666,6 @@ mod tests {
         assert!(TartConfig::from_lookup(|_| None, |_| None, Path::new("/s")).is_none());
 
         let env: HashMap<&str, &str> = [
-            ("TURNOUT_TART_IMAGE", "my-custom-macos"),
             ("TURNOUT_TART_CPUS", "6"),
             ("TURNOUT_TART_MEM_MIB", "8192"),
             ("TURNOUT_TART_SSH_USER", "dev"),
@@ -654,7 +679,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.tart_bin, PathBuf::from("/opt/homebrew/bin/tart"));
-        assert_eq!(cfg.default_image, "my-custom-macos");
         assert_eq!(cfg.cpus, 6);
         assert_eq!(cfg.mem_mib, 8192);
         assert_eq!(cfg.ssh_user, "dev");
@@ -718,6 +742,89 @@ mod tests {
         assert!(script.contains("dev.turnout.sandbox.plist"));
         assert!(script.contains("'Ada O'\\''Neil'"));
         assert!(script.contains("--host-sandboxes off"));
+        assert!(script.contains("exec \"$TURNOUTD_BIN\" --host-sandboxes off"));
+
+        let syntax = std::process::Command::new("sh")
+            .args(["-n", "-c", &script])
+            .output()
+            .unwrap();
+        assert!(
+            syntax.status.success(),
+            "{}",
+            String::from_utf8_lossy(&syntax.stderr)
+        );
+    }
+
+    #[test]
+    fn baked_marker_precedence() {
+        let script = guest_bootstrap_script(&sample_guest());
+        let etc_marker = script.find("/etc/turnout/baked-daemon").unwrap();
+        let home_marker = script.find("$SANDBOX_HOME/baked-daemon").unwrap();
+        let path_check = script.find("command -v turnoutd").unwrap();
+        let opt_check = script.find("/opt/turnout/turnoutd").unwrap();
+        let share_copy = script.find("cp \"$SHARE/turnoutd\"").unwrap();
+        let hub_download = script.find("api/v1/guest/turnoutd").unwrap();
+        assert!(etc_marker < home_marker);
+        assert!(home_marker < path_check);
+        assert!(path_check < opt_check);
+        assert!(opt_check < share_copy);
+        assert!(share_copy < hub_download);
+
+        // Run the baked-daemon resolution snippet in a temporary sandbox home.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let tmp = tempfile::tempdir().unwrap();
+            let sandbox_home = tmp.path().join("sandbox");
+            let path_bin_dir = tmp.path().join("bin");
+            std::fs::create_dir_all(&sandbox_home).unwrap();
+            std::fs::create_dir_all(&path_bin_dir).unwrap();
+
+            let baked_bin = tmp.path().join("baked-turnoutd");
+            std::fs::write(&baked_bin, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&baked_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let path_bin = path_bin_dir.join("turnoutd");
+            std::fs::write(&path_bin, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&path_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let marker = sandbox_home.join("baked-daemon");
+            std::fs::write(
+                &marker,
+                format!(
+                    "\n  # baked image marker\n\n  {}  \n# trailing\n",
+                    baked_bin.display()
+                ),
+            )
+            .unwrap();
+
+            let run_snippet = |extra_path: &Path| {
+                let probe = format!(
+                    "SANDBOX_HOME={}\n{RESOLVE_BAKED_DAEMON_SNIPPET}\nprintf '%s' \"$TURNOUTD_BIN\"\n",
+                    shell_quote(&sandbox_home.display().to_string()),
+                );
+                let out = std::process::Command::new("sh")
+                    .args(["-c", &probe])
+                    .env("PATH", format!("{}:/usr/bin:/bin", extra_path.display()))
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+
+            // Skip if host happens to have /etc/turnout/baked-daemon.
+            if !Path::new("/etc/turnout/baked-daemon").exists() {
+                assert_eq!(run_snippet(&path_bin_dir), baked_bin.display().to_string());
+
+                // Non-executable path in marker falls through to PATH.
+                std::fs::write(&marker, "# comment\n/nonexistent/turnoutd\n").unwrap();
+                assert_eq!(run_snippet(&path_bin_dir), path_bin.display().to_string());
+            }
+        }
     }
 
     #[test]
@@ -733,7 +840,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = TartConfig {
             tart_bin: PathBuf::from("/nonexistent/tart-bin"),
-            default_image: DEFAULT_TART_IMAGE.into(),
             cpus: 4,
             mem_mib: 4096,
             ssh_user: "admin".into(),
@@ -756,6 +862,7 @@ mod tests {
             cpus: None,
             mem_mib: None,
             network: None,
+            runtime: None,
         };
         assert!(p.provision(&spec).await.is_err());
     }

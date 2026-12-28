@@ -9,6 +9,7 @@
 //! [`view`] is the user's live picture through the Hub (`StreamHeader::Browser`). Every change of
 //! what it shows (opened, navigated, taken over, closed) is a `DaemonEvent::Browser`.
 
+pub mod annotate;
 pub mod cdp;
 pub mod policy;
 pub mod snapshot;
@@ -19,9 +20,9 @@ use crate::hub_client::HubLink;
 use base64::Engine;
 use cdp::{Cdp, Event};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -318,6 +319,48 @@ struct Page {
     session: String,
 }
 
+/// Stable 1-based tab numbers for page targets.
+#[derive(Default)]
+pub(super) struct TabBook {
+    next: u32,
+    by_target: HashMap<String, u32>,
+}
+
+impl TabBook {
+    pub(super) fn id(&mut self, target: &str) -> u32 {
+        if let Some(n) = self.by_target.get(target) {
+            return *n;
+        }
+        self.next += 1;
+        self.by_target.insert(target.to_owned(), self.next);
+        self.next
+    }
+
+    pub(super) fn retain(&mut self, live: &HashSet<String>) {
+        self.by_target.retain(|t, _| live.contains(t));
+    }
+
+    pub(super) fn forget(&mut self, target: &str) {
+        self.by_target.remove(target);
+    }
+}
+
+/// Temporarily suppresses automatic target attach/fallback while `browser_tabs` manipulates tabs.
+pub(super) struct SuppressAuto<'a>(&'a AtomicUsize);
+
+impl<'a> SuppressAuto<'a> {
+    pub(super) fn new(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for SuppressAuto<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct Browser {
     pub chat: BlockId,
     cdp: Cdp,
@@ -326,6 +369,9 @@ pub struct Browser {
     proxy: policy::Proxy,
     profile: PathBuf,
     page: Mutex<Page>,
+    attach_lock: tokio::sync::Mutex<()>,
+    tabs: Mutex<TabBook>,
+    suppress_auto: AtomicUsize,
     state: Mutex<BrowserState>,
     /// Every ref handed out (stable per element).
     refs: Mutex<snapshot::Refs>,
@@ -412,6 +458,9 @@ impl Browser {
             proxy,
             profile,
             page: Default::default(),
+            attach_lock: Default::default(),
+            tabs: Default::default(),
+            suppress_auto: AtomicUsize::new(0),
             state: Mutex::new(BrowserState {
                 url: "about:blank".into(),
                 title: String::new(),
@@ -488,7 +537,7 @@ impl Browser {
         self.attach(&target).await
     }
 
-    async fn new_page(&self) -> anyhow::Result<String> {
+    pub(super) async fn new_page(&self) -> anyhow::Result<String> {
         let t = self
             .cdp
             .call("Target.createTarget", json!({"url": "about:blank"}), None)
@@ -499,8 +548,60 @@ impl Browser {
             .ok_or_else(|| anyhow::anyhow!("the browser made no page"))
     }
 
+    /// `session` plus any out-of-process iframe sessions under it.
+    fn descendant_sessions(&self, root: &str) -> Vec<String> {
+        let mut out = vec![root.to_owned()];
+        let frames = self.frames.lock().unwrap();
+        let mut i = 0;
+        while i < out.len() {
+            let parent = out[i].clone();
+            for (s, f) in frames.iter() {
+                if f.parent == parent {
+                    out.push(s.clone());
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
     /// Make `target` the page the tools act on.
-    async fn attach(&self, target: &str) -> anyhow::Result<()> {
+    pub(super) async fn attach(&self, target: &str) -> anyhow::Result<()> {
+        let _guard = self.attach_lock.lock().await;
+        let old = self.page.lock().unwrap().clone();
+        if old.target == target && !old.session.is_empty() {
+            return Ok(());
+        }
+        if !old.session.is_empty() {
+            if *self.viewers.lock().unwrap() > 0 {
+                let _ = self
+                    .cdp
+                    .call("Page.stopScreencast", json!({}), Some(&old.session))
+                    .await;
+            }
+            let _ = self
+                .cdp
+                .call(
+                    "Target.detachFromTarget",
+                    json!({"sessionId": old.session}),
+                    None,
+                )
+                .await;
+            let gone = self.descendant_sessions(&old.session);
+            {
+                let mut refs = self.refs.lock().unwrap();
+                let mut frames = self.frames.lock().unwrap();
+                for s in &gone {
+                    refs.forget(s);
+                    frames.remove(s);
+                }
+            }
+            *self.seen.lock().unwrap() = None;
+        }
+        let _ = self
+            .cdp
+            .call("Target.activateTarget", json!({"targetId": target}), None)
+            .await;
         let a = self
             .cdp
             .call(
@@ -516,6 +617,7 @@ impl Browser {
         self.prepare(&session).await?;
         self.emulate(&session).await?;
         self.log.lock().unwrap().inflight.clear();
+        self.tabs.lock().unwrap().id(target);
         *self.page.lock().unwrap() = Page {
             target: target.to_owned(),
             session: session.clone(),
@@ -899,7 +1001,10 @@ impl Browser {
             "Target.targetCreated" => {
                 let info = &p["targetInfo"];
                 let target = info["targetId"].as_str().unwrap_or_default();
-                if info["type"] == "page" && target != self.page.lock().unwrap().target {
+                if info["type"] == "page"
+                    && self.suppress_auto.load(Ordering::SeqCst) == 0
+                    && target != self.page.lock().unwrap().target
+                {
                     // A popup or `target=_blank`: the agent goes on there.
                     match self.attach(target).await {
                         Ok(()) => self.note(
@@ -917,10 +1022,15 @@ impl Browser {
                     self.update(info).await;
                 }
             }
-            "Target.targetDestroyed"
-                if p["targetId"].as_str() == Some(self.page.lock().unwrap().target.as_str()) =>
-            {
-                self.page_gone().await;
+            "Target.targetDestroyed" => {
+                if let Some(target) = p["targetId"].as_str() {
+                    self.tabs.lock().unwrap().forget(target);
+                    if self.suppress_auto.load(Ordering::SeqCst) == 0
+                        && target == self.page.lock().unwrap().target
+                    {
+                        self.page_gone().await;
+                    }
+                }
             }
             "Page.javascriptDialogOpening" => {
                 let kind = p["type"].as_str().unwrap_or("alert");
@@ -1266,11 +1376,14 @@ impl super::Runner {
         name: &str,
         args: &Value,
     ) -> anyhow::Result<Vec<super::tools::Content>> {
-        let ports = match name {
-            "browser_close" => policy::Allowed::block(empty_range()),
-            _ => self.browser_ports(chat)?,
+        let (ports, workspace) = match name {
+            "browser_close" => (policy::Allowed::block(empty_range()), None),
+            _ => (self.browser_ports(chat)?, Some(self.working(chat)?.acp.cwd)),
         };
-        let reply = self.browsers.call(chat, ports, name, args).await?;
+        let reply = self
+            .browsers
+            .call(chat, ports, workspace.as_deref(), name, args)
+            .await?;
         if let Some((jpeg, url)) = reply.shot {
             self.show_screenshot(chat, jpeg, url).await;
         }

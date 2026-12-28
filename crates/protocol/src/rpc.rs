@@ -285,6 +285,12 @@ pub enum DaemonEvent {
         block_id: BlockId,
         ports: Option<crate::ports::ChatPorts>,
     },
+    /// A chat's ad-hoc background commands changed (started, exited, stopped, cleared). Never
+    /// queued: the node resends all of them when it connects.
+    BgCommands {
+        block_id: BlockId,
+        commands: Vec<crate::bg::BgCommand>,
+    },
     /// The models the chat's agent offered in `session/new` ([`crate::models`]), whole, whenever a
     /// session starts. Never queued: the next session sends it again.
     Models {
@@ -612,6 +618,17 @@ pub enum HubRequest {
         block_id: BlockId,
         port: u16,
     },
+    /// Read the tail output of a chat's background command. Answered with [`DaemonResponse::BgOutput`].
+    BgOutput {
+        block_id: BlockId,
+        id: String,
+        lines: u32,
+    },
+    /// Stop one (`"bg-1"`) or `"all"` background commands of a chat. Answered with [`DaemonResponse::Ack`].
+    BgStop {
+        block_id: BlockId,
+        id: String,
+    },
     /// Answer a pending ACP `session/request_permission`.
     ResolvePermission {
         block_id: BlockId,
@@ -690,6 +707,9 @@ pub enum HubRequest {
         cpus: Option<u32>,
         mem_mib: Option<u32>,
         network: Option<String>,
+        /// Optional explicit OCI runtime override (e.g. `"krun"`, `"kata"`).
+        #[serde(default)]
+        runtime: Option<String>,
     },
     /// Executor role: act on one of its sandboxes. `Status` answers `InstanceStatus`.
     ExecutorOp {
@@ -875,6 +895,9 @@ pub enum DaemonResponse {
     Terminal(crate::terminals::Terminal),
     /// A chat's screen, as the node has it now.
     Desktop(crate::desktop::DesktopState),
+    BgOutput {
+        output: String,
+    },
     Snapshotted {
         seq: i64,
     },

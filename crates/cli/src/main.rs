@@ -1130,6 +1130,7 @@ mod tests {
             lines_deleted: 0,
             created_at: 0,
             updated_at: 0,
+            pinned_at: None,
             work: None,
             reconciling: false,
             task: None,

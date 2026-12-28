@@ -233,7 +233,11 @@ export function ChatComposer({
     const decoded = decodeTarget(node);
     if (decoded?.kind === "any") return decoded;
     if (decoded?.kind === "provider") {
-      return storeBackends.some((b) => b.id === decoded.backendId) ? decoded : local ? { kind: "node", nodeId: local } : { kind: "any" };
+      return storeBackends.some((b) => b.id === decoded.backendId && b.status !== "misconfigured")
+        ? decoded
+        : local
+          ? { kind: "node", nodeId: local }
+          : { kind: "any" };
     }
     if (decoded?.kind === "node") {
       const n = nodes.find((x) => x.id === decoded.nodeId);

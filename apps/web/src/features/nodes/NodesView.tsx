@@ -216,7 +216,7 @@ export function NodesView() {
               <MetricCell
                 label="Sandbox providers"
                 value={`${readyProviders} / ${totalProviders}`}
-                sub="Incus, Docker/Podman, MicroVMs"
+                sub="Incus, Docker/Podman, Tart"
               />
               <MetricCell
                 label="Project sandboxes"
@@ -248,7 +248,7 @@ export function NodesView() {
             {/* Section 1: Connected Sandbox Providers (Incus, Docker / Podman) */}
             <Section
               title="Sandbox providers"
-              description="Incus (Fedora bootc VMs & containers) and Docker / Podman servers driven by the Hub. Each project gets its own sandbox automatically when selected."
+              description="Incus (VMs & containers) and Docker / Podman servers driven by the Hub. Each project gets its own sandbox automatically when selected."
               action={
                 map.connected.length ? (
                   <Button size="sm" disabled={offline} title={hubTitle} onClick={() => setEditing("new")}>
@@ -268,7 +268,7 @@ export function NodesView() {
               ) : (
                 <EmptyState
                   title="No connected providers"
-                  description="Connect Incus (for Fedora bootc VMs and containers) or a Docker / Podman daemon. Built-in local Docker/Podman and Firecracker run under your computers below."
+                  description="Connect Incus (for VMs and containers) or a Docker / Podman daemon. Built-in local Docker/Podman and Tart run under your computers below."
                   action={
                     <Button size="sm" variant="primary" disabled={offline} title={hubTitle} onClick={() => setEditing("new")}>
                       Connect Incus or Docker / Podman
@@ -281,7 +281,7 @@ export function NodesView() {
             {/* Section 2: Standalone Computers (+ nested Built-in Providers -> Sandboxes) */}
             <Section
               title="Computers"
-              description="Standalone machines running turnoutd. Built-in sandbox runtimes (local Docker / Podman, Firecracker MicroVMs) and their sandboxes nest under their host computer."
+              description="Standalone machines running turnoutd. Built-in sandbox runtimes (local Docker / Podman, Tart macOS VMs) and their sandboxes nest under their host computer."
               action={
                 map.computers.length ? (
                   <Button size="sm" disabled={offline} title={hubTitle} onClick={addComputer}>
@@ -383,7 +383,7 @@ function Jump({ to, children }: { to: string; children: ReactNode }) {
 const rowId = (kind: "node" | "backend", id: string) => `${kind}-${id.replace(/[^\w-]/g, "_")}`;
 const isDim = (n: Node) => n.status === "offline" || n.status === "destroying";
 const providerIcon = (kind: string, size = 15) =>
-  kind === "firecracker" || kind === "tart" ? <IconCpu size={size} /> : kind === "oci" ? <IconContainer size={size} /> : <IconServer size={size} />;
+  kind === "tart" ? <IconCpu size={size} /> : kind === "oci" ? <IconContainer size={size} /> : <IconServer size={size} />;
 
 function Badge({ children, tone = "neutral", mono }: { children: ReactNode; tone?: "neutral" | "ok" | "warn" | "err" | "ink"; mono?: boolean }) {
   return (

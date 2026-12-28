@@ -25,6 +25,7 @@ export type PaletteItem = {
   keywords?: string;
   /** Chats. */
   status?: BlockStatus;
+  pinned?: boolean;
   settled?: boolean;
   /** Places: which one, for its icon (`components/PlaceIcon.tsx`). */
   place?: Place;
@@ -152,7 +153,8 @@ export function rankPalette(items: readonly PaletteItem[], query: string, recent
       } else if (item.kind !== "file") rest.push(item);
     }
     first.sort((a, b) => a.r - b.r);
-    const rank = (i: PaletteItem) => (i.settled ? 4 : i.kind !== "chat" ? 3 : i.status === "needs_approval" ? 0 : i.status === "running" ? 1 : 2);
+    const rank = (i: PaletteItem) =>
+      i.settled ? 5 : i.kind !== "chat" ? 4 : i.status === "needs_approval" ? 0 : i.status === "running" ? 1 : i.pinned ? 2 : 3;
     rest.sort((a, b) => rank(a) - rank(b) || newer(a, b));
     return [...first.map((f) => f.item), ...rest].slice(0, limit);
   }
@@ -162,6 +164,7 @@ export function rankPalette(items: readonly PaletteItem[], query: string, recent
     if (score === null) continue;
     const r = recentIndex(item, recent);
     if (r >= 0) score += Math.max(1, 3 - r * 0.1);
+    if (item.pinned) score += 0.5;
     if (item.settled) score -= 1;
     scored.push({ item, score });
   }

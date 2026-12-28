@@ -7,10 +7,12 @@ use super::{Dispatch, Scheduler};
 use crate::{
     db::{self, sandboxes::BackendRow},
     error::{ApiErr, ApiResult},
-    sandboxes::{self as sb, CreateSpec, Problem, SandboxBackend},
+    sandboxes::{self as sb, CreateSpec, IncusOverrides, Problem, SandboxBackend},
+    settings::SandboxDefaults,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use turnout_protocol::{
+    config::{RepoConfig, SandboxRepoConfig},
     events::{NoticeLevel, ServerEvent},
     ids::{NodeId, ProjectId, UserId},
     model::{IsolationTier, Node, NodeCapabilities, NodeStatus},
@@ -18,9 +20,10 @@ use turnout_protocol::{
     rpc::{DaemonResponse, HubRequest, InstanceOp},
     sandboxes::{
         BackendFamily, BackendRoute, BackendStatus, BackendTestResult, CreateSandboxBackendRequest,
-        FirecrackerSettings, GuestBootstrap, OciSettings, ProvisionSandboxRequest,
+        GuestBootstrap, IncusSettings, OciSettings, ProvisionSandboxRequest,
         SandboxBackend as BackendView, SandboxBackendKind, SandboxCapabilities, TartSettings,
-        UpdateSandboxBackendRequest, built_in_id, parse_built_in_id, sanitize_label,
+        UpdateSandboxBackendRequest, built_in_id, parse_built_in_id, parse_memory_mib,
+        sanitize_label,
     },
 };
 
@@ -55,14 +58,14 @@ impl SandboxBackend for BuiltInBackend {
             kind: self.kind,
             name: spec.name.clone(),
             template: spec.template.clone(),
-            vm: spec.vm.unwrap_or(matches!(
-                self.kind,
-                SandboxBackendKind::Firecracker | SandboxBackendKind::Tart
-            )),
+            vm: spec
+                .vm
+                .unwrap_or(matches!(self.kind, SandboxBackendKind::Tart)),
             guest: spec.guest.clone(),
             cpus: spec.cpus,
             mem_mib: spec.mem_mib,
             network: spec.network.clone(),
+            runtime: spec.runtime.clone(),
         };
         match self.dispatch.request(self.host, req).await {
             Ok(DaemonResponse::Provisioned { instance }) => Ok(instance),
@@ -577,25 +580,32 @@ impl Scheduler {
         };
         let (backend, host, settings) = self.open_backend(backend_id).await?;
         let caps = backend.probe().await?;
-        if req.vm == Some(true) && !caps.vms {
-            return Err(ApiErr::BadRequest(
-                "this backend can't make virtual machines".into(),
-            ));
-        }
-        if req.vm == Some(false) && !caps.containers {
-            return Err(ApiErr::BadRequest(
-                "this backend can't make containers".into(),
-            ));
-        }
         let kind = backend.kind();
-        // Resolve effective VM flag: explicit request wins; otherwise if server supports only one
-        // mode, pick it; if Incus supports both, `None` lets `IncusSettings.default_vm` decide.
-        let vm = match req.vm {
-            Some(v) => Some(v),
-            None if caps.vms && !caps.containers => Some(true),
-            None if caps.containers && !caps.vms => Some(false),
-            None => None,
+        let defaults = crate::settings::sandbox_defaults(&self.state).await;
+        let repo_cfg = if let Some(pid) = req.project_id {
+            match db::projects::get(db, pid).await? {
+                Some(proj) => {
+                    match crate::apps::repo_config(&self.state, pid, &proj.default_branch).await {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            tracing::warn!(
+                                project_id = %pid,
+                                error = %e,
+                                "invalid .turnout.toml; ignoring repo sandbox config"
+                            );
+                            RepoConfig::default()
+                        }
+                    }
+                }
+                None => RepoConfig::default(),
+            }
+        } else {
+            RepoConfig::default()
         };
+
+        let resolved =
+            resolve_provision_spec(kind, caps, &req, &repo_cfg.sandbox, &settings, &defaults)?;
+
         let is_direct_or_local = match parse_built_in_id(backend_id) {
             Some(_) => true,
             None => matches!(
@@ -618,45 +628,6 @@ impl Scheduler {
         };
         guest.env_vars().map_err(ApiErr::BadRequest)?;
 
-        // Merge Hub-stored built-in overrides (image/rootfs, cpus, mem_mib, network).
-        let (mut template, mut cpus, mut mem_mib, mut network) = (
-            req.template.filter(|t| !t.trim().is_empty()),
-            None,
-            None,
-            None,
-        );
-        if host.is_some() {
-            match kind {
-                SandboxBackendKind::Oci => {
-                    if let Ok(s) = serde_json::from_value::<OciSettings>(settings) {
-                        if template.is_none() {
-                            template = s.image.filter(|i| !i.trim().is_empty());
-                        }
-                        cpus = s.cpus;
-                        mem_mib = s.mem_mib;
-                        network = s.network.filter(|n| !n.trim().is_empty());
-                    }
-                }
-                SandboxBackendKind::Firecracker => {
-                    if let Ok(s) = serde_json::from_value::<FirecrackerSettings>(settings)
-                        && template.is_none()
-                    {
-                        template = s.rootfs.filter(|r| !r.trim().is_empty());
-                    }
-                }
-                SandboxBackendKind::Tart => {
-                    if let Ok(s) = serde_json::from_value::<TartSettings>(settings) {
-                        if template.is_none() {
-                            template = s.image.filter(|i| !i.trim().is_empty());
-                        }
-                        cpus = s.cpus;
-                        mem_mib = s.mem_mib;
-                    }
-                }
-                SandboxBackendKind::Incus => {}
-            }
-        }
-
         let child = Node {
             id: jt.node_id,
             parent_node_id: host,
@@ -678,12 +649,14 @@ impl Scheduler {
         let spec = CreateSpec {
             child: child.id,
             name,
-            template,
-            vm,
+            template: resolved.template,
+            vm: resolved.vm,
             guest,
-            cpus,
-            mem_mib,
-            network,
+            cpus: resolved.cpus,
+            mem_mib: resolved.mem_mib,
+            network: resolved.network,
+            runtime: resolved.runtime,
+            incus: resolved.incus,
         };
         Ok(PreparedSandbox {
             owner: Some(owner),
@@ -967,5 +940,399 @@ fn route_node(r: &BackendRoute) -> Option<NodeId> {
     match r {
         BackendRoute::ViaNode { node_id, .. } => Some(*node_id),
         BackendRoute::Direct => None,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ResolvedProvision {
+    template: Option<String>,
+    vm: Option<bool>,
+    cpus: Option<u32>,
+    mem_mib: Option<u32>,
+    network: Option<String>,
+    runtime: Option<String>,
+    incus: IncusOverrides,
+}
+
+fn clean_opt(s: &Option<String>) -> Option<String> {
+    s.as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+fn non_blank(s: &Option<String>) -> Option<String> {
+    s.as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// Merge provisioning inputs with strict precedence:
+/// `ProvisionSandboxRequest > .turnout.toml [sandbox.<kind>] > .turnout.toml [sandbox] >
+///  per-backend settings > Hub global defaults > built-in pullable defaults`.
+fn resolve_provision_spec(
+    kind: SandboxBackendKind,
+    caps: SandboxCapabilities,
+    req: &ProvisionSandboxRequest,
+    repo: &SandboxRepoConfig,
+    settings: &serde_json::Value,
+    defaults: &SandboxDefaults,
+) -> ApiResult<ResolvedProvision> {
+    let repo_mem_mib = repo.memory.as_deref().and_then(parse_memory_mib);
+
+    match kind {
+        SandboxBackendKind::Incus => {
+            if req.vm == Some(true) && !caps.vms {
+                return Err(ApiErr::BadRequest(
+                    "this backend can't make virtual machines".into(),
+                ));
+            }
+            if req.vm == Some(false) && !caps.containers {
+                return Err(ApiErr::BadRequest(
+                    "this backend can't make containers".into(),
+                ));
+            }
+            let incus_settings =
+                serde_json::from_value::<IncusSettings>(settings.clone()).unwrap_or_default();
+            let vm = req
+                .vm
+                .or(repo.incus.vm)
+                .or_else(|| {
+                    repo.vm
+                        .filter(|&want| if want { caps.vms } else { caps.containers })
+                })
+                .or(if caps.vms && !caps.containers {
+                    Some(true)
+                } else if caps.containers && !caps.vms {
+                    Some(false)
+                } else {
+                    None
+                });
+            if vm == Some(true) && !caps.vms {
+                return Err(ApiErr::BadRequest(
+                    "this backend can't make virtual machines".into(),
+                ));
+            }
+            if vm == Some(false) && !caps.containers {
+                return Err(ApiErr::BadRequest(
+                    "this backend can't make containers".into(),
+                ));
+            }
+            let effective_vm = vm.unwrap_or(incus_settings.default_vm);
+            // `[sandbox] image` is a default OCI container image; only apply it to Incus containers
+            // so we never try to boot an OCI container image as a QEMU VM.
+            let template = clean_opt(&req.template)
+                .or_else(|| clean_opt(&repo.incus.image))
+                .or_else(|| (!effective_vm).then(|| clean_opt(&repo.image)).flatten());
+            let cpus = repo.incus.cpus.or(repo.cpus);
+            let incus = IncusOverrides {
+                memory: clean_opt(&repo.incus.memory).or_else(|| clean_opt(&repo.memory)),
+                disk_size: clean_opt(&repo.incus.disk_size),
+                storage_pool: clean_opt(&repo.incus.storage_pool),
+                profile: clean_opt(&repo.incus.profile),
+                project: clean_opt(&repo.incus.project),
+                cloud_init: non_blank(&repo.incus.cloud_init)
+                    .or_else(|| non_blank(&incus_settings.cloud_init))
+                    .or_else(|| defaults.incus_cloud_init.clone()),
+                secure_boot: repo.incus.secure_boot,
+                extra_config: repo.incus.config.clone(),
+                default_vm_image: defaults.incus_vm_image.clone(),
+                default_container_image: defaults.incus_container_image.clone(),
+            };
+            Ok(ResolvedProvision {
+                template,
+                vm,
+                cpus,
+                mem_mib: None,
+                network: None,
+                runtime: None,
+                incus,
+            })
+        }
+        SandboxBackendKind::Oci => {
+            let oci_settings =
+                serde_json::from_value::<OciSettings>(settings.clone()).unwrap_or_default();
+            let runtime = clean_opt(&repo.oci.runtime).or_else(|| clean_opt(&oci_settings.runtime));
+            if let Some(rt) = &runtime
+                && rt
+                    .bytes()
+                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+            {
+                return Err(ApiErr::BadRequest(format!(
+                    "sandbox.oci.runtime `{rt}` contains invalid characters"
+                )));
+            }
+            let supports_vms = caps.vms || runtime.is_some();
+            if req.vm == Some(true) && !supports_vms {
+                return Err(ApiErr::BadRequest(
+                    "this backend can't make virtual machines".into(),
+                ));
+            }
+            if req.vm == Some(false) && !caps.containers {
+                return Err(ApiErr::BadRequest(
+                    "this backend can't make containers".into(),
+                ));
+            }
+            let vm = req
+                .vm
+                .or(repo.oci.vm)
+                .or_else(|| {
+                    repo.vm
+                        .filter(|&want| if want { supports_vms } else { caps.containers })
+                })
+                .or_else(|| (oci_settings.default_vm && supports_vms).then_some(true))
+                .or_else(|| (!supports_vms && caps.containers).then_some(false));
+            if vm == Some(true) && !supports_vms {
+                return Err(ApiErr::BadRequest(
+                    "this backend can't make virtual machines: configure an OCI microVM runtime \
+                     such as `krun` or `kata-runtime`"
+                        .into(),
+                ));
+            }
+            let template = clean_opt(&req.template)
+                .or_else(|| clean_opt(&repo.oci.image))
+                .or_else(|| clean_opt(&repo.image))
+                .or_else(|| clean_opt(&oci_settings.image))
+                .or_else(|| defaults.oci_image.clone());
+            let cpus = repo.oci.cpus.or(repo.cpus).or(oci_settings.cpus);
+            let mem_mib = repo.oci.mem_mib.or(repo_mem_mib).or(oci_settings.mem_mib);
+            let network = clean_opt(&repo.oci.network).or_else(|| clean_opt(&oci_settings.network));
+            Ok(ResolvedProvision {
+                template,
+                vm,
+                cpus,
+                mem_mib,
+                network,
+                runtime,
+                incus: IncusOverrides::default(),
+            })
+        }
+        SandboxBackendKind::Tart => {
+            if req.vm == Some(false) && !caps.containers {
+                return Err(ApiErr::BadRequest(
+                    "this backend can't make containers".into(),
+                ));
+            }
+            let tart_settings =
+                serde_json::from_value::<TartSettings>(settings.clone()).unwrap_or_default();
+            let template = clean_opt(&req.template)
+                .or_else(|| clean_opt(&repo.tart.image))
+                .or_else(|| clean_opt(&tart_settings.image))
+                .or_else(|| defaults.tart_image.clone());
+            let cpus = repo.tart.cpus.or(repo.cpus).or(tart_settings.cpus);
+            let mem_mib = repo.tart.mem_mib.or(repo_mem_mib).or(tart_settings.mem_mib);
+            Ok(ResolvedProvision {
+                template,
+                vm: Some(true),
+                cpus,
+                mem_mib,
+                network: None,
+                runtime: None,
+                incus: IncusOverrides::default(),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turnout_protocol::config::{IncusRepoConfig, OciRepoConfig, TartRepoConfig};
+
+    #[test]
+    fn oci_precedence_request_over_repo_over_backend_over_hub_defaults() {
+        let caps = SandboxCapabilities {
+            containers: true,
+            vms: true,
+        };
+        let defaults = SandboxDefaults {
+            oci_image: Some("ghcr.io/hub/default:1".into()),
+            ..Default::default()
+        };
+        let backend = serde_json::json!({
+            "image": "ghcr.io/backend/img:2",
+            "default_vm": true,
+            "runtime": "krun",
+            "cpus": 2,
+            "mem_mib": 4096,
+            "network": "backend-net",
+        });
+
+        // Hub default applies when backend/repo/req unset.
+        let r = resolve_provision_spec(
+            SandboxBackendKind::Oci,
+            SandboxCapabilities {
+                containers: true,
+                vms: false,
+            },
+            &ProvisionSandboxRequest::default(),
+            &SandboxRepoConfig::default(),
+            &serde_json::json!({}),
+            &defaults,
+        )
+        .unwrap();
+        assert_eq!(r.template.as_deref(), Some("ghcr.io/hub/default:1"));
+        assert_eq!(r.vm, Some(false));
+
+        // Backend overrides Hub default; default_vm + caps.vms -> vm = Some(true).
+        let r = resolve_provision_spec(
+            SandboxBackendKind::Oci,
+            caps,
+            &ProvisionSandboxRequest::default(),
+            &SandboxRepoConfig::default(),
+            &backend,
+            &defaults,
+        )
+        .unwrap();
+        assert_eq!(r.template.as_deref(), Some("ghcr.io/backend/img:2"));
+        assert_eq!(r.vm, Some(true));
+        assert_eq!(r.runtime.as_deref(), Some("krun"));
+        assert_eq!(r.cpus, Some(2));
+        assert_eq!(r.mem_mib, Some(4096));
+        assert_eq!(r.network.as_deref(), Some("backend-net"));
+
+        // Repo `[sandbox]` + `[sandbox.oci]` beat backend.
+        let repo = SandboxRepoConfig {
+            image: Some("ghcr.io/repo/base:3".into()),
+            cpus: Some(4),
+            memory: Some("8GiB".into()),
+            oci: OciRepoConfig {
+                image: Some("ghcr.io/repo/oci:4".into()),
+                runtime: Some("kata-runtime".into()),
+                network: Some("repo-net".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let r = resolve_provision_spec(
+            SandboxBackendKind::Oci,
+            caps,
+            &ProvisionSandboxRequest::default(),
+            &repo,
+            &backend,
+            &defaults,
+        )
+        .unwrap();
+        assert_eq!(r.template.as_deref(), Some("ghcr.io/repo/oci:4"));
+        assert_eq!(r.runtime.as_deref(), Some("kata-runtime"));
+        assert_eq!(r.cpus, Some(4));
+        assert_eq!(r.mem_mib, Some(8192));
+        assert_eq!(r.network.as_deref(), Some("repo-net"));
+
+        // Explicit request wins over everything.
+        let req = ProvisionSandboxRequest {
+            template: Some("ghcr.io/req/override:5".into()),
+            vm: Some(false),
+            ..Default::default()
+        };
+        let r = resolve_provision_spec(
+            SandboxBackendKind::Oci,
+            caps,
+            &req,
+            &repo,
+            &backend,
+            &defaults,
+        )
+        .unwrap();
+        assert_eq!(r.template.as_deref(), Some("ghcr.io/req/override:5"));
+        assert_eq!(r.vm, Some(false));
+    }
+
+    #[test]
+    fn incus_and_tart_precedence_and_overrides() {
+        let caps = SandboxCapabilities {
+            containers: true,
+            vms: true,
+        };
+        let defaults = SandboxDefaults {
+            incus_vm_image: Some("images:ubuntu/24.04/cloud".into()),
+            incus_container_image: Some("images:debian/13/cloud".into()),
+            incus_cloud_init: Some("#cloud-config\npackages: [hub]\n".into()),
+            tart_image: Some("ghcr.io/hub/macos:1".into()),
+            ..Default::default()
+        };
+        let repo = SandboxRepoConfig {
+            image: Some("ghcr.io/repo/oci-container:1".into()),
+            cpus: Some(6),
+            memory: Some("12GiB".into()),
+            incus: IncusRepoConfig {
+                disk_size: Some("50GiB".into()),
+                storage_pool: Some("zfs".into()),
+                secure_boot: Some(false),
+                config: BTreeMap::from([("security.nesting".into(), "true".into())]),
+                ..Default::default()
+            },
+            tart: TartRepoConfig {
+                image: Some("ghcr.io/repo/macos:2".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // Incus VM does NOT pick up `[sandbox] image` (container OCI image); carries Hub defaults.
+        let r = resolve_provision_spec(
+            SandboxBackendKind::Incus,
+            caps,
+            &ProvisionSandboxRequest::default(),
+            &repo,
+            &serde_json::json!({}),
+            &defaults,
+        )
+        .unwrap();
+        assert_eq!(r.template, None);
+        assert_eq!(r.cpus, Some(6));
+        assert_eq!(r.incus.memory.as_deref(), Some("12GiB"));
+        assert_eq!(r.incus.disk_size.as_deref(), Some("50GiB"));
+        assert_eq!(r.incus.storage_pool.as_deref(), Some("zfs"));
+        assert_eq!(r.incus.secure_boot, Some(false));
+        assert_eq!(
+            r.incus.cloud_init.as_deref(),
+            Some("#cloud-config\npackages: [hub]\n")
+        );
+        assert_eq!(
+            r.incus.default_vm_image.as_deref(),
+            Some("images:ubuntu/24.04/cloud")
+        );
+
+        // Incus container DOES pick up `[sandbox] image` for native OCI pull.
+        let r_ctr = resolve_provision_spec(
+            SandboxBackendKind::Incus,
+            caps,
+            &ProvisionSandboxRequest {
+                vm: Some(false),
+                ..Default::default()
+            },
+            &repo,
+            &serde_json::json!({"cloud_init": "#cloud-config\npackages: [backend]\n"}),
+            &defaults,
+        )
+        .unwrap();
+        assert_eq!(
+            r_ctr.template.as_deref(),
+            Some("ghcr.io/repo/oci-container:1")
+        );
+        // Backend cloud_init beats Hub global cloud_init.
+        assert_eq!(
+            r_ctr.incus.cloud_init.as_deref(),
+            Some("#cloud-config\npackages: [backend]\n")
+        );
+
+        // Tart picks up `[sandbox.tart] image`, `[sandbox] cpus`, `[sandbox] memory`.
+        let r_tart = resolve_provision_spec(
+            SandboxBackendKind::Tart,
+            SandboxCapabilities {
+                containers: false,
+                vms: true,
+            },
+            &ProvisionSandboxRequest::default(),
+            &repo,
+            &serde_json::json!({}),
+            &defaults,
+        )
+        .unwrap();
+        assert_eq!(r_tart.template.as_deref(), Some("ghcr.io/repo/macos:2"));
+        assert_eq!(r_tart.vm, Some(true));
+        assert_eq!(r_tart.cpus, Some(6));
+        assert_eq!(r_tart.mem_mib, Some(12 * 1024));
     }
 }

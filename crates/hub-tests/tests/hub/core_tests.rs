@@ -418,26 +418,26 @@ fn runner_caps() -> NodeCapabilities {
     }
 }
 
-/// A computer that only runs sandboxes (Firecracker).
+/// A computer that only runs sandboxes (OCI containers + KVM microVMs).
 fn provider_caps() -> NodeCapabilities {
     NodeCapabilities {
         build: None,
         runner: None,
         built_in: vec![turnout_protocol::sandboxes::BuiltInCapability {
-            kind: SandboxBackendKind::Firecracker,
+            kind: SandboxBackendKind::Oci,
             available: true,
             capabilities: turnout_protocol::sandboxes::SandboxCapabilities {
-                containers: false,
+                containers: true,
                 vms: true,
             },
-            detail: "/usr/bin/firecracker".into(),
+            detail: "/usr/bin/podman (microVM: krun)".into(),
             hint: None,
         }],
     }
 }
 
 fn fc(host: NodeId) -> String {
-    turnout_protocol::sandboxes::built_in_id(host, SandboxBackendKind::Firecracker)
+    turnout_protocol::sandboxes::built_in_id(host, SandboxBackendKind::Oci)
 }
 
 fn hello(
@@ -892,6 +892,11 @@ async fn settings_get_and_patch() {
             "sandbox_git_name": null,
             "sandbox_git_email": null,
             "sandbox_idle_stop_mins": 0,
+            "sandbox_default_oci_image": null,
+            "sandbox_default_incus_vm_image": null,
+            "sandbox_default_incus_container_image": null,
+            "sandbox_default_incus_cloud_init": null,
+            "sandbox_default_tart_image": null,
         })
     );
     let (st, _) = h
@@ -1561,7 +1566,7 @@ async fn nodes_join_tokens_provision_destroy_api() {
     // A backend the computer doesn't have -> 404; offline host -> 503.
     let (st, _) = srv
         .post(
-            &format!("/sandbox-backends/{host}%2Foci/provision"),
+            &format!("/sandbox-backends/{host}%2Ftart/provision"),
             json!({"name": "x"}),
         )
         .await;
@@ -5384,6 +5389,29 @@ async fn model_and_tool_toggles_over_the_api() {
     assert_eq!((st, &r["model"]), (200, &Value::Null));
     let (st, _) = srv.patch(&path, json!({"model": "bad\nname"})).await;
     assert_eq!(st, 400);
+
+    // Pinning and unpinning persists pinned_at without disturbing updated_at.
+    assert_eq!(r["pinned_at"], Value::Null);
+    let updated_before = r["updated_at"].as_i64().unwrap();
+    let (st, pinned) = srv.patch(&path, json!({"pinned": true})).await;
+    assert_eq!(st, 200, "{pinned}");
+    let pinned_at = pinned["pinned_at"]
+        .as_i64()
+        .expect("pinned_at set when pinned");
+    assert_eq!(pinned["updated_at"].as_i64(), Some(updated_before));
+    // Re-pinning keeps the original pinned_at timestamp.
+    let (st, again) = srv.patch(&path, json!({"pinned": true})).await;
+    assert_eq!(st, 200);
+    assert_eq!(again["pinned_at"].as_i64(), Some(pinned_at));
+    // Persisted in detail endpoint.
+    let (st, detail) = srv.get(&path).await;
+    assert_eq!(st, 200);
+    assert_eq!(detail["block"]["pinned_at"].as_i64(), Some(pinned_at));
+    // Unpinning clears pinned_at without disturbing updated_at.
+    let (st, unpinned) = srv.patch(&path, json!({"pinned": false})).await;
+    assert_eq!(st, 200, "{unpinned}");
+    assert_eq!(unpinned["pinned_at"], Value::Null);
+    assert_eq!(unpinned["updated_at"].as_i64(), Some(updated_before));
 }
 
 // ---------------------------------------------------------------------------

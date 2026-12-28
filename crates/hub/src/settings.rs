@@ -30,6 +30,16 @@ pub const SANDBOX_GIT_NAME: &str = "sandbox_git_name";
 pub const SANDBOX_GIT_EMAIL: &str = "sandbox_git_email";
 /// Auto-stop idle sandboxes after this many minutes (`0` = disabled).
 pub const SANDBOX_IDLE_STOP_MINS: &str = "sandbox_idle_stop_mins";
+/// Global default OCI image (Docker / Podman / krun / kata).
+pub const SANDBOX_DEFAULT_OCI_IMAGE: &str = "sandbox_default_oci_image";
+/// Global default Incus VM image.
+pub const SANDBOX_DEFAULT_INCUS_VM_IMAGE: &str = "sandbox_default_incus_vm_image";
+/// Global default Incus container image.
+pub const SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE: &str = "sandbox_default_incus_container_image";
+/// Global default `cloud-init.user-data` for Incus instances.
+pub const SANDBOX_DEFAULT_INCUS_CLOUD_INIT: &str = "sandbox_default_incus_cloud_init";
+/// Global default Tart VM image.
+pub const SANDBOX_DEFAULT_TART_IMAGE: &str = "sandbox_default_tart_image";
 
 /// Lower bound of the origin poll period.
 pub const MIN_POLL_SECS: u64 = 10;
@@ -118,6 +128,21 @@ fn resolve_opt_str(
     clean(db_val).or_else(|| clean(cfg_val))
 }
 
+/// Like [`resolve_opt_str`], but preserves internal whitespace/newlines (e.g. YAML cloud-init)
+/// while still treating whitespace-only strings as unset.
+fn resolve_opt_raw(
+    cfg: &HubConfig,
+    key: &str,
+    cfg_val: Option<&str>,
+    db_val: Option<&str>,
+) -> Option<String> {
+    let clean = |s: Option<&str>| s.filter(|v| !v.trim().is_empty()).map(str::to_owned);
+    if cfg.is_env_locked(key) {
+        return clean(cfg_val);
+    }
+    clean(db_val).or_else(|| clean(cfg_val))
+}
+
 fn resolve_all(cfg: &HubConfig, endpoint_id: String, o: &BTreeMap<String, String>) -> HubSettings {
     let preview_domain = if cfg.is_env_locked(PREVIEW_DOMAIN) {
         cfg.preview_domain.clone()
@@ -187,6 +212,37 @@ fn resolve_all(cfg: &HubConfig, endpoint_id: String, o: &BTreeMap<String, String
             o.get(SANDBOX_GIT_EMAIL).map(String::as_str),
         ),
         sandbox_idle_stop_mins,
+        sandbox_default_oci_image: resolve_opt_str(
+            cfg,
+            SANDBOX_DEFAULT_OCI_IMAGE,
+            cfg.sandbox_default_oci_image.as_deref(),
+            o.get(SANDBOX_DEFAULT_OCI_IMAGE).map(String::as_str),
+        ),
+        sandbox_default_incus_vm_image: resolve_opt_str(
+            cfg,
+            SANDBOX_DEFAULT_INCUS_VM_IMAGE,
+            cfg.sandbox_default_incus_vm_image.as_deref(),
+            o.get(SANDBOX_DEFAULT_INCUS_VM_IMAGE).map(String::as_str),
+        ),
+        sandbox_default_incus_container_image: resolve_opt_str(
+            cfg,
+            SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE,
+            cfg.sandbox_default_incus_container_image.as_deref(),
+            o.get(SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE)
+                .map(String::as_str),
+        ),
+        sandbox_default_incus_cloud_init: resolve_opt_raw(
+            cfg,
+            SANDBOX_DEFAULT_INCUS_CLOUD_INIT,
+            cfg.sandbox_default_incus_cloud_init.as_deref(),
+            o.get(SANDBOX_DEFAULT_INCUS_CLOUD_INIT).map(String::as_str),
+        ),
+        sandbox_default_tart_image: resolve_opt_str(
+            cfg,
+            SANDBOX_DEFAULT_TART_IMAGE,
+            cfg.sandbox_default_tart_image.as_deref(),
+            o.get(SANDBOX_DEFAULT_TART_IMAGE).map(String::as_str),
+        ),
     }
 }
 
@@ -322,6 +378,56 @@ pub async fn sandbox_idle_stop_mins(state: &AppState) -> u32 {
         .unwrap_or(state.config.sandbox_idle_stop_mins)
 }
 
+/// Resolved Hub-global sandbox image and cloud-init defaults (`ENV > DB > hub.toml`).
+/// `None` means fall back to the built-in pullable defaults in `turnout_protocol::sandboxes`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SandboxDefaults {
+    pub oci_image: Option<String>,
+    pub incus_vm_image: Option<String>,
+    pub incus_container_image: Option<String>,
+    pub incus_cloud_init: Option<String>,
+    pub tart_image: Option<String>,
+}
+
+/// Effective Hub-global sandbox defaults (`ENV > DB > hub.toml`).
+pub async fn sandbox_defaults(state: &AppState) -> SandboxDefaults {
+    let o = db::settings::all(&state.db).await.unwrap_or_default();
+    let cfg = &state.config;
+    SandboxDefaults {
+        oci_image: resolve_opt_str(
+            cfg,
+            SANDBOX_DEFAULT_OCI_IMAGE,
+            cfg.sandbox_default_oci_image.as_deref(),
+            o.get(SANDBOX_DEFAULT_OCI_IMAGE).map(String::as_str),
+        ),
+        incus_vm_image: resolve_opt_str(
+            cfg,
+            SANDBOX_DEFAULT_INCUS_VM_IMAGE,
+            cfg.sandbox_default_incus_vm_image.as_deref(),
+            o.get(SANDBOX_DEFAULT_INCUS_VM_IMAGE).map(String::as_str),
+        ),
+        incus_container_image: resolve_opt_str(
+            cfg,
+            SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE,
+            cfg.sandbox_default_incus_container_image.as_deref(),
+            o.get(SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE)
+                .map(String::as_str),
+        ),
+        incus_cloud_init: resolve_opt_raw(
+            cfg,
+            SANDBOX_DEFAULT_INCUS_CLOUD_INIT,
+            cfg.sandbox_default_incus_cloud_init.as_deref(),
+            o.get(SANDBOX_DEFAULT_INCUS_CLOUD_INIT).map(String::as_str),
+        ),
+        tart_image: resolve_opt_str(
+            cfg,
+            SANDBOX_DEFAULT_TART_IMAGE,
+            cfg.sandbox_default_tart_image.as_deref(),
+            o.get(SANDBOX_DEFAULT_TART_IMAGE).map(String::as_str),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,10 +442,13 @@ mod tests {
         cfg.sync_mode = SyncMode::Manual;
         cfg.agent_max_depth = 5;
         cfg.sandbox_idle_stop_mins = 15;
+        cfg.sandbox_default_oci_image = Some("ghcr.io/env/dev:1".into());
+        cfg.sandbox_default_incus_vm_image = Some("images:ubuntu/24.04/cloud".into());
         cfg.env_overrides = vec![
             "preview_domain".into(),
             "sync_mode".into(),
             "agent_max_depth".into(),
+            "sandbox_default_oci_image".into(),
         ];
         let db: BTreeMap<String, String> = [
             (PREVIEW_DOMAIN.into(), "db.example".into()),
@@ -357,6 +466,19 @@ mod tests {
                 .unwrap(),
             ),
             (SANDBOX_IDLE_STOP_MINS.into(), "0".into()),
+            (SANDBOX_DEFAULT_OCI_IMAGE.into(), "ghcr.io/db/dev:2".into()),
+            (
+                SANDBOX_DEFAULT_INCUS_VM_IMAGE.into(),
+                "images:debian/13/cloud".into(),
+            ),
+            (
+                SANDBOX_DEFAULT_INCUS_CLOUD_INIT.into(),
+                "#cloud-config\npackages: [ripgrep]\n".into(),
+            ),
+            (
+                SANDBOX_DEFAULT_TART_IMAGE.into(),
+                "ghcr.io/acme/macos:latest".into(),
+            ),
         ]
         .into_iter()
         .collect();
@@ -366,10 +488,26 @@ mod tests {
         assert_eq!(eff.preview_domain, "env.example");
         assert_eq!(eff.sync_mode, SyncMode::Manual);
         assert_eq!(eff.agent_limits.max_depth, 5);
+        assert_eq!(
+            eff.sandbox_default_oci_image.as_deref(),
+            Some("ghcr.io/env/dev:1")
+        );
         // Non-env-locked fields honor DB over TOML/default:
         assert_eq!(eff.origin_poll_secs, 30);
         assert_eq!(eff.default_branch, "develop");
         assert_eq!(eff.agent_limits.max_running_per_chat, 20);
         assert_eq!(eff.sandbox_idle_stop_mins, 0);
+        assert_eq!(
+            eff.sandbox_default_incus_vm_image.as_deref(),
+            Some("images:debian/13/cloud")
+        );
+        assert_eq!(
+            eff.sandbox_default_incus_cloud_init.as_deref(),
+            Some("#cloud-config\npackages: [ripgrep]\n")
+        );
+        assert_eq!(
+            eff.sandbox_default_tart_image.as_deref(),
+            Some("ghcr.io/acme/macos:latest")
+        );
     }
 }

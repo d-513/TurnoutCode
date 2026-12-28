@@ -147,6 +147,7 @@ pub async fn detail(
         browser: state.browsers.of(b.id),
         desktop: state.desktops.of(b.id),
         ports: state.ports.of(b.id),
+        bg_commands: state.bg.of(b.id),
         pins: db::pins::list(db, b.id).await?,
         block: b,
         dependencies,
@@ -303,6 +304,46 @@ pub async fn stop_port(
         .and_then(|_| state.ports.node_for(b.id, port))
         .ok_or_else(|| ApiErr::NotFound(format!("nothing of this chat listens on port {port}")))?;
     sched.stop_port(b.id, node, port).await?;
+    Ok(Json(b))
+}
+
+#[derive(serde::Deserialize)]
+pub struct BgOutputQuery {
+    pub lines: Option<u32>,
+}
+
+/// `GET /blocks/{id}/bg/{bg_id}/output`: tail output of a chat's ad-hoc background command.
+pub async fn bg_output(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
+    Path((id, bg_id)): Path<(String, String)>,
+    Query(q): Query<BgOutputQuery>,
+) -> ApiResult<Json<turnout_protocol::bg::BgOutputResponse>> {
+    let b = block(&state, auth.user_id, &id).await?;
+    let node = state.bg.node_for(b.id).ok_or_else(|| {
+        ApiErr::NotFound(format!("no background command \"{bg_id}\" in this chat"))
+    })?;
+    let lines = q.lines.unwrap_or(200).clamp(1, 500);
+    let output = sched.bg_output(b.id, node, bg_id.clone(), lines).await?;
+    Ok(Json(turnout_protocol::bg::BgOutputResponse {
+        id: bg_id,
+        output,
+    }))
+}
+
+/// `POST /blocks/{id}/bg/{bg_id}/stop`: stop a chat's ad-hoc background command (or `"all"`).
+pub async fn bg_stop(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
+    Path((id, bg_id)): Path<(String, String)>,
+) -> ApiResult<Json<Block>> {
+    let b = block(&state, auth.user_id, &id).await?;
+    let node = state.bg.node_for(b.id).ok_or_else(|| {
+        ApiErr::NotFound(format!("no background command \"{bg_id}\" in this chat"))
+    })?;
+    sched.bg_stop(b.id, node, bg_id).await?;
     Ok(Json(b))
 }
 

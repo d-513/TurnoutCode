@@ -320,7 +320,7 @@ impl Runner {
                 setting_up.clone(),
                 cfg.state_dir().join("apps"),
             ),
-            bg: bg::BgProcesses::new(ports.clone()),
+            bg: bg::BgProcesses::new(ports.clone(), link.clone()),
             terminals: terminals::Terminals::new(
                 link.clone(),
                 cache,
@@ -1424,6 +1424,21 @@ impl Runner {
                 }
                 Ok(DaemonResponse::Ack)
             }
+            HubRequest::BgOutput {
+                block_id,
+                id,
+                lines,
+            } => {
+                let output = self
+                    .bg
+                    .tail_output(block_id, &id, (lines as usize).clamp(1, 500))
+                    .map_err(not_found)?;
+                Ok(DaemonResponse::BgOutput { output })
+            }
+            HubRequest::BgStop { block_id, id } => {
+                self.bg.stop(block_id, &id).await.map_err(not_found)?;
+                Ok(DaemonResponse::Ack)
+            }
             HubRequest::ResolvePermission {
                 block_id,
                 request_id,
@@ -1947,6 +1962,19 @@ impl Runner {
         self.apps.report_all().await;
         self.terminals.report_all().await;
         self.ports.report_all().await;
+        self.bg.report_all().await;
+        // Re-follow artifacts before git/CAS reconciliation so offline artifact writes sync
+        // immediately on reconnect without waiting behind git subprocesses.
+        match self.workspaces.artifacts_dirs().await {
+            Ok(dirs) => {
+                for (p, dir) in dirs {
+                    if let Err(e) = self.artifacts.follow(p, &dir, true).await {
+                        tracing::warn!(project = %p, error = %e, "following the artifacts failed");
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "listing artifacts folders failed"),
+        }
         let map: HashMap<(ProjectId, String), PathBuf> = match self.cache.workspaces().await {
             Ok(ws) => ws
                 .into_iter()
@@ -1972,17 +2000,6 @@ impl Runner {
             }
             self.follow_branches(project_id, &path).await;
             self.follow_files(project_id, &branch, &path).await;
-        }
-        // The Hub has forgotten what this node followed.
-        match self.workspaces.artifacts_dirs().await {
-            Ok(dirs) => {
-                for (p, dir) in dirs {
-                    if let Err(e) = self.artifacts.follow(p, &dir, true).await {
-                        tracing::warn!(project = %p, error = %e, "following the artifacts failed");
-                    }
-                }
-            }
-            Err(e) => tracing::warn!(error = %e, "listing artifacts folders failed"),
         }
         self.collect_answers().await;
     }

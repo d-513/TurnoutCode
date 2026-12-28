@@ -251,6 +251,7 @@ impl Scheduler {
         let _g = self.lock.lock().await;
         let mut b = self.block(id).await?;
         let mut renamed = false;
+        let mut touched = false;
         if let Some(t) = &req.title {
             let t = t.trim();
             if t.is_empty() {
@@ -258,6 +259,7 @@ impl Scheduler {
             }
             b.title = t.to_owned();
             renamed = true;
+            touched = true;
         }
         if let Some(h) = req.harness
             && h != b.harness
@@ -280,24 +282,40 @@ impl Scheduler {
             if req.model.is_none() {
                 b.model = None;
             }
+            touched = true;
         }
         if let Some(m) = req.permission_mode {
             b.permission_mode = m;
+            touched = true;
         }
         if let Some(m) = &req.model {
             b.model =
                 turnout_protocol::models::clean_model(m.clone()).map_err(ApiErr::BadRequest)?;
+            touched = true;
         }
         if let Some(e) = req.effort {
             b.effort = e;
+            touched = true;
         }
         if let Some(v) = req.use_browser {
             b.use_browser = v;
+            touched = true;
         }
         if let Some(v) = req.use_desktop {
             b.use_desktop = v;
+            touched = true;
         }
-        b.updated_at = now_ms();
+        if let Some(pin) = req.pinned {
+            b.pinned_at = if pin {
+                Some(b.pinned_at.unwrap_or_else(now_ms))
+            } else {
+                None
+            };
+        }
+        // Only bump updated_at when the chat itself changed — pinning shouldn't alter its activity time.
+        if touched || req.pinned.is_none() {
+            b.updated_at = now_ms();
+        }
         db::blocks::save(db, &b).await?;
         // The user's own name: nothing automatic replaces it.
         if renamed {
