@@ -54,7 +54,7 @@ fn webkit_zoom(zoom: f64, dpi: i32) -> f64 {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{before_gtk, follow, start};
+pub use linux::{before_gtk, follow, start, webkit_zoom_for};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -99,6 +99,16 @@ mod linux {
 
     fn xft_dpi() -> i32 {
         gtk::Settings::default().map_or(0, |s| s.gtk_xft_dpi())
+    }
+
+    /// WebKit zoom factor for a user zoom multiplier (`1.0` = Actual Size), accounting for both
+    /// Xwayland fractional scaling and WebKitGTK's built-in `gtk-xft-dpi` scaling.
+    pub fn webkit_zoom_for(user_zoom: f64) -> f64 {
+        if x11() {
+            webkit_zoom(user_zoom * super::zoom(), xft_dpi())
+        } else {
+            user_zoom
+        }
     }
 
     /// The zoom the page needs on top of GTK's own scale: anything but 1 only on Xwayland under KWin.

@@ -4,18 +4,23 @@
 //! `/usr/bin:/bin:/usr/sbin:/sbin` `PATH`, which hides Homebrew, Nix, Cargo, agent CLIs, and
 //! language servers. Must run once at process startup before spawning threads.
 
+#[cfg(any(target_os = "macos", test))]
 use std::collections::HashSet;
+#[cfg(any(target_os = "macos", test))]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 #[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "macos", test))]
 const START_MARK: &str = "__TURNOUT_PATH__=";
+#[cfg(any(target_os = "macos", test))]
 const END_MARK: &str = "__TURNOUT_END__";
 #[cfg(target_os = "macos")]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
+#[cfg(any(target_os = "macos", test))]
 const SYSTEM_MINIMAL_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /// Call once at the start of `main`, while the process is still single-threaded.
@@ -51,6 +56,7 @@ pub fn hydrate_macos_path() {}
 
 /// Only probe when launched outside a shell (`!in_terminal`) or when `PATH` has nothing beyond
 /// Apple's bare system directories. Keeps `nix develop` / `just app` / terminal launches intact.
+#[cfg(any(target_os = "macos", test))]
 fn needs_login_path(in_terminal: bool, current: &[PathBuf]) -> bool {
     if !in_terminal {
         return true;
@@ -61,6 +67,7 @@ fn needs_login_path(in_terminal: bool, current: &[PathBuf]) -> bool {
             .all(|p| SYSTEM_MINIMAL_DIRS.iter().any(|s| p == Path::new(s)))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_probed_path(stdout: &str) -> Vec<PathBuf> {
     let Some(rest) = stdout.split(START_MARK).nth(1) else {
         return Vec::new();
@@ -76,6 +83,7 @@ fn parse_probed_path(stdout: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn fallback_dirs(home: Option<&Path>, user: Option<&str>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(h) = home {
@@ -98,6 +106,7 @@ fn fallback_dirs(home: Option<&Path>, user: Option<&str>) -> Vec<PathBuf> {
 
 /// Merge login-shell entries, existing standard macOS tool dirs, and the inherited `PATH`,
 /// preserving order and removing duplicates.
+#[cfg(any(target_os = "macos", test))]
 fn merge_paths(probed: &[PathBuf], fallbacks: &[PathBuf], current: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();

@@ -975,14 +975,14 @@ mod tests {
         assert_eq!(started.id, "bg-1");
         assert!(started.pid > 0);
 
-        // Wait until output arrives or command exits.
-        let out = bg.output(chat, Some("bg-1"), 80, 5).await.unwrap();
-        // Wait for exit if the first wake was on output before exit.
-        let out = if out.contains("running") {
-            bg.output(chat, Some("bg-1"), 80, 5).await.unwrap()
-        } else {
-            out
-        };
+        // Wait until the command exits (output may arrive in more than one chunk before exit).
+        let mut out = bg.output(chat, Some("bg-1"), 80, 5).await.unwrap();
+        for _ in 0..5 {
+            if !out.contains("running") {
+                break;
+            }
+            out = bg.output(chat, Some("bg-1"), 80, 5).await.unwrap();
+        }
         assert!(out.contains("bg-1:"), "{out}");
         assert!(out.contains(OUTPUT_NOTE), "{out}");
         assert!(

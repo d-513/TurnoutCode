@@ -39,6 +39,10 @@ ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
 gtk = "0.19.0"
 # Microphone for dictation (MediaStream is off by default); the version Tauri uses.
 webkit2gtk = "3.1"
+# Global menubar export (`com.canonical.dbusmenu` + `com.canonical.AppMenu.Registrar`) and GDK/Wayland FFI.
+zbus = { workspace = true }
+futures = { workspace = true }
+libc = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

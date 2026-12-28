@@ -7216,7 +7216,9 @@ dependencies = [
  "blake3",
  "clap",
  "dotenvy",
+ "futures",
  "gtk",
+ "libc",
  "rand 0.10.5",
  "reqwest",
  "rfd",
@@ -7231,6 +7233,7 @@ dependencies = [
  "turnout-daemon",
  "turnout-protocol",
  "webkit2gtk",
+ "zbus",
 ]
 
 [[package]]

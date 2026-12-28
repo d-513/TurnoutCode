@@ -27,6 +27,8 @@ mod connect;
 mod daemon;
 mod dashboards;
 mod links;
+#[cfg(target_os = "linux")]
+mod linux_menu;
 mod menu;
 mod prefs;
 mod scale;
