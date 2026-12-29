@@ -123,13 +123,16 @@ export function Popover({
           e.stopPropagation();
           if (e.target === e.currentTarget) close.current();
         }}
-        className="inset-view px-safe z-[90] flex animate-fade-in flex-col justify-end bg-scrim"
+        className={cx(
+          "inset-view px-safe z-[90] flex animate-fade-in flex-col justify-end",
+          fill ? "pt-safe bg-overlay" : "bg-scrim",
+        )}
       >
         <div
           ref={ref}
           className={cx(
             "max-h-[85%] animate-slide-up overflow-y-auto overscroll-contain rounded-t-2xl bg-overlay p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] shadow-modal",
-            fill && "h-full max-h-none! rounded-none pt-[calc(0.5rem+env(safe-area-inset-top))]",
+            fill && "min-h-0 flex-1 max-h-none! rounded-none shadow-none",
             className,
             // Whatever width it has next to an anchor, a sheet is the screen's.
             "w-full! max-w-none! min-w-0!",

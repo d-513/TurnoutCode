@@ -148,6 +148,18 @@ export function retryNow() {
   void ping().then((ok) => !ok && retrySoon());
 }
 
+// Re-probe immediately when a mobile device regains connectivity or resumes from background while offline.
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => {
+    if (hubOffline()) retryNow();
+  });
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && hubOffline()) retryNow();
+  });
+}
+
 /** A fetch that never reached a server (refused, no route, DNS, CORS), as opposed to an HTTP error. */
 export function unreachable(e: unknown): boolean {
   return e instanceof TypeError;

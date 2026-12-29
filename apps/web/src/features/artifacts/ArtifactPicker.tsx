@@ -75,7 +75,7 @@ function Picker({ projectId, onClose, onPick }: { projectId: ProjectId; onClose(
         }}
       />
       {/* Only the list scrolls: the search stays in reach. */}
-      <div className="-mx-2 mt-3 h-[min(60dvh,30rem)] overflow-y-auto px-2">
+      <div className="-mx-2 mt-3 h-[min(calc(var(--app-h,100dvh)*0.55),30rem)] overflow-y-auto overscroll-contain px-2">
         {error && !list ? (
           <ErrorLine error={error} />
         ) : !list ? (

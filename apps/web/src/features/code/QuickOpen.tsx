@@ -40,6 +40,7 @@ export function QuickOpen({
   const touch = useTouch();
   const rowHeight = touch ? 44 : 32;
   const before = useRef(document.activeElement as HTMLElement | null);
+  const startedInside = useRef(false);
   const matches = useMemo(
     () => (lineOnly ? [] : searchFiles(entries.filter((e) => e.change !== "deleted"), q, recent.filter((p) => p !== current))),
     [entries, q, lineOnly, recent, current],
@@ -79,13 +80,38 @@ export function QuickOpen({
   };
 
   return createPortal(
-    <div className="inset-view z-[60]" onMouseDown={close}>
+    <div
+      className="inset-view z-[60]"
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) startedInside.current = false;
+      }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) startedInside.current = false;
+      }}
+      onClick={(e) => {
+        if (e.target !== e.currentTarget) return;
+        const inside = startedInside.current;
+        startedInside.current = false;
+        if (!inside) close();
+      }}
+    >
       <div
         role="dialog"
         aria-label="Go to file"
-        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => {
+          startedInside.current = true;
+          e.stopPropagation();
+        }}
+        onMouseDown={(e) => {
+          startedInside.current = true;
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          startedInside.current = false;
+          e.stopPropagation();
+        }}
         onKeyDownCapture={onKey}
-        className="pt-safe absolute top-3 left-1/2 w-[min(38rem,calc(100vw-16px))] -translate-x-1/2 rounded-2xl bg-overlay p-2 shadow-modal"
+        className="absolute top-[calc(0.75rem+env(safe-area-inset-top))] left-1/2 flex max-h-[calc(100%-1.5rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-[min(38rem,calc(100vw-1rem-env(safe-area-inset-left)-env(safe-area-inset-right)))] -translate-x-1/2 flex-col overflow-hidden rounded-2xl bg-overlay p-2 shadow-modal"
       >
         <SearchInput
           autoFocus
@@ -103,7 +129,7 @@ export function QuickOpen({
             {!current ? "Open a file first" : line ? `Go to line ${line}` : "Type a line number"}
           </p>
         ) : matches.length ? (
-          <div className="mt-1" style={{ height: Math.min(matches.length, touch ? 8 : 14) * rowHeight }}>
+          <div className="mt-1 min-h-0 flex-1" style={{ height: Math.min(matches.length, touch ? 8 : 14) * rowHeight, maxHeight: Math.min(matches.length, touch ? 8 : 14) * rowHeight }}>
             <VirtualRows
               id={id}
               role="listbox"

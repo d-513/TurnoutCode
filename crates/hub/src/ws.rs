@@ -16,8 +16,13 @@ use axum::{
     },
     response::Response,
 };
+use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use turnout_protocol::{events::ServerEvent, ids::UserId};
+
+/// Periodic WebSocket ping interval so reverse proxies/mobile NATs keep idle connections alive
+/// and dead half-open mobile sockets (e.g. after iOS backgrounding/sleep) are detected promptly.
+const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 pub async fn ws_handler(
     State(state): State<AppState>,
@@ -46,6 +51,10 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, user_id: UserId) {
     if !send(&mut socket, &hello).await {
         return;
     }
+    let mut ping = tokio::time::interval(PING_INTERVAL);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // First tick fires immediately; consume it so the first ping waits a full interval.
+    ping.tick().await;
     loop {
         tokio::select! {
             ev = rx.recv() => match ev {
@@ -68,6 +77,11 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, user_id: UserId) {
                     break;
                 }
                 Err(RecvError::Closed) => break,
+            },
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
             },
             msg = socket.recv() => match msg {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,

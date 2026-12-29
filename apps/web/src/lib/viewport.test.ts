@@ -97,4 +97,63 @@ describe("followViewport", () => {
     stops.forEach((stop) => stop());
     meta.remove();
   });
+
+  it("keeps data-keyboard across iOS orientation or iPad Split View width changes and resets drifted scrollY on dismiss", () => {
+    const vvListeners: Record<string, () => void> = {};
+    const winListeners: Record<string, () => void> = {};
+    const scheduled: { ms: number; fn: () => void }[] = [];
+    const scrollTo = (x: number, y: number) => {
+      win.scrollX = x;
+      win.scrollY = y;
+    };
+    const vv = {
+      height: 844,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: (t: string, f: () => void) => (vvListeners[t] = f),
+      removeEventListener: (t: string) => delete vvListeners[t],
+    };
+    const win = {
+      ...fakeWindow("Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)"),
+      visualViewport: vv,
+      innerHeight: 844,
+      innerWidth: 768,
+      scrollX: 0,
+      scrollY: 0,
+      scrollTo,
+      addEventListener: (t: string, f: () => void) => (winListeners[t] = f),
+      removeEventListener: (t: string) => delete winListeners[t],
+      setTimeout: (fn: () => void, ms = 0) => {
+        scheduled.push({ ms, fn });
+        return scheduled.length;
+      },
+      clearTimeout: () => {},
+    };
+    const stop = followViewport(win as unknown as Window);
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    field.focus();
+    // Keyboard opens on iPad: visualViewport shrinks while layout innerHeight stays 844.
+    vv.height = 500;
+    vv.offsetTop = 60;
+    win.scrollY = 60;
+    vvListeners.resize();
+    expect(document.documentElement.hasAttribute("data-keyboard")).toBe(true);
+
+    // User drags Split View divider (width changes from 768 -> 500) while keyboard stays up.
+    win.innerWidth = 500;
+    winListeners.resize();
+    expect(document.documentElement.hasAttribute("data-keyboard")).toBe(true);
+
+    // Keyboard dismisses; iOS leaves scrollY stuck at 60 until settled reset runs.
+    field.blur();
+    vv.height = 844;
+    vv.offsetTop = 0;
+    scheduled.splice(0).forEach((t) => t.fn());
+    expect(win.scrollY).toBe(0);
+    expect(document.documentElement.hasAttribute("data-keyboard")).toBe(false);
+
+    field.remove();
+    stop();
+  });
 });

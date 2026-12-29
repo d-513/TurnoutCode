@@ -156,7 +156,7 @@ export function VirtualRows({
   }
   for (const i of kept.keys()) if (i < first || i >= last) kept.delete(i);
   return (
-    <div ref={ref} className={cx("overflow-y-auto", className)} {...rest}>
+    <div ref={ref} className={cx("overflow-y-auto overscroll-contain", className)} {...rest}>
       {overlay ? <div className="sticky top-0 z-10 h-0">{overlay(view.top).node}</div> : null}
       <div role="presentation" className="relative" style={{ height: count * rowHeight }}>
         {rows}

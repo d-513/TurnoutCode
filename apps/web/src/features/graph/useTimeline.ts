@@ -239,20 +239,65 @@ export function useTimeline(
       held = { px: same ? held!.px : px, py: same ? held!.py : py, until: t + 300 };
       run((goal.current?.zoom ?? at.current.zoom) * factor, direct);
     };
+    let panGoal: { left: number; frame: number } | null = null;
+    const stopPan = () => {
+      if (!panGoal) return;
+      cancelAnimationFrame(panGoal.frame);
+      panGoal = null;
+    };
+    const panBy = (dx: number) => {
+      const max = Math.max(0, el.scrollWidth - el.clientWidth);
+      // Trackpads emit fine per-frame deltas (already smooth); discrete mouse wheels send large steps.
+      if (reducedMotion() || Math.abs(dx) < 25) {
+        stopPan();
+        el.scrollLeft = Math.max(0, Math.min(max, el.scrollLeft + dx));
+        return;
+      }
+      const next = Math.max(0, Math.min(max, (panGoal?.left ?? el.scrollLeft) + dx));
+      if (panGoal) {
+        panGoal.left = next;
+        return;
+      }
+      const step = () => {
+        const g = panGoal;
+        if (!g) return;
+        const rem = g.left - el.scrollLeft;
+        if (Math.abs(rem) < 0.75) {
+          el.scrollLeft = g.left;
+          panGoal = null;
+          return;
+        }
+        const before = el.scrollLeft;
+        el.scrollLeft = before + rem * 0.28;
+        if (Math.abs(el.scrollLeft - before) < 0.1) {
+          panGoal = null;
+          return;
+        }
+        g.frame = requestAnimationFrame(step);
+      };
+      panGoal = { left: next, frame: requestAnimationFrame(step) };
+    };
     const onWheel = (e: WheelEvent) => {
       if ((e.target as Element | null)?.closest?.("[data-composer],[role=dialog]")) return;
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
       if (e.ctrlKey || e.metaKey) {
+        stopPan();
         e.preventDefault();
         // A trackpad pinch comes in many small steps, a mouse wheel in few big ones.
         const dy = Math.max(-50, Math.min(50, e.deltaY * unit));
         gesture(...local(e), Math.exp(-dy * 0.0085), Math.abs(dy) < 25);
         return;
       }
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // native horizontal swipe
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        stopPan();
+        return; // native horizontal swipe
+      }
       // Up and down move through the branches when they don't all fit; otherwise through time.
-      if (!e.shiftKey && el.scrollHeight > el.clientHeight + 1) return;
-      el.scrollLeft += e.deltaY * unit;
+      if (!e.shiftKey && el.scrollHeight > el.clientHeight + 1) {
+        stopPan();
+        return;
+      }
+      panBy(e.deltaY * unit);
       e.preventDefault();
     };
     // Two fingers: the moment between them stays between them, also while they move along.
@@ -260,6 +305,7 @@ export function useTimeline(
     const middle = (t: TouchList) => local({ clientX: (t[0].clientX + t[1].clientX) / 2, clientY: (t[0].clientY + t[1].clientY) / 2 });
     const apart = (t: TouchList) => Math.max(20, Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY));
     const onTouchStart = (e: TouchEvent) => {
+      stopPan();
       if (e.touches.length !== 2) return;
       e.preventDefault();
       anchorAt(...middle(e.touches));
@@ -277,6 +323,7 @@ export function useTimeline(
     // Safari and the macOS window report a trackpad pinch this way.
     let base = 1;
     const onGesture = (e: Event) => {
+      stopPan();
       const g = e as Event & { scale: number; clientX: number; clientY: number };
       e.preventDefault();
       if (pinch) return;
@@ -295,6 +342,7 @@ export function useTimeline(
     const active = { passive: false };
     el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("wheel", onWheel, active);
+    el.addEventListener("pointerdown", stopPan, { passive: true });
     el.addEventListener("touchstart", onTouchStart, active);
     el.addEventListener("touchmove", onTouchMove, active);
     el.addEventListener("touchend", onTouchEnd);
@@ -302,10 +350,12 @@ export function useTimeline(
     el.addEventListener("gesturestart", onGesture, active);
     el.addEventListener("gesturechange", onGesture, active);
     return () => {
+      stopPan();
       clearTimeout(timer);
       ro?.disconnect();
       el.removeEventListener("scroll", onScroll);
       el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("pointerdown", stopPan);
       el.removeEventListener("touchstart", onTouchStart);
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", onTouchEnd);

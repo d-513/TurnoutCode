@@ -155,8 +155,8 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
       }
     };
     const onWheel = (e: WheelEvent) => {
-      if (e.deltaY <= -2 && !innerScroll(e.target, el, -1)) up();
-      else if (e.deltaY >= 2 && !innerScroll(e.target, el, 1)) down();
+      if (e.deltaY <= -0.5 && !innerScroll(e.target, el, -1)) up();
+      else if (e.deltaY >= 0.5 && !innerScroll(e.target, el, 1)) down();
     };
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target)) return;

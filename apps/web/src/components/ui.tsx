@@ -263,6 +263,9 @@ export function Modal({
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
+  // Track presses starting inside the dialog so dragging text out onto the scrim never closes it,
+  // while tapping the scrim on iOS Safari (which may skip mousedown on a non-interactive div) still closes once.
+  const startedInside = useRef(false);
   // Capture before commit: a child with `autoFocus` has already stolen focus by the time `useEffect` runs.
   const opener = useRef<HTMLElement | null | undefined>(undefined);
   if (opener.current === undefined) {
@@ -311,7 +314,18 @@ export function Modal({
     <div
       // On a phone a sheet from the bottom, above the keyboard (`inset-view`), clear of a notch on the side.
       className="inset-view px-safe z-50 flex animate-fade-in items-end justify-center bg-scrim sm:items-center sm:p-6"
-      onMouseDown={onClose}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) startedInside.current = false;
+      }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) startedInside.current = false;
+      }}
+      onClick={(e) => {
+        if (e.target !== e.currentTarget) return;
+        const inside = startedInside.current;
+        startedInside.current = false;
+        if (!inside) onClose();
+      }}
     >
       <div
         ref={ref}
@@ -319,7 +333,18 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={id}
         tabIndex={-1}
-        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => {
+          startedInside.current = true;
+          e.stopPropagation();
+        }}
+        onMouseDown={(e) => {
+          startedInside.current = true;
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          startedInside.current = false;
+          e.stopPropagation();
+        }}
         className={cx(
           "pb-safe flex max-h-[92%] w-full animate-slide-up flex-col rounded-t-2xl bg-overlay shadow-modal sm:max-h-full sm:animate-pop-in sm:rounded-2xl",
           MODAL_W[size ?? (wide ? "lg" : "md")],

@@ -67,7 +67,10 @@ export function scrolled(s: Follow, m: Metrics): Follow {
   const d = distance(m);
   const up = m.top < s.top - 0.5;
   let following = s.following;
-  if (d <= AT_END) following = !s.held || following;
+  // Once upward intent or scrolling has detached us, smooth scrolling's first small eased frames
+  // (still within `AT_END` of the bottom) must not snap `following` back on.
+  if (up && !s.following) following = false;
+  else if (d <= AT_END) following = !s.held || following;
   else if (up) following = false;
   else if (!s.held && m.top > s.top && d <= NEAR) following = true;
   return { ...s, top: m.top, wrote: null, following, unseen: following ? false : s.unseen };
@@ -82,8 +85,10 @@ export function resized(s: Follow, m: Metrics, grew: boolean): { next: Follow; t
     if (Math.abs(to - m.top) <= 0.5) return { next: { ...s, top: m.top }, to: null };
     return { next: { ...s, wrote: withWrite(s.wrote, to), top: to }, to };
   }
-  // Nothing is below the view (it all fits, or the user is at the end anyway): follow again.
-  if (!s.held && distance(m) <= AT_END) return { next: { ...s, following: true, unseen: false }, to: null };
+  // Everything fits in the viewport (nothing above to scroll to): follow again.
+  // Never re-attach solely because `distance(m) <= AT_END`, or a layout tick right after upward wheel
+  // intent (before smooth scrolling clears 4px) would flip `following` back on and snap back to the end.
+  if (!s.held && bottom(m) <= AT_END) return { next: { ...s, following: true, unseen: false }, to: null };
   return { next: grew && !s.following ? { ...s, unseen: true } : s, to: null };
 }
 

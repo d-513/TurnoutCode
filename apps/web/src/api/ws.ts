@@ -16,6 +16,9 @@ export interface EventStreamOptions {
   createSocket?: (url: string) => WebSocket;
 }
 
+/** After being hidden this long (e.g. iOS suspending a PWA), assume an open TCP socket may be half-open and re-establish it. */
+const HIDE_STALE_MS = 30_000;
+
 /** Opens the event stream; returns a disposer that stops reconnecting and closes the socket. */
 export function connectEvents(opts: EventStreamOptions | ((ev: ServerEvent) => void)): () => void {
   const o: EventStreamOptions = typeof opts === "function" ? { onEvent: opts } : opts;
@@ -27,40 +30,92 @@ export function connectEvents(opts: EventStreamOptions | ((ev: ServerEvent) => v
   let everOpened = false;
   let ws: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let hiddenAt: number | null = null;
 
   const open = () => {
     if (disposed) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     o.onStatus?.("connecting");
-    ws = create(wsUrl("/ws"));
-    ws.onopen = () => {
+    const sock = create(wsUrl("/ws"));
+    ws = sock;
+    sock.onopen = () => {
+      if (ws !== sock) return;
       delay = min;
       o.onStatus?.("open");
       if (everOpened) o.onReconnect?.();
       everOpened = true;
     };
-    ws.onmessage = (m) => {
-      if (typeof m.data !== "string") return;
+    sock.onmessage = (m) => {
+      if (ws !== sock || typeof m.data !== "string") return;
       try {
         o.onEvent(JSON.parse(m.data) as ServerEvent);
       } catch {
         /* ignore malformed frame */
       }
     };
-    ws.onclose = () => {
+    sock.onclose = () => {
+      if (ws !== sock) return;
       ws = null;
       if (disposed) return;
       o.onStatus?.("closed");
       timer = setTimeout(open, delay);
       delay = Math.min(max, delay * 2);
     };
-    ws.onerror = () => ws?.close();
+    sock.onerror = () => sock.close();
   };
+
+  /** Wake immediately when returning from mobile sleep/background or regaining network connectivity. */
+  const wake = (forceReopen: boolean) => {
+    if (disposed) return;
+    if (!ws) {
+      delay = min;
+      open();
+      return;
+    }
+    if (forceReopen) {
+      const stale = ws;
+      ws = null;
+      stale.onopen = stale.onmessage = stale.onclose = stale.onerror = null;
+      stale.close();
+      delay = min;
+      open();
+    }
+  };
+
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAt ??= Date.now();
+      return;
+    }
+    const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+    hiddenAt = null;
+    wake(away >= HIDE_STALE_MS);
+  };
+  const onOnline = () => wake(false);
+  const onPageShow = (e: PageTransitionEvent) => {
+    if (e.persisted) wake(true);
+  };
+
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", onOnline);
+    window.addEventListener("pageshow", onPageShow);
+  }
   open();
 
   return () => {
     disposed = true;
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("pageshow", onPageShow);
+    }
     if (timer) clearTimeout(timer);
     ws?.close();
+    ws = null;
     o.onStatus?.("closed");
   };
 }

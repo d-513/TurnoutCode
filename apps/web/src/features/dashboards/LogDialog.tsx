@@ -38,7 +38,7 @@ export function LogDialog({ dashboard: d, onClose }: { dashboard: Dashboard; onC
     <Modal title={`Log of ${titleOf(d)}`} description={runsWords(d)} size="lg" onClose={onClose}>
       <ErrorLine error={error} />
       {lines?.length ? (
-        <div className="max-h-[60vh] overflow-auto overscroll-contain rounded-xl bg-surface px-3 py-2">
+        <div className="max-h-[min(60dvh,calc(var(--app-h,100dvh)*0.6))] overflow-auto overscroll-contain rounded-xl bg-surface px-3 py-2">
           <ol ref={end} className="flex flex-col font-code text-xs leading-[1.6]">
             {lines.map((l, i) => (
               <li key={i} className="flex gap-3">

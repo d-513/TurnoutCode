@@ -268,9 +268,11 @@ export function ChatComposer({
     setBase(initialBranch);
   }, [initialBranch]);
   useEffect(() => {
-    ref.current?.focus();
-    // On the timeline it floats where it can be seen.
-    if (page) ref.current?.closest("[data-composer]")?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    ref.current?.focus({ preventScroll: true });
+    // On the timeline it floats where it can be seen; avoid scrollIntoView on touch devices where iOS scrolls the root viewport.
+    const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (page && !coarse) ref.current?.closest("[data-composer]")?.scrollIntoView?.({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
   }, [initialBranch, focusKey]);
 
   const forkCb = useRef(onForkChange);
@@ -538,7 +540,7 @@ export function ChatComposer({
       {menu.menu}
       {files.dialogs}
       {viewing ? (
-        <aside className="fixed top-[var(--app-top,0px)] right-0 z-40 flex h-[var(--app-h,100dvh)] w-full flex-col bg-bg shadow-modal max-md:px-safe md:w-[min(46rem,60vw)] md:border-l md:border-line">
+        <aside className="fixed top-[var(--app-top,0px)] right-0 z-40 flex h-[var(--app-h,100dvh)] w-full flex-col bg-bg shadow-modal max-md:px-safe max-md:pt-safe max-md:pb-safe md:w-[min(46rem,60vw)] md:border-l md:border-line">
           <ArtifactPane projectId={project.id} path={viewing} onClose={() => setViewing(null)} />
         </aside>
       ) : null}

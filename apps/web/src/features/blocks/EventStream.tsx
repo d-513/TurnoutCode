@@ -180,7 +180,7 @@ export function EventStream({
       <div
         ref={view}
         // Our own anchoring (useFollow) instead of the browser's, which WebKit lacks and which would fight ours.
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]"
         aria-live="polite"
         // Read out when it is finished, not word by word.
         aria-busy={running}
