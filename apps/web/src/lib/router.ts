@@ -24,6 +24,7 @@ export type Route =
    * `artifact`: a file shown beside the chat. `attach`: as for a new chat. */
   | { name: "block"; blockId: string; tab: BlockTab; side?: SidePane; artifact?: string; attach?: string[] }
   | { name: "nodes" }
+  | { name: "usage" }
   /** `agent` and `compare` belong to the Agents tab: `#/settings/agents/codex/compare`. `at` scrolls to a setting (`data-setting`). */
   | { name: "settings"; tab?: SettingsTab; agent?: string; compare?: boolean; at?: string };
 
@@ -119,6 +120,7 @@ export function parseRoute(full: string): Route {
     return { name: "block", blockId: parts[1], tab: BLOCK_TABS.find((t) => t === parts[2]) ?? "session", ...(side ? { side } : {}), ...(artifact ? { artifact } : {}), ...attachments(q) };
   }
   if (parts[0] === "nodes") return { name: "nodes" };
+  if (parts[0] === "usage") return { name: "usage" };
   if (parts[0] === "settings") {
     const tab = SETTINGS_TABS.find((t) => t === parts[1]);
     const at = new URLSearchParams(search).get("at") || undefined;
@@ -154,6 +156,8 @@ export function href(r: Route): string {
       return `#/blocks/${e(r.blockId)}${r.tab === "session" ? "" : `/${r.tab}`}${search([["side", r.tab === "session" ? r.side : undefined], ["artifact", r.artifact], ...(r.attach ?? []).map((a) => ["attach", a] as const)])}`;
     case "nodes":
       return "#/nodes";
+    case "usage":
+      return "#/usage";
     case "settings": {
       const q = search([["at", r.at]]);
       if (r.tab === "agents" && r.agent) return `#/settings/agents/${e(r.agent)}${r.compare ? "/compare" : ""}${q}`;

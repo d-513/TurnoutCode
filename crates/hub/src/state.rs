@@ -85,6 +85,8 @@ pub struct AppState {
     pub oidc: OidcRuntime,
     /// Native opt-in Code Graph per project (`<data_dir>/codegraph/<project_id>.db`).
     pub codegraph: crate::codegraph::CodeGraph,
+    /// Per-user short-TTL cache of harness usage snapshots (`GET /api/v1/usage`).
+    pub usage: crate::usage::UsageCache,
     /// Lightweight owner lookup cache for hot-path event scoping.
     owners: Arc<RwLock<OwnershipCache>>,
 }
@@ -120,6 +122,7 @@ impl AppState {
             dashboards,
             oidc: OidcRuntime::new(),
             codegraph,
+            usage: Default::default(),
             owners: Default::default(),
         }
     }

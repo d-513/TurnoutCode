@@ -53,6 +53,7 @@ pub mod sandboxes;
 pub mod sync;
 pub mod tasks;
 pub mod terminals;
+pub mod usage;
 pub mod users;
 pub mod voice;
 
@@ -109,6 +110,14 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<terminals::Terminal>()
         .register_mut::<terminals::OpenTerminalRequest>()
         .register_mut::<terminals::BranchTerminals>();
+    // usage
+    t.register_mut::<usage::UsageStatus>()
+        .register_mut::<usage::UsageWindow>()
+        .register_mut::<usage::UsageCredits>()
+        .register_mut::<usage::LocalUsageStats>()
+        .register_mut::<usage::UsageFact>()
+        .register_mut::<usage::HarnessUsage>()
+        .register_mut::<usage::UsageResponse>();
     // browser
     t.register_mut::<browser::BrowserState>()
         .register_mut::<browser::BrowserViewMsg>()

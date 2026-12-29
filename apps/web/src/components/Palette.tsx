@@ -401,6 +401,13 @@ export function usePaletteItems(route: Route): PaletteItem[] {
       });
     out.push({ id: "page:settings", kind: "place", title: "Settings", href: href({ name: "settings" }) });
     out.push({ id: "page:nodes", kind: "place", title: "Nodes", keywords: "computers sandboxes", href: href({ name: "nodes" }) });
+    out.push({
+      id: "page:usage",
+      kind: "place",
+      title: "Usage",
+      keywords: "quota limits rate claude codex copilot antigravity opencode kimi grok qwen",
+      href: href({ name: "usage" }),
+    });
     out.push({ id: "page:projects", kind: "place", title: "Projects", href: href({ name: "projects" }) });
 
     // Actions.

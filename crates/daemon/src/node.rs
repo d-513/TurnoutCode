@@ -205,6 +205,9 @@ impl HubHandler for Node {
                 .update(&req)
                 .map(|v| DaemonResponse::NodeConfig(Json(v)))
                 .map_err(|e| rpc_err(codes::REJECTED, e)),
+            HubRequest::GetHarnessUsage { harness } => Ok(DaemonResponse::HarnessUsage(
+                crate::usage::fetch(harness).await,
+            )),
             other => match &self.runner {
                 Some(r) => r.handle(other).await,
                 None => Err(rpc_err(

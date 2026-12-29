@@ -22,6 +22,7 @@ import { AppsView } from "./features/apps/AppsView";
 import { TerminalView } from "./features/terminal/TerminalView";
 import { NodesView } from "./features/nodes/NodesView";
 import { SettingsView } from "./features/settings/SettingsView";
+import { UsageView } from "./features/usage/UsageView";
 
 export function App() {
   useDesktopMenu();
@@ -82,6 +83,8 @@ function Authed() {
         <BlockView key={route.blockId} blockId={route.blockId} tab={route.tab} side={route.side} artifact={route.artifact} attach={route.attach} />
       ) : route.name === "settings" ? (
         <SettingsView tab={route.tab} at={route.at} />
+      ) : route.name === "usage" ? (
+        <UsageView />
       ) : (
         <NodesView />
       )}

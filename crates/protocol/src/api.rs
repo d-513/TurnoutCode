@@ -95,6 +95,7 @@
 //! | PATCH  | `/agent-access/{harness}`              | `UpdateAgentAccessRequest` | `AgentAccess`     |
 //! | GET    | `/agent-access/{harness}/sync`         | –                    | `AgentSyncReport`       |
 //! | GET    | `/agent-access/{harness}/entry`        | `?kind=&name=&node_id=` | `AgentEntryContent` (secrets masked) |
+//! | GET    | `/usage`                               | `?refresh=1`         | `UsageResponse` ([`crate::usage`]) |
 //! | POST   | `/projects/{project_id}/branches`      | `CreateBranchRequest` | `BranchLane`           |
 //! | POST   | `/projects/{project_id}/branches/pull` | `PullBranchRequest`  | `MergeBranchesResponse` (rebase or merge) |
 //! | POST   | `/projects/{project_id}/branches/restack` | `RestackRequest`  | `MergeBranchesResponse` (onto where its parent went) |
