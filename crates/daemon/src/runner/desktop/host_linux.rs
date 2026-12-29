@@ -77,9 +77,7 @@ fn wayland_socket_path() -> Option<PathBuf> {
 }
 
 fn probe_wayland_native(socket: &Path) -> bool {
-    // Try connecting briefly to see if the user's Wayland compositor advertises both
-    // ext-image-copy-capture and zwlr_virtual_pointer / zwp_virtual_keyboard.
-    wl::Wl::connect(socket, (1280, 800)).is_ok()
+    wl::probe_globals(socket)
 }
 
 fn detect() -> Detected {
@@ -181,6 +179,10 @@ fn detect() -> Detected {
 
 pub fn status() -> HostDesktopStatusInfo {
     let d = detect();
+    status_from(&d)
+}
+
+fn status_from(d: &Detected) -> HostDesktopStatusInfo {
     let (backend, session_ok, session_detail) = match &d.session {
         SessionKind::Wayland { socket } => (
             "linux_wayland",
@@ -288,7 +290,7 @@ pub fn status() -> HostDesktopStatusInfo {
 
 pub fn open() -> anyhow::Result<Arc<dyn HostBackend>> {
     let d = detect();
-    let st = status();
+    let st = status_from(&d);
     anyhow::ensure!(st.available, "Host desktop CUA is not ready: {}", st.detail);
     let native_wl = match (&d.session, d.wayland_native_ok) {
         (SessionKind::Wayland { socket }, true) => wl::Wl::connect(socket, (1920, 1080)).ok(),
@@ -329,8 +331,26 @@ impl LinuxHostBackend {
 
     async fn capture_portal(&self) -> anyhow::Result<Shot> {
         // org.freedesktop.portal.Screenshot.Screenshot(parent_window="", options={interactive: false})
+        // Subscribe to the precomputed Request path's `Response` signal BEFORE invoking Screenshot
+        // so fast non-interactive responses are never raced/missed.
         let conn = zbus::Connection::session().await?;
+        let unique = conn
+            .unique_name()
+            .ok_or_else(|| anyhow::anyhow!("D-Bus session connection has no unique name"))?
+            .as_str()
+            .to_owned();
         let token = format!("turnout_shot_{}", rand::random::<u32>());
+        let req_path = portal_request_path(&unique, &token);
+        let req_proxy = zbus::Proxy::new(
+            &conn,
+            "org.freedesktop.portal.Desktop",
+            req_path.as_str(),
+            "org.freedesktop.portal.Request",
+        )
+        .await?;
+        use futures::StreamExt;
+        let mut stream = req_proxy.receive_signal("Response").await?;
+
         let proxy = zbus::Proxy::new(
             &conn,
             "org.freedesktop.portal.Desktop",
@@ -342,18 +362,8 @@ impl LinuxHostBackend {
             std::collections::HashMap::new();
         opts.insert("handle_token", zbus::zvariant::Value::from(token.as_str()));
         opts.insert("interactive", zbus::zvariant::Value::from(false));
-        let req_path: zbus::zvariant::OwnedObjectPath =
-            proxy.call("Screenshot", &("", opts)).await?;
+        let _: zbus::zvariant::OwnedObjectPath = proxy.call("Screenshot", &("", opts)).await?;
 
-        let req_proxy = zbus::Proxy::new(
-            &conn,
-            "org.freedesktop.portal.Desktop",
-            req_path,
-            "org.freedesktop.portal.Request",
-        )
-        .await?;
-        use futures::StreamExt;
-        let mut stream = req_proxy.receive_signal("Response").await?;
         let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
             .await
             .map_err(|_| anyhow::anyhow!("xdg-desktop-portal Screenshot timed out"))?
@@ -668,12 +678,36 @@ impl HostBackend for LinuxHostBackend {
             Some(InputTool::Xdotool(bin)) => {
                 self.mouse_move(x, y).await?;
                 let verb = if down { "mousedown" } else { "mouseup" };
-                run_ok(bin, &[verb.into(), x11_button(button).to_string()]).await
+                let mod_keys = xdotool_mod_names(mods);
+                if down && !mod_keys.is_empty() {
+                    let mut args = vec!["keydown".into()];
+                    args.extend(mod_keys.iter().map(|s| (*s).to_owned()));
+                    run_ok(bin, &args).await?;
+                }
+                let res = run_ok(bin, &[verb.into(), x11_button(button).to_string()]).await;
+                if (!down || res.is_err()) && !mod_keys.is_empty() {
+                    let mut args = vec!["keyup".into()];
+                    args.extend(mod_keys.iter().rev().map(|s| (*s).to_owned()));
+                    let _ = run_ok(bin, &args).await;
+                }
+                res
             }
             Some(InputTool::Ydotool(bin)) => {
                 self.mouse_move(x, y).await?;
+                let mod_codes = ydotool_mod_codes(mods);
+                if down && !mod_codes.is_empty() {
+                    let mut args = vec!["key".into()];
+                    args.extend(mod_codes.iter().map(|c| format!("{c}:1")));
+                    run_ok(bin, &args).await?;
+                }
                 let code = ydotool_button(button, down);
-                run_ok(bin, &["click".into(), format!("0x{code:02X}")]).await
+                let res = run_ok(bin, &["click".into(), format!("0x{code:02X}")]).await;
+                if (!down || res.is_err()) && !mod_codes.is_empty() {
+                    let mut args = vec!["key".into()];
+                    args.extend(mod_codes.iter().rev().map(|c| format!("{c}:0")));
+                    let _ = run_ok(bin, &args).await;
+                }
+                res
             }
             _ => anyhow::bail!("mouse input requires Wayland virtual-pointer, xdotool, or ydotool"),
         }
@@ -709,7 +743,13 @@ impl HostBackend for LinuxHostBackend {
             }
             Some(InputTool::Xdotool(bin)) => {
                 self.mouse_move(x, y).await?;
-                run_ok(
+                let mod_keys = xdotool_mod_names(mods);
+                if !mod_keys.is_empty() {
+                    let mut args = vec!["keydown".into()];
+                    args.extend(mod_keys.iter().map(|s| (*s).to_owned()));
+                    run_ok(bin, &args).await?;
+                }
+                let res = run_ok(
                     bin,
                     &[
                         "click".into(),
@@ -720,12 +760,24 @@ impl HostBackend for LinuxHostBackend {
                         x11_button(button).to_string(),
                     ],
                 )
-                .await
+                .await;
+                if !mod_keys.is_empty() {
+                    let mut args = vec!["keyup".into()];
+                    args.extend(mod_keys.iter().rev().map(|s| (*s).to_owned()));
+                    let _ = run_ok(bin, &args).await;
+                }
+                res
             }
             Some(InputTool::Ydotool(bin)) => {
                 self.mouse_move(x, y).await?;
+                let mod_codes = ydotool_mod_codes(mods);
+                if !mod_codes.is_empty() {
+                    let mut args = vec!["key".into()];
+                    args.extend(mod_codes.iter().map(|c| format!("{c}:1")));
+                    run_ok(bin, &args).await?;
+                }
                 let code = ydotool_click(button);
-                run_ok(
+                let res = run_ok(
                     bin,
                     &[
                         "click".into(),
@@ -734,7 +786,13 @@ impl HostBackend for LinuxHostBackend {
                         format!("0x{code:02X}"),
                     ],
                 )
-                .await
+                .await;
+                if !mod_codes.is_empty() {
+                    let mut args = vec!["key".into()];
+                    args.extend(mod_codes.iter().rev().map(|c| format!("{c}:0")));
+                    let _ = run_ok(bin, &args).await;
+                }
+                res
             }
             _ => anyhow::bail!("click requires Wayland virtual-pointer, xdotool, or ydotool"),
         }
@@ -917,6 +975,7 @@ impl HostBackend for LinuxHostBackend {
                 WindowAction::Focus => vec!["dispatch".into(), "focuswindow".into(), addr],
                 WindowAction::Close => vec!["dispatch".into(), "closewindow".into(), addr],
                 WindowAction::Maximize => {
+                    run_ok(&hyprctl, &["dispatch".into(), "focuswindow".into(), addr]).await?;
                     vec!["dispatch".into(), "fullscreen".into(), "1".into()]
                 }
                 WindowAction::Move { x, y } => vec![
@@ -1052,6 +1111,45 @@ fn ydotool_click(b: MouseButton) -> u8 {
         MouseButton::Right => 0xC1,
         MouseButton::Middle => 0xC2,
     }
+}
+
+fn portal_request_path(unique_name: &str, token: &str) -> String {
+    let sender = unique_name.trim_start_matches(':').replace('.', "_");
+    format!("/org/freedesktop/portal/desktop/request/{sender}/{token}")
+}
+
+fn xdotool_mod_names(mods: u32) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if mods & keys::CONTROL != 0 {
+        out.push("Control_L");
+    }
+    if mods & keys::SHIFT != 0 {
+        out.push("Shift_L");
+    }
+    if mods & keys::ALT != 0 {
+        out.push("Alt_L");
+    }
+    if mods & keys::SUPER != 0 {
+        out.push("Super_L");
+    }
+    out
+}
+
+fn ydotool_mod_codes(mods: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    if mods & keys::CONTROL != 0 {
+        out.push(29);
+    }
+    if mods & keys::SHIFT != 0 {
+        out.push(42);
+    }
+    if mods & keys::ALT != 0 {
+        out.push(56);
+    }
+    if mods & keys::SUPER != 0 {
+        out.push(125);
+    }
+    out
 }
 
 fn xdotool_chord(chord: &Chord) -> String {
@@ -1294,5 +1392,14 @@ mod tests {
         let c = keys::chord("ctrl+shift+p").unwrap();
         assert_eq!(xdotool_chord(&c), "ctrl+shift+p");
         assert_eq!(ydotool_chord_codes(&c).unwrap(), vec![29, 42, 25]);
+        assert_eq!(
+            xdotool_mod_names(keys::CONTROL | keys::ALT),
+            vec!["Control_L", "Alt_L"]
+        );
+        assert_eq!(ydotool_mod_codes(keys::SHIFT | keys::SUPER), vec![42, 125]);
+        assert_eq!(
+            portal_request_path(":1.42", "turnout_shot_7"),
+            "/org/freedesktop/portal/desktop/request/1_42/turnout_shot_7"
+        );
     }
 }

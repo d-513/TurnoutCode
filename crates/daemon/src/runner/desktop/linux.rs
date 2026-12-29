@@ -153,6 +153,7 @@ impl Desktops {
                 for d in all {
                     d.shutdown().await;
                 }
+                this.host.shutdown_all().await;
             }
         });
         this

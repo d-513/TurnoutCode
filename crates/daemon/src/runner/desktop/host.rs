@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use turnout_protocol::{
     desktop::{DesktopMode, DesktopState, DesktopWindow, HostDesktopStatusInfo},
     ids::BlockId,
@@ -254,6 +255,7 @@ pub struct HostSession {
     last_snapshot: Mutex<Option<String>>,
     taken: watch::Sender<bool>,
     closed: AtomicBool,
+    stop: CancellationToken,
     last_used: Mutex<Instant>,
 }
 
@@ -359,6 +361,7 @@ impl HostManager {
             last_snapshot: Mutex::new(None),
             taken: watch::channel(false).0,
             closed: AtomicBool::new(false),
+            stop: CancellationToken::new(),
             last_used: Mutex::new(Instant::now()),
         });
         {
@@ -386,6 +389,14 @@ impl HostManager {
         };
         if let Some(s) = removed {
             tokio::spawn(async move { s.shutdown().await });
+        }
+    }
+
+    /// Close any active host session (called on daemon shutdown).
+    pub async fn shutdown_all(&self) {
+        let active = self.active.lock().unwrap().take();
+        if let Some(s) = active {
+            s.shutdown().await;
         }
     }
 
@@ -459,6 +470,7 @@ impl HostSession {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.stop.cancel();
         self.link
             .emit(DaemonEvent::Desktop {
                 block_id: self.chat,
@@ -510,18 +522,23 @@ impl HostSession {
             send,
             recv,
             &title,
+            self.stop.clone(),
             move || {
                 let s = s1.clone();
                 async move {
+                    anyhow::ensure!(!s.is_closed(), "host desktop session closed");
                     s.touch();
                     s.backend.screenshot().await
                 }
             },
-            move || s2.is_taken(),
+            move || !s2.is_closed() && s2.is_taken(),
             move |input| {
                 let s = s3.clone();
                 let last_mask = last_mask.clone();
                 async move {
+                    if s.is_closed() || !s.is_taken() {
+                        return;
+                    }
                     s.touch();
                     match input {
                         ViewerInput::Pointer { nx, ny, mask } => {
@@ -1409,6 +1426,7 @@ mod tests {
             last_snapshot: Mutex::new(None),
             taken: watch::channel(false).0,
             closed: AtomicBool::new(false),
+            stop: CancellationToken::new(),
             last_used: Mutex::new(Instant::now()),
         });
 

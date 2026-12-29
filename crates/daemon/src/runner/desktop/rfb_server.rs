@@ -15,6 +15,7 @@
 use super::coords::{Shot, encode_jpeg};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 
 const ENC_RAW: i32 = 0;
 const ENC_TIGHT: i32 = 7;
@@ -246,11 +247,14 @@ fn server_init(w: u32, h: u32, name: &str) -> Vec<u8> {
 }
 
 /// Serve one noVNC client over `(send, recv)` using `capture` to grab frames and `on_input` to
-/// forward viewer input when `is_taken()` is true.
+/// forward viewer input when `is_taken()` is true. Exits promptly and closes `send` when `stop`
+/// is cancelled.
+#[allow(clippy::too_many_arguments)]
 pub async fn serve<W, R, FutShot, FShot, FutIn, FIn, FTaken>(
     mut send: W,
     mut recv: R,
     name: &str,
+    stop: CancellationToken,
     mut capture: FShot,
     mut is_taken: FTaken,
     mut on_input: FIn,
@@ -264,18 +268,34 @@ where
     FIn: FnMut(ViewerInput) -> FutIn + Send,
     FTaken: FnMut() -> bool + Send,
 {
+    if stop.is_cancelled() {
+        let _ = send.shutdown().await;
+        return Ok(());
+    }
     // 1. RFB 3.8 handshake.
     send.write_all(b"RFB 003.008\n").await?;
     send.flush().await?;
     let mut ver = [0u8; 12];
-    recv.read_exact(&mut ver).await?;
+    tokio::select! {
+        () = stop.cancelled() => {
+            let _ = send.shutdown().await;
+            return Ok(());
+        }
+        r = recv.read_exact(&mut ver) => r?,
+    };
     anyhow::ensure!(ver.starts_with(b"RFB 003."), "not an RFB client");
 
     // Security: 1 type = None (1).
     send.write_all(&[1u8, 1u8]).await?;
     send.flush().await?;
     let mut sec = [0u8; 1];
-    recv.read_exact(&mut sec).await?;
+    tokio::select! {
+        () = stop.cancelled() => {
+            let _ = send.shutdown().await;
+            return Ok(());
+        }
+        r = recv.read_exact(&mut sec) => r?,
+    };
     anyhow::ensure!(sec[0] == 1, "unsupported RFB security type {}", sec[0]);
     // SecurityResult: OK (0).
     send.write_all(&0u32.to_be_bytes()).await?;
@@ -283,10 +303,22 @@ where
 
     // ClientInit (shared flag).
     let mut client_init = [0u8; 1];
-    recv.read_exact(&mut client_init).await?;
+    tokio::select! {
+        () = stop.cancelled() => {
+            let _ = send.shutdown().await;
+            return Ok(());
+        }
+        r = recv.read_exact(&mut client_init) => r?,
+    };
 
     // Grab initial frame to announce exact stream dimensions.
-    let first = capture().await?;
+    let first = tokio::select! {
+        () = stop.cancelled() => {
+            let _ = send.shutdown().await;
+            return Ok(());
+        }
+        r = capture() => r?,
+    };
     let (mut cur_w, mut cur_h, mut prev_rgb) = fit_stream(first);
     let mut have_sent_first = false;
 
@@ -298,6 +330,9 @@ where
     let mut msg_kind = [0u8; 1];
 
     loop {
+        if stop.is_cancelled() {
+            break;
+        }
         if let Some(incremental) = pending_fbu {
             // Send either immediately on full request or after a short pacing interval for
             // incremental updates so we don't spin CPU.
@@ -307,6 +342,7 @@ where
                 FRAME_INTERVAL
             };
             let ready = tokio::select! {
+                () = stop.cancelled() => break,
                 res = recv.read_exact(&mut msg_kind) => {
                     if res.is_err() {
                         break;
@@ -330,12 +366,20 @@ where
                 }
                 () = tokio::time::sleep(delay) => true,
             };
-            if !ready {
+            if !ready || stop.is_cancelled() {
                 continue;
             }
-            let Ok(shot) = capture().await else {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                continue;
+            let shot = tokio::select! {
+                () = stop.cancelled() => break,
+                res = capture() => match res {
+                    Ok(s) => s,
+                    Err(_) => {
+                        tokio::select! {
+                            () = stop.cancelled() => break,
+                            () = tokio::time::sleep(Duration::from_millis(250)) => continue,
+                        }
+                    }
+                }
             };
             let (nw, nh, rgb) = fit_stream(shot);
             if (nw, nh) != (cur_w, cur_h) {
@@ -364,7 +408,15 @@ where
             }
             // If incremental and unchanged, keep `pending_fbu = Some(true)` and recheck next tick.
         } else {
-            if recv.read_exact(&mut msg_kind).await.is_err() {
+            tokio::select! {
+                () = stop.cancelled() => break,
+                res = recv.read_exact(&mut msg_kind) => {
+                    if res.is_err() {
+                        break;
+                    }
+                }
+            }
+            if stop.is_cancelled() {
                 break;
             }
             if handle_client_msg(
@@ -575,6 +627,7 @@ mod tests {
                 sw,
                 sr,
                 "Host test",
+                CancellationToken::new(),
                 || async { Ok(Shot::from_rgb(128, 64, vec![90u8; 128 * 64 * 3])) },
                 || false,
                 |_| async {},
@@ -630,5 +683,55 @@ mod tests {
 
         drop(client);
         let _ = srv.await;
+    }
+
+    #[tokio::test]
+    async fn rfb_server_terminates_promptly_when_stopped() {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let (sr, sw) = tokio::io::split(server);
+        let stop = CancellationToken::new();
+        let srv_stop = stop.clone();
+        let srv = tokio::spawn(async move {
+            serve(
+                sw,
+                sr,
+                "Stop test",
+                srv_stop,
+                || async { Ok(Shot::from_rgb(64, 64, vec![10u8; 64 * 64 * 3])) },
+                || true,
+                |_| async {},
+            )
+            .await
+        });
+
+        let mut ver = [0u8; 12];
+        client.read_exact(&mut ver).await.unwrap();
+        client.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut sec = [0u8; 2];
+        client.read_exact(&mut sec).await.unwrap();
+        client.write_all(&[1]).await.unwrap();
+        let mut ok = [0u8; 4];
+        client.read_exact(&mut ok).await.unwrap();
+        client.write_all(&[1]).await.unwrap();
+        let mut init = [0u8; 24];
+        client.read_exact(&mut init).await.unwrap();
+        let nlen = u32::from_be_bytes([init[20], init[21], init[22], init[23]]) as usize;
+        let mut name = vec![0u8; nlen];
+        client.read_exact(&mut name).await.unwrap();
+
+        // Request an incremental update so the server enters the active frame loop.
+        client
+            .write_all(&[3u8, 1, 0, 0, 0, 0, 0, 64, 0, 64])
+            .await
+            .unwrap();
+        // Cancel stop token: server must exit promptly and close the stream without waiting on client.
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(2), srv)
+            .await
+            .expect("rfb_server must stop promptly on cancellation")
+            .unwrap()
+            .unwrap();
+        let mut tail = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(1), client.read_to_end(&mut tail)).await;
     }
 }

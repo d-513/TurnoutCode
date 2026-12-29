@@ -393,7 +393,7 @@ impl HostBackend for MacosHostBackend {
         let tmp = TempImagePath::png();
         let path = tmp.path().to_owned();
         let out = Command::new("/usr/sbin/screencapture")
-            .args(["-x", "-C", "-t", "png"])
+            .args(["-x", "-C", "-m", "-t", "png"])
             .arg(&path)
             .output()
             .await?;
@@ -613,39 +613,49 @@ impl HostBackend for MacosHostBackend {
         let pid = win
             .pid
             .ok_or_else(|| anyhow::anyhow!("window {} has no PID", win.id))?;
+        // Resolve the target window by title (passed via TURNOUT_TARGET_TITLE env var, never
+        // string-interpolated into JS) with fallback to the app's frontmost window.
+        let pick_win = format!(
+            "ObjC.import('Foundation');\n\
+             const targetTitle = String(ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey('TURNOUT_TARGET_TITLE')) || '');\n\
+             const se = Application('System Events');\n\
+             const p = se.applicationProcesses.whose({{ unixId: {pid} }})()[0];\n\
+             let w = null;\n\
+             if (p && p.windows.length > 0) {{\n\
+               if (targetTitle) {{\n\
+                 for (let i = 0; i < p.windows.length; i++) {{\n\
+                   try {{ if (String(p.windows[i].name() || '') === targetTitle) {{ w = p.windows[i]; break; }} }} catch (e) {{}}\n\
+                 }}\n\
+               }}\n\
+               if (!w) w = p.windows[0];\n\
+             }}\n"
+        );
         let script = match action {
             WindowAction::Focus => format!(
-                "ObjC.import('AppKit');\n\
+                "{pick_win}\
+                 ObjC.import('AppKit');\n\
                  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid});\n\
-                 if (app) app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps);"
+                 if (app) app.activateWithOptions($.NSApplicationActivateIgnoringOtherApps);\n\
+                 if (w) {{ try {{ w.actions['AXRaise'].perform(); }} catch (e) {{}} }}"
             ),
-            WindowAction::Move { x, y } => format!(
-                "const se = Application('System Events');\n\
-                 const p = se.applicationProcesses.whose({{ unixId: {pid} }})()[0];\n\
-                 if (p && p.windows.length > 0) p.windows[0].position = [{x}, {y}];"
-            ),
-            WindowAction::Resize { width, height } => format!(
-                "const se = Application('System Events');\n\
-                 const p = se.applicationProcesses.whose({{ unixId: {pid} }})()[0];\n\
-                 if (p && p.windows.length > 0) p.windows[0].size = [{width}, {height}];"
-            ),
+            WindowAction::Move { x, y } => format!("{pick_win}if (w) w.position = [{x}, {y}];"),
+            WindowAction::Resize { width, height } => {
+                format!("{pick_win}if (w) w.size = [{width}, {height}];")
+            }
             WindowAction::Maximize => {
                 let ((lw, lh), _) = main_display_geometry();
                 format!(
-                    "const se = Application('System Events');\n\
-                     const p = se.applicationProcesses.whose({{ unixId: {pid} }})()[0];\n\
-                     if (p && p.windows.length > 0) {{ p.windows[0].position = [0, 25]; p.windows[0].size = [{lw}, {}]; }}",
+                    "{pick_win}if (w) {{ w.position = [0, 25]; w.size = [{lw}, {}]; }}",
                     lh.saturating_sub(25)
                 )
             }
             WindowAction::Close => format!(
-                "const se = Application('System Events');\n\
-                 const p = se.applicationProcesses.whose({{ unixId: {pid} }})()[0];\n\
-                 if (p && p.windows.length > 0) {{ const b = p.windows[0].buttons.whose({{ subrole: 'AXCloseButton' }})(); if (b.length > 0) b[0].click(); }}"
+                "{pick_win}if (w) {{ const b = w.buttons.whose({{ subrole: 'AXCloseButton' }})(); if (b.length > 0) b[0].click(); }}"
             ),
         };
         let out = Command::new("/usr/bin/osascript")
             .args(["-l", "JavaScript", "-e", &script])
+            .env("TURNOUT_TARGET_TITLE", &win.title)
             .output()
             .await?;
         anyhow::ensure!(

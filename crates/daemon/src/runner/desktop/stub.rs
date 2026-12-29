@@ -59,11 +59,19 @@ impl Desktops {
         _state_root: PathBuf,
         link: HubLink,
         _ports: Weak<crate::runner::ports::Ports>,
-        _shutdown: CancellationToken,
+        shutdown: CancellationToken,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let this = Arc::new(Self {
             host: host::HostManager::new(link),
-        })
+        });
+        let weak = Arc::downgrade(&this);
+        tokio::spawn(async move {
+            shutdown.cancelled().await;
+            if let Some(this) = weak.upgrade() {
+                this.host.shutdown_all().await;
+            }
+        });
+        this
     }
 
     pub fn available(&self) -> bool {

@@ -117,7 +117,7 @@ function stepTitle(s: { step: StepKind; step_input: StepInput } | null | undefin
 }
 
 // Agent, model, access and node stay as last chosen: most people use the same ones all day.
-// Per-chat capabilities default from each project's settings (`default_use_browser`, `default_use_desktop`).
+// Per-chat capabilities default from each project's settings (`default_use_browser`, `default_desktop_mode`).
 // `node`: encoded NodeTarget (`any`, `node:<id>`, `backend:<id>`), or "" = never chosen (this computer).
 type Remembered = { harness: HarnessKind; model: string; permission: PermissionMode | ""; effort: Effort | ""; node: string };
 const REMEMBER_KEY = "turnout.composer.v1";
