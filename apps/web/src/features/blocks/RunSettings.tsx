@@ -40,6 +40,23 @@ export const ACCESS: AccessChoice[] = [
   { value: "bypass", label: "Full access", hint: "Never asks." },
 ];
 
+/** Whether a model id or display name is a synthetic "default" placeholder rather than a concrete model. */
+export function isDefaultModelId(value: string | null | undefined): boolean {
+  const t = value?.trim().toLowerCase();
+  return !t || t === "default";
+}
+
+/** Drop synthetic "Default" / "Default (...)" placeholder entries reported by some harnesses. */
+export function concreteAgentModels(models: readonly AgentModel[]): AgentModel[] {
+  return models.filter((m) => {
+    const id = m.id.trim().toLowerCase();
+    const name = m.name.trim().toLowerCase();
+    if (!id || id === "default" || name === "default") return false;
+    if (name.startsWith("default (") || name.startsWith("default(")) return false;
+    return true;
+  });
+}
+
 /** Cached models reported per `(harness, nodeId)` so opening the picker feels instant. */
 const modelCache = new Map<string, AgentModel[]>();
 
@@ -98,6 +115,7 @@ export function RunSettings({
   model = null,
   onModel,
   models: providedModels,
+  autoSelectModel = false,
   nodeId,
   effort,
   onEffort,
@@ -114,11 +132,13 @@ export function RunSettings({
   onHarness: (h: HarnessKind) => void;
   /** Why an agent can't be used right now, if it can't: shown under the list when it is the chosen one. */
   agentNote?: (h: HarnessKind) => string | undefined;
-  /** `null`: the agent's own default model. */
+  /** Concrete model id; `null` while none is chosen yet. */
   model?: string | null;
   onModel?: (m: string | null) => void;
   /** Optional explicit model list (tests); otherwise loaded from `GET /agent-models`. */
   models?: AgentModel[];
+  /** Auto-select the first concrete model eagerly (e.g. when creating a new chat). */
+  autoSelectModel?: boolean;
   /** Node whose reported models are preferred for this chat. */
   nodeId?: NodeId | null;
   /** `null`: the agent's own default. */
@@ -138,11 +158,29 @@ export function RunSettings({
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
-  const models = useAgentModels(harness, nodeId, open || !!model, providedModels);
+  const effectiveModel = isDefaultModelId(model) ? null : model!.trim();
+  const rawModels = useAgentModels(harness, nodeId, open || !!effectiveModel || autoSelectModel, providedModels);
+  const models = useMemo(() => concreteAgentModels(rawModels), [rawModels]);
+  // Always select a real concrete model when creating a chat or opening the picker if none is chosen yet.
+  const autoPicked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!onModel || disabled || busy === "model") return;
+    if (effectiveModel) {
+      autoPicked.current = null;
+      return;
+    }
+    if (!autoSelectModel && !open) return;
+    const first = models[0]?.id;
+    if (!first) return;
+    const sig = `${harness}:${nodeId ?? ""}:${first}`;
+    if (autoPicked.current === sig) return;
+    autoPicked.current = sig;
+    onModel(first);
+  }, [autoSelectModel, open, effectiveModel, models, harness, nodeId, onModel, disabled, busy]);
   const modelLabel = useMemo(() => {
-    if (!model) return null;
-    return models.find((m) => m.id === model)?.name ?? model;
-  }, [model, models]);
+    if (!effectiveModel) return null;
+    return models.find((m) => m.id === effectiveModel)?.name ?? effectiveModel;
+  }, [effectiveModel, models]);
   const capSummary =
     capabilities && capabilities.defaults && capabilitiesDiffer(capabilities.values, capabilities.defaults)
       ? capabilitiesButtonLabel(capabilities.values)
@@ -209,7 +247,7 @@ export function RunSettings({
             harness={harness}
             onHarness={onHarness}
             agentNote={agentNote}
-            model={model}
+            model={effectiveModel}
             onModel={onModel}
             models={models}
             access={access}
@@ -264,7 +302,7 @@ function Panel({
   const current = accessOptions.find((a) => a.value === access);
 
   const modelOptions = useMemo<PickerOption<string>[]>(() => {
-    const out: PickerOption<string>[] = [{ value: "", label: "Default", hint: `What ${harnessLabel(harness)} is set to` }];
+    const out: PickerOption<string>[] = [];
     const known = new Set<string>();
     for (const m of models) {
       known.add(m.id);
@@ -274,7 +312,7 @@ function Panel({
       out.push({ value: model, label: model, hint: "Custom model" });
     }
     return out;
-  }, [harness, models, model]);
+  }, [models, model]);
 
   return (
     <div ref={root} role="dialog" aria-label="Agent and how it works" onKeyDown={onKeyDown} className="flex flex-col gap-3 p-2.5">
@@ -295,12 +333,18 @@ function Panel({
             searchable
             placeholder={models.length ? "Search or type a model" : "Type a model name"}
             value={model ?? ""}
+            display={model ? undefined : <span className="text-placeholder">Select a model</span>}
             options={modelOptions}
-            onChange={(v) => onModel(v || null)}
+            onChange={(v) => {
+              if (v) onModel(v);
+            }}
             busy={busy === "model"}
             disabled={disabled}
             create={{
-              normalize: (raw) => raw.trim(),
+              normalize: (raw) => {
+                const t = raw.trim();
+                return isDefaultModelId(t) ? "" : t;
+              },
               label: (name) => (
                 <>
                   Use <span className="font-mono text-xs">{name}</span>

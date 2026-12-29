@@ -8,6 +8,7 @@ import { api, errorMessage } from "../../api/client";
 import { href } from "../../lib/router";
 import { useApp } from "../../store/app";
 import { Button, Modal, Skeleton, cx } from "../../components/ui";
+import { IconChevron, IconImage } from "../../components/icons";
 import { useArtifacts, useViewUrl } from "../artifacts/data";
 import { formatSize } from "../artifacts/files";
 import { openArtifact } from "./Attachments";
@@ -68,22 +69,74 @@ export function MediaFiles({ projectId, blockId, files }: { projectId: ProjectId
 
 function ShownFile({ projectId, blockId, file: f }: { projectId: ProjectId; blockId: BlockId; file: Shown }) {
   const kind = looks(f);
+  const [expanded, setExpanded] = useState(false);
   const [big, setBig] = useState(false);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const { list } = useArtifacts(projectId);
+  const branch = useApp((s) => s.details[blockId]?.block.branch);
   const artifact = f.source.kind === "artifact" ? f.source.path : null;
+  const artifactEntry = artifact ? list?.files.find((x) => x.path === artifact) : undefined;
+  const isImage = kind === "image" || (!!artifact && !f.hash && artifactEntry?.kind === "image");
+
+  if (isImage) {
+    const label = f.source.kind === "artifact" || f.source.kind === "file" ? f.source.path : f.name;
+    const sizeText = f.bytes != null ? formatSize(f.bytes) : artifactEntry ? formatSize(artifactEntry.size) : null;
+    const dimsText = dims ? `${dims.w}×${dims.h}` : null;
+    const meta = [dimsText, sizeText].filter(Boolean).join(", ");
+    const title = [label, f.caption, meta].filter(Boolean).join(", ");
+    return (
+      <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            title={title}
+            onClick={() => setExpanded((e) => !e)}
+            className="group/tool -mx-2 inline-flex h-7 max-w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-lg px-2 text-left text-[13px] text-muted hover:bg-fg/[0.045] hover:text-fg pointer-coarse:h-11"
+          >
+            <IconImage size={13} className="shrink-0 text-faint group-hover/tool:text-muted" />
+            <span className="min-w-0 truncate font-mono text-[13px] text-fg">{label}</span>
+            {f.caption ? <span className="min-w-0 truncate text-[13px] text-muted">{f.caption}</span> : null}
+            {meta ? <span className="shrink-0 text-xs text-faint tabular-nums">{meta}</span> : null}
+            <span className="shrink-0 text-xs text-faint group-hover/tool:text-muted">{expanded ? "Hide" : "Show"}</span>
+            <IconChevron size={11} className={cx("shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted", expanded && "rotate-90")} />
+          </button>
+          {artifact ? (
+            <button
+              type="button"
+              onClick={() => openArtifact(blockId, artifact)}
+              className="shrink-0 text-xs text-faint underline-offset-2 hover:text-fg hover:underline pointer-coarse:min-h-11"
+            >
+              Open
+            </button>
+          ) : f.source.kind === "file" ? (
+            <a
+              href={href({ name: "code", projectId, ...(branch ? { branch } : {}), path: f.source.path })}
+              className="shrink-0 text-xs text-faint underline-offset-2 hover:text-fg hover:underline pointer-coarse:min-h-11"
+            >
+              Open
+            </a>
+          ) : null}
+        </div>
+        {expanded ? (
+          kind === "image" ? (
+            <Thumb blockId={blockId} file={f} onOpen={() => setBig(true)} onDimensions={setDims} />
+          ) : artifact ? (
+            <ArtifactThumb projectId={projectId} path={artifact} onOpen={() => openArtifact(blockId, artifact)} onDimensions={setDims} />
+          ) : null
+        ) : null}
+        {big ? <Enlarged blockId={blockId} file={f} onClose={() => setBig(false)} /> : null}
+      </div>
+    );
+  }
+
   return (
     <div className="min-w-0">
       <div className="flex min-w-0 items-baseline gap-2">
-        <Opener projectId={projectId} blockId={blockId} file={f} onEnlarge={kind === "image" ? () => setBig(true) : undefined} />
+        <Opener projectId={projectId} blockId={blockId} file={f} />
         {f.caption ? <span className="min-w-0 truncate text-[13px] text-muted">{f.caption}</span> : null}
       </div>
-      {kind === "image" ? (
-        <Thumb blockId={blockId} file={f} onOpen={() => setBig(true)} />
-      ) : kind === "audio" || kind === "video" ? (
-        <Player blockId={blockId} file={f} kind={kind} />
-      ) : artifact && !f.hash ? (
-        <ArtifactThumb projectId={projectId} path={artifact} onOpen={() => openArtifact(blockId, artifact)} />
-      ) : null}
-      {big ? <Enlarged blockId={blockId} file={f} onClose={() => setBig(false)} /> : null}
+      {kind === "audio" || kind === "video" ? <Player blockId={blockId} file={f} kind={kind} /> : null}
     </div>
   );
 }
@@ -140,7 +193,17 @@ function Missing({ error }: { error: string }) {
   return <p className="mt-1 text-xs text-faint">{/404|isn't on the Hub/.test(error) ? "The node hasn't sent this file to the Hub." : error}</p>;
 }
 
-function Thumb({ blockId, file: f, onOpen }: { blockId: BlockId; file: Shown; onOpen: () => void }) {
+function Thumb({
+  blockId,
+  file: f,
+  onOpen,
+  onDimensions,
+}: {
+  blockId: BlockId;
+  file: Shown;
+  onOpen: () => void;
+  onDimensions?: (d: { w: number; h: number }) => void;
+}) {
   const { url, error } = useBytes(blockId, f.hash);
   const [broken, setBroken] = useState(false);
   if (error) return <Missing error={error} />;
@@ -148,7 +211,16 @@ function Thumb({ blockId, file: f, onOpen }: { blockId: BlockId; file: Shown; on
   if (!url) return <Skeleton className="mt-1.5 h-24 w-40 rounded-md" />;
   return (
     <button type="button" onClick={onOpen} aria-label={`Enlarge ${f.name}`} className="block max-w-full cursor-zoom-in">
-      <img src={url} alt={f.caption ?? f.name} onError={() => setBroken(true)} className={THUMB} />
+      <img
+        src={url}
+        alt={f.caption ?? f.name}
+        onLoad={(e) => {
+          const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+          if (w && h) onDimensions?.({ w, h });
+        }}
+        onError={() => setBroken(true)}
+        className={THUMB}
+      />
     </button>
   );
 }
@@ -165,14 +237,33 @@ function Player({ blockId, file: f, kind }: { blockId: BlockId; file: Shown; kin
 }
 
 /** An image of the artifacts that the agent pointed at, as it is now. */
-function ArtifactThumb({ projectId, path, onOpen }: { projectId: ProjectId; path: string; onOpen: () => void }) {
+function ArtifactThumb({
+  projectId,
+  path,
+  onOpen,
+  onDimensions,
+}: {
+  projectId: ProjectId;
+  path: string;
+  onOpen: () => void;
+  onDimensions?: (d: { w: number; h: number }) => void;
+}) {
   const { list } = useArtifacts(projectId);
   const view = useViewUrl(projectId);
   const a = list?.files.find((f) => f.path === path);
   if (!a || a.kind !== "image" || !view) return null;
   return (
     <button type="button" onClick={onOpen} aria-label={`Open ${path}`} className="block max-w-full cursor-zoom-in">
-      <img src={view(a.path, a.hash)} alt={a.title ?? path} loading="lazy" className={THUMB} />
+      <img
+        src={view(a.path, a.hash)}
+        alt={a.title ?? path}
+        loading="lazy"
+        onLoad={(e) => {
+          const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+          if (w && h) onDimensions?.({ w, h });
+        }}
+        className={THUMB}
+      />
     </button>
   );
 }
@@ -242,6 +333,8 @@ export function ChatImage({ src, alt }: { src?: string; alt?: string }) {
 function ArtifactImage({ projectId, blockId, src, alt }: { projectId: ProjectId; blockId: BlockId; src: string; alt?: string }) {
   const { list } = useArtifacts(projectId);
   const view = useViewUrl(projectId);
+  const [expanded, setExpanded] = useState(false);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   const path = artifactPath(src, list);
   const a = path ? list?.files.find((f) => f.path === path) : undefined;
   if (!path || !a) return <Elsewhere src={src}>{alt || "Image"}</Elsewhere>;
@@ -251,10 +344,37 @@ function ArtifactImage({ projectId, blockId, src, alt }: { projectId: ProjectId;
         {alt || path}
       </button>
     );
+  const meta = [dims ? `${dims.w}×${dims.h}` : null, formatSize(a.size)].filter(Boolean).join(", ");
   return (
-    <button type="button" onClick={() => openArtifact(blockId, path)} aria-label={`Open ${path}`} className="inline-block max-w-full cursor-zoom-in align-top">
-      <img src={view(a.path, a.hash)} alt={alt ?? path} loading="lazy" className="block max-h-80 max-w-full rounded-md border border-line bg-surface object-contain" />
-    </button>
+    <span className="my-1 inline-flex max-w-full flex-col align-top">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((e) => !e)}
+        className="group/tool inline-flex h-7 max-w-full items-center gap-2 rounded-lg border border-line bg-surface px-2.5 text-left text-[13px] text-muted hover:border-line-strong hover:text-fg pointer-coarse:h-11"
+      >
+        <IconImage size={13} className="shrink-0 text-faint group-hover/tool:text-muted" />
+        <span className="min-w-0 truncate text-fg">{alt || path}</span>
+        {alt && alt !== path ? <span className="min-w-0 truncate font-mono text-xs text-faint">{path}</span> : null}
+        {meta ? <span className="shrink-0 text-xs text-faint tabular-nums">{meta}</span> : null}
+        <span className="shrink-0 text-xs text-faint group-hover/tool:text-muted">{expanded ? "Hide" : "Show"}</span>
+        <IconChevron size={11} className={cx("shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted", expanded && "rotate-90")} />
+      </button>
+      {expanded ? (
+        <button type="button" onClick={() => openArtifact(blockId, path)} aria-label={`Open ${path}`} className="mt-1.5 block max-w-full cursor-zoom-in">
+          <img
+            src={view(a.path, a.hash)}
+            alt={alt ?? path}
+            loading="lazy"
+            onLoad={(e) => {
+              const { naturalWidth: w, naturalHeight: h } = e.currentTarget;
+              if (w && h) setDims({ w, h });
+            }}
+            className="block max-h-80 max-w-full rounded-md border border-line bg-surface object-contain"
+          />
+        </button>
+      ) : null}
+    </span>
   );
 }
 

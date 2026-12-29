@@ -20,7 +20,8 @@ import { MicButton } from "../voice/MicButton";
 import { commandList, ownCommand, runCommand } from "../../lib/commands";
 import { useAgentCommands } from "../commands/useAgentCommands";
 import { useCommandMenu } from "../commands/CommandMenu";
-import { Uncommitted, uncommittedText } from "../../components/status";
+import { uncommittedText } from "../../components/status";
+import { CommitWidget } from "../commit/Commit";
 import { IconBranch, IconSandbox, IconMonitor, IconX } from "../../components/icons";
 import { chatPlaces } from "../nodes/nodeTree";
 import { NodeSelector, decodeTarget, describeTarget, encodeTarget, type NodeTarget } from "../nodes/NodeSelector";
@@ -29,7 +30,7 @@ import { DraftAttachments, DropHint, useAttach } from "../blocks/Attachments";
 import { dropDraft, typeDraft, useDraft, type DraftKey } from "../blocks/drafts";
 import { StepPicker } from "../blocks/StepPicker";
 import { StepLine } from "../blocks/StepLine";
-import { ACCESS, RunSettings, type AccessChoice } from "../blocks/RunSettings";
+import { ACCESS, isDefaultModelId, RunSettings, type AccessChoice } from "../blocks/RunSettings";
 import { projectCapabilityDefaults, type CapabilityValues } from "../../lib/capabilities";
 import { newestPlan, STEP_LABEL, stepRequest, stepSends } from "../../lib/steps";
 import { fileName } from "../blocks/attach";
@@ -128,7 +129,7 @@ function remembered(): Remembered {
     const v = { ...fallback, ...(JSON.parse(localStorage.getItem(REMEMBER_KEY) ?? "{}") as Partial<Remembered>) };
     if (!HARNESSES.some((h) => h.kind === v.harness)) v.harness = fallback.harness;
     if (!NEW_ACCESS.some((a) => a.value === v.permission)) v.permission = "";
-    if (typeof v.model !== "string") v.model = "";
+    if (typeof v.model !== "string" || isDefaultModelId(v.model)) v.model = "";
     return v;
   } catch {
     return fallback;
@@ -396,7 +397,7 @@ export function ChatComposer({
             create={pickBranch.create}
           />
           {isNew ? <Picker label="Starts from" mono value={base} display={`from ${base}`} options={options} searchable onChange={setBase} /> : null}
-          <Uncommitted dirty={dirty} projectId={project.id} branch={branch} size="count" className="px-1" />
+          <CommitWidget project={project} lane={lane} dirty={dirty} projectId={project.id} branch={branch} size="count" align="start" className="px-1" />
           {page && lane?.tip ? (
             <p className="ml-auto min-w-0 truncate pl-3 text-xs text-faint max-sm:hidden">
               {isNew ? `Starts from ${base}: ` : "Last commit: "}
@@ -475,6 +476,7 @@ export function ChatComposer({
             agentNote={(h) => (has(h) ? undefined : nodeId ? "Not installed on the chosen node." : "Not installed on any online node.")}
             model={model || null}
             onModel={(v) => remember({ model: v ?? "" })}
+            autoSelectModel
             nodeId={nodeId || null}
             effort={EFFORTS[harness].includes(effort as Effort) ? (effort as Effort) : null}
             onEffort={(v) => remember({ effort: v ?? "" })}

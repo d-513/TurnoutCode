@@ -11,7 +11,7 @@ import { CHEVRON, Elapsed, ToolCall, ToolGroup } from "./ToolCall";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Button, cx } from "../../components/ui";
 import { Question } from "./Question";
-import { IconBranch, IconCamera, IconChevron, IconFile, IconRefresh, IconServer, IconSwap } from "../../components/icons";
+import { IconAttention, IconBranch, IconCheckCircle, IconChevron, IconClock, IconFile, IconImage, IconRefresh, IconServer, IconSwap, IconUser, IconXCircle, TurnoutMark } from "../../components/icons";
 import { CodeBlock, Markdown } from "./Markdown";
 import { MessageActions, type Revising } from "./MessageActions";
 import { Pins, type Pin } from "./Pins";
@@ -355,7 +355,9 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, 
       ) : revise === "edit" ? (
         <>
           <Mark className="h-11!">
-            <Stop className={waitingFor ? OPEN : "bg-fg"} />
+            <span className={cx("bg-bg py-1", waitingFor ? "text-muted" : "text-fg")}>
+              {waitingFor ? <IconClock size={13} /> : <IconUser size={13} />}
+            </span>
           </Mark>
           <EditMessage projectId={projectId} blockId={blockId} it={it} cut={cut} onDone={onDone} />
         </>
@@ -386,9 +388,6 @@ export function Mark({ children, className }: { children?: ReactNode; className?
     </span>
   );
 }
-export const Stop = ({ className }: { className: string }) => <span className={cx("size-[7px] outline-4 outline-bg", className)} />;
-
-const OPEN = "bg-bg border border-fg";
 
 function UserMessage({
   projectId,
@@ -411,7 +410,9 @@ function UserMessage({
   return (
     <div className="msg-sent relative rounded-2xl border border-line-soft bg-raised px-4 py-3">
       <Mark className="-left-8">
-        <Stop className={waits ? OPEN : "bg-fg"} />
+        <span className={cx("bg-bg py-1", waits ? "text-muted" : "text-fg")}>
+          {waits ? <IconClock size={13} /> : turnout ? <TurnoutMark size={13} /> : <IconUser size={13} />}
+        </span>
       </Mark>
       <span className="sr-only">{turnout ? "Turnout: " : "You: "}</span>
       <time className="float-right ml-4 text-xs leading-6 text-faint select-none">{relativeTime(it.at)}</time>
@@ -471,7 +472,7 @@ function Item({
       return <AgentMessage projectId={projectId} blockId={blockId} it={it} />;
     case "media":
       return (
-        <Took icon={<IconCamera size={13} />}>
+        <Took icon={<IconImage size={13} />}>
           <MediaFiles projectId={projectId} blockId={blockId} files={it.files} />
         </Took>
       );
@@ -511,7 +512,9 @@ function Verdict({ it }: { it: ItemOf<"verdict"> }) {
   return (
     <div className="text-sm leading-6">
       <Mark>
-        <Stop className={ok ? "bg-ok" : "bg-err"} />
+        <span className={cx("bg-bg py-1", ok ? "text-ok" : "text-err")}>
+          {ok ? <IconCheckCircle size={13} /> : <IconXCircle size={13} />}
+        </span>
       </Mark>
       <p className="font-medium text-fg">{ok ? "Review: good" : `Review: ${problems.length === 1 ? "1 problem" : `${problems.length} problems`}`}</p>
       {problems.length ? (
@@ -688,7 +691,9 @@ export function Gate({ label, title, children, actions }: { label: string; title
   return (
     <div role="group" aria-label={label}>
       <Mark>
-        <Stop className="bg-warn" />
+        <span className="bg-bg py-1 text-warn">
+          <IconAttention size={14} />
+        </span>
       </Mark>
       <p className="text-sm leading-6 text-warn">{label}</p>
       <p className="text-pretty text-fg">{title}</p>

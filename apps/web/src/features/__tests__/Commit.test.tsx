@@ -1,8 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BranchLane, CommitSuggestion } from "../../bindings";
-import { CommitButton, forgetSuggestions } from "../commit/Commit";
+import { CommitButton, CommitWidget, forgetSuggestions } from "../commit/Commit";
 import { useBranchActions } from "../graph/branchActions";
 import { block, callBody, graph, lane, mockFetch, project } from "../../test/fixtures";
 
@@ -118,6 +118,35 @@ describe("commit button", () => {
   it("is nothing without uncommitted work", () => {
     render(<CommitButton project={project()} lane={lane()} />);
     expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("unified CommitWidget", () => {
+  it("combines uncommitted count and quick-commit in one widget without redirecting to Code, while still linking to inspect diffs", async () => {
+    const fetch = mockFetch({
+      "GET /projects/p1/code/diff": () => diff,
+      "POST /projects/p1/code/commit/suggest": () => ({ message: "Add quick commit", agent: "claude_code", groups: [] }),
+      "POST /projects/p1/code/commit": () => committed,
+      "GET /projects/p1/graph": () => graph([]),
+    });
+    location.hash = "#/blocks/b1";
+    render(<CommitWidget project={project({ origin_url: "git@x:y.git" })} lane={lane({ branch: "feat/u", dirty })} dirty={dirty} projectId="p1" branch="feat/u" />);
+    const trigger = screen.getByTestId("uncommitted");
+    expect(trigger.textContent).toContain("2 uncommitted");
+    expect(trigger.textContent).toContain("Commit");
+    await userEvent.click(trigger);
+    expect(location.hash).toBe("#/blocks/b1");
+
+    const dialog = await screen.findByRole("dialog", { name: "Commit on feat/u" });
+    expect(within(dialog).getByRole("link", { name: "Inspect diff" }).getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fu&view=changes");
+    const box = within(dialog).getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+    await waitFor(() => expect(box.value).toBe("Add quick commit"));
+    expect(await within(dialog).findByText("app.ts")).toBeTruthy();
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Commit" }));
+    await waitFor(() => expect(callBody(fetch, "POST /projects/p1/code/commit")).toEqual({ branch: "feat/u", message: "Add quick commit", push: false }));
+    expect(location.hash).toBe("#/blocks/b1");
+    expect(screen.queryByRole("dialog", { name: "Commit on feat/u" })).toBeNull();
   });
 });
 

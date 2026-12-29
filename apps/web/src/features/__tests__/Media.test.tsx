@@ -87,8 +87,13 @@ describe("what agents show", () => {
     expect(items[0]).toMatchObject({ files: [{ name: "shot.png" }, { name: "two.png" }] });
   });
 
-  it("draws an image in the chat and enlarges it", async () => {
+  it("hides screenshots by default behind a toggle, then expands and enlarges them", async () => {
     const fetch = setup([shown({ caption: "The login page" })]);
+    const toggle = await screen.findByRole("button", { name: /shot\.png.*The login page.*Show/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("img", { name: "The login page" })).toBeNull();
+    await userEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const img = await screen.findByRole("img", { name: "The login page" });
     expect(img.getAttribute("src")).toBe("blob:shot");
     expect(fetch.mock.calls.some(([u, init]) => String(u).includes("/media/") && (init?.headers as Record<string, string>).Authorization === "Bearer t")).toBe(true);
@@ -98,6 +103,7 @@ describe("what agents show", () => {
 
   it("says so when the bytes are not a picture a browser can draw", async () => {
     setup([shown({ caption: "Broken" })]);
+    await userEvent.click(await screen.findByRole("button", { name: /shot\.png.*Broken.*Show/ }));
     const img = await screen.findByRole("img", { name: "Broken" });
     fireEvent.error(img);
     expect(await screen.findByText("This file can't be shown as a picture.")).toBeTruthy();
@@ -115,11 +121,15 @@ describe("what agents show", () => {
     await waitFor(() => expect(window.location.hash).toContain("artifact=pages%2Freport.html"));
   });
 
-  it("shows images of the artifacts in an agent's Markdown, and loads nothing from elsewhere", async () => {
+  it("hides artifact images in Markdown by default until expanded, and loads nothing from elsewhere", async () => {
     setup([{ type: "agent_msg", text: "![Load](/w/.artifacts/charts/load.png) ![Cat](https://cats.example/c.png)", harness: "claude_code" }]);
-    const img = await screen.findByRole("img", { name: "Load" });
-    expect(img.getAttribute("src")).toMatch(/^https:\/\/view\.test\/v\/tok\/charts\/load\.png/);
+    const toggle = await screen.findByRole("button", { name: /Load.*charts\/load\.png.*Show/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("img", { name: "Load" })).toBeNull();
     expect(screen.queryByRole("img", { name: "Cat" })).toBeNull();
     expect(screen.getByRole("link", { name: "Cat" }).getAttribute("href")).toBe("https://cats.example/c.png");
+    await userEvent.click(toggle);
+    const img = await screen.findByRole("img", { name: "Load" });
+    expect(img.getAttribute("src")).toMatch(/^https:\/\/view\.test\/v\/tok\/charts\/load\.png/);
   });
 });

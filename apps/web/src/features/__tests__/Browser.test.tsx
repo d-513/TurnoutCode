@@ -143,9 +143,10 @@ describe("BlockView browser", () => {
     render(<BlockView blockId="b1" tab="browser" />);
     expect(await screen.findByRole("region", { name: "Browser" })).toBeTruthy();
     expect(FakeSocket.all.length).toBe(1);
-    // As a tab it can go beside the chat.
-    await userEvent.click(screen.getByRole("button", { name: "Beside the chat" }));
+    // As a tab it can go into split view with the chat.
+    await userEvent.click(screen.getByRole("button", { name: "Split view" }));
     expect(window.location.hash).toBe("#/blocks/b1?side=browser");
+    expect(screen.queryByText(/Beside the chat/i)).toBeNull();
     act(() => handleServerEvent({ type: "browser_changed", block_id: "b1", state: null }));
     expect(screen.queryByRole("region", { name: "Browser" })).toBeNull();
     expect(screen.getByText("No browser")).toBeTruthy();

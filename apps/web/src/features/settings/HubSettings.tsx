@@ -15,6 +15,7 @@ import {
 import { EFFORT_LABEL, EFFORTS, harnessLabel } from "../../lib/format";
 import { appStore, logout, notify, useApp } from "../../store/app";
 import { AGENTS } from "./agents/catalog";
+import { concreteAgentModels, isDefaultModelId } from "../blocks/RunSettings";
 import { GitHosts } from "./GitHosts";
 import { GitSshKey } from "./GitSshKey";
 import { Group, InfoRow, LoadingGroup, Notice, Setting } from "./parts";
@@ -121,7 +122,7 @@ const draftOf = (h: HubSettings): Draft => ({
   sync_mode: h.sync_mode,
   limits: limitsDraft(h.agent_limits),
   helper_harness: h.helper_agent.harness ?? "",
-  helper_model: h.helper_agent.model ?? "",
+  helper_model: isDefaultModelId(h.helper_agent.model) ? "" : h.helper_agent.model!.trim(),
   helper_effort: h.helper_agent.effort ?? "",
   hub_guest_url: h.hub_guest_url ?? "",
   sandbox_git_name: h.sandbox_git_name ?? "",
@@ -316,12 +317,13 @@ function HubGlobalSettings() {
   };
 
   const agent = draft.helper_harness || null;
-  const suggestions = (models?.models ?? []).map((m) => ({ value: m.id, label: m.name !== m.id ? m.name : undefined }));
+  const concreteModels = concreteAgentModels(models?.models ?? []);
+  const suggestions = concreteModels.map((m) => ({ value: m.id, label: m.name !== m.id ? m.name : undefined }));
   const modelHint = !agent
     ? "Models belong to an agent. Choose one first."
     : models === null
       ? "The quickest model the agent offers, unless you name one."
-      : models.models.length
+      : concreteModels.length
         ? `The quickest model ${harnessLabel(agent)} offers, unless you name one. Pick from what it offered, or type any name.`
         : `The quickest model ${harnessLabel(agent)} offers, unless you name one. It has not listed its models yet; that happens when a chat of it starts, so type a name.`;
   const effortHint =

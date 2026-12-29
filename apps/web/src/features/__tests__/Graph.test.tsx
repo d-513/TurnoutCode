@@ -307,17 +307,26 @@ describe("BranchGraph", () => {
     expect(screen.getByRole("button", { name: "Branch fix-the-login" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("signals uncommitted work at the tip and on the name, and links to the changes", () => {
+  it("signals uncommitted work at the tip and on the name, and opens quick-commit with a link to inspect diffs", async () => {
     const dirty = { files: 3, node_name: "laptop", node_online: false, synced_at: Date.now() - 120_000 };
     const g = graph([lane({ branch: "main" }), lane({ branch: "feat/d", parent_branch: "main", blocks: [recent({ branch: "feat/d", created_at: Date.now() - 6 * 3_600_000 })], dirty })]);
+    mockFetch({
+      "GET /projects/p1/code/diff": () => ({ commit: null, truncated: false, files: [] }),
+      "POST /projects/p1/code/commit/suggest": () => ({ message: "Save work", agent: null, groups: [] }),
+    });
+    const before = location.hash;
     render(<BranchGraph project={project()} graph={g} nodes={[]} />);
     expect(screen.getAllByTestId("uncommitted-tip")).toHaveLength(1);
     const badge = screen.getByTestId("uncommitted");
     expect(badge.textContent).toBe("3 uncommittedoffline");
-    expect(badge.getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fd&view=changes");
     // On the timeline its words are for the read-out, not the browser's tooltip.
     expect(badge.title).toBe("");
     expect(badge.dataset.peek).toContain("laptop is offline");
+    // Clicking opens the unified quick-commit popover instead of redirecting to Code.
+    await userEvent.click(badge);
+    expect(location.hash).toBe(before);
+    const dialog = await screen.findByRole("dialog", { name: "Commit on feat/d" });
+    expect(within(dialog).getByRole("link", { name: "Inspect diff" }).getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fd&view=changes");
   });
 
   it("says what git left unfinished, and hands it to an agent on that branch", async () => {

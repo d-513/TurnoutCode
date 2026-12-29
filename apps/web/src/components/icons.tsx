@@ -163,6 +163,41 @@ export const IconCamera = (p: P) => (
     <circle cx="12" cy="13" r="3.5" />
   </Svg>
 );
+/** An image or screenshot shown inline in chat. */
+export const IconImage = (p: P) => (
+  <Svg {...p}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+    <circle cx="8.75" cy="9.5" r="1.35" />
+    <path d="m4.5 17 4.5-4.5a1.4 1.4 0 0 1 2 0l2.2 2.2M12.5 14l2.1-2.1a1.4 1.4 0 0 1 2 0l3.4 3.4" />
+  </Svg>
+);
+/** Viewfinder frame for capturing a screenshot or workspace snapshot. */
+export const IconScreenshot = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5" />
+    <rect x="8.5" y="8.5" width="7" height="7" rx="1.25" />
+  </Svg>
+);
+/** Signal diamond with exclamation: an approval or gate holding the chat track. */
+export const IconAttention = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 3.2 20.8 12 12 20.8 3.2 12z" />
+    <path d="M12 8.5v4M12 15.5h.01" />
+  </Svg>
+);
+/** A completed step or milestone on the chat track. */
+export const IconMilestone = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 4 20 12 12 20 4 12z" />
+    <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+  </Svg>
+);
+export const IconXCircle = (p: P) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="m9.25 9.25 5.5 5.5M14.75 9.25l-5.5 5.5" />
+  </Svg>
+);
 export const IconRebase = (p: P) => (
   <Svg {...p}>
     <path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4" />

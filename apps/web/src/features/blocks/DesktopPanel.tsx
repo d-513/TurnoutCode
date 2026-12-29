@@ -8,7 +8,7 @@ import type { BlockId, DesktopState, ProjectId } from "../../bindings";
 import { api, wsUrl } from "../../api/client";
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { notify } from "../../store/app";
-import { IconCamera, IconCopy, IconPaperclip, IconX } from "../../components/icons";
+import { IconCopy, IconPaperclip, IconScreenshot, IconX } from "../../components/icons";
 import { Button, cx, ErrorLine } from "../../components/ui";
 import { attachFiles } from "./Attachments";
 import {
@@ -293,7 +293,7 @@ export function DesktopPanel({
           <Button
             size="sm"
             variant="ghost"
-            icon={<IconCamera size={13} />}
+            icon={<IconScreenshot size={13} />}
             disabled={!canCapture}
             title="Capture full screen (or drag on the screen to capture a region)"
             onClick={selectFullScreen}
