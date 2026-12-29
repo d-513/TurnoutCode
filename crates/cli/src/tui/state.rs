@@ -8,6 +8,7 @@ use crate::tui::commands::{
     ParsedSlash, SlashCommand, autocomplete_query, command_list, filter_commands, harness_label,
     parse_builtin, pick_effort, pick_harness, pick_permission,
 };
+use crate::tui::markdown::display_width;
 use crate::tui::timeline::{
     PendingAction, TimelineItem, apply_live_chunk, build_timeline, detect_pending_action,
     prune_live_for_event,
@@ -24,8 +25,8 @@ use turnout_protocol::commands::AgentCommand;
 use turnout_protocol::events::{LiveItem, ServerEvent};
 use turnout_protocol::ids::{BlockId, GrantId, NodeId, ProjectId};
 use turnout_protocol::model::{
-    Block, BlockStatus, Effort, HarnessKind, Node, NodeStatus, PermissionMode, Project,
-    SessionEvent, StepKind,
+    ApprovalKind, ApprovalOption, Block, BlockStatus, Effort, HarnessKind, Node, NodeStatus,
+    PermissionMode, Project, SessionEvent, StepKind,
 };
 use turnout_protocol::models::AgentModel;
 use turnout_protocol::questions::{Answer, AnswerAction, AnswerValue, FieldInput, QuestionField};
@@ -269,6 +270,15 @@ impl ComposerState {
         (line, col)
     }
 
+    /// `(line_index, display_column_in_terminal_cells)` for hardware cursor placement (handles CJK/emoji).
+    pub fn cursor_line_display_col(&self) -> (usize, usize) {
+        let before = &self.text[..self.cursor];
+        let line = before.bytes().filter(|&b| b == b'\n').count();
+        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let col = display_width(&before[line_start..]);
+        (line, col)
+    }
+
     pub fn move_up(&mut self) -> bool {
         let (line, col) = self.cursor_line_col();
         if line == 0 {
@@ -437,6 +447,37 @@ impl InlinePromptState {
             PendingAction::Question { request_id, .. } => format!("q:{request_id}"),
             PendingAction::Credential { request_id, .. } => format!("cred:{request_id}"),
             PendingAction::FamilyPaused => "family".into(),
+        }
+    }
+
+    /// Flush the active Text/Number field buffer into `question_values` so switching fields or
+    /// unfocusing never loses typed input.
+    pub fn commit_current_field_input(&mut self) {
+        let PendingAction::Question { fields, .. } = &self.action else {
+            return;
+        };
+        let Some(field) = fields.get(self.selected) else {
+            return;
+        };
+        let val = self.field_input.trim().to_owned();
+        match field.input {
+            FieldInput::Text { .. } => {
+                if val.is_empty() {
+                    self.question_values.remove(&field.id);
+                } else {
+                    self.question_values
+                        .insert(field.id.clone(), AnswerValue::Text(val));
+                }
+            }
+            FieldInput::Number { .. } => {
+                if val.is_empty() {
+                    self.question_values.remove(&field.id);
+                } else if let Ok(n) = val.parse::<f64>() {
+                    self.question_values
+                        .insert(field.id.clone(), AnswerValue::Number(n));
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1532,12 +1573,17 @@ impl App {
                     .active_block()
                     .and_then(|b| b.target_node_id)
                     .or(self.default_node_id);
-                let mut list = vec![PickerItem {
-                    id: "__auto__".into(),
-                    label: "Auto (scheduler picks)".into(),
-                    detail: String::new(),
-                    active: cur.is_none(),
-                }];
+                let mut list = Vec::new();
+                // Hub's `PATCH /blocks/{id}` treats `target_node_id: None` as "unchanged",
+                // so "Auto" is only meaningful as the default when no chat is active.
+                if self.active_block_id.is_none() {
+                    list.push(PickerItem {
+                        id: "__auto__".into(),
+                        label: "Auto (scheduler picks)".into(),
+                        detail: "Default for new chats".into(),
+                        active: cur.is_none(),
+                    });
+                }
                 for n in &self.nodes {
                     if n.capabilities.runner.is_some() {
                         list.push(PickerItem {
@@ -1799,6 +1845,7 @@ impl App {
         if self.inline_prompt.as_ref().is_some_and(|p| p.focused) {
             if key.code == KeyCode::Tab {
                 if let Some(p) = &mut self.inline_prompt {
+                    p.commit_current_field_input();
                     // For multi-field questions, Tab cycles fields before leaving to composer.
                     if let PendingAction::Question { fields, .. } = &p.action
                         && p.selected + 1 < fields.len()
@@ -2051,7 +2098,7 @@ impl App {
                         }];
                     }
                     KeyCode::Char('y') | KeyCode::Char('Y') => {
-                        let choice = options.first().map(|o| o.id.clone());
+                        let choice = preferred_allow_option(options);
                         self.inline_prompt = None;
                         return vec![Effect::BlockAction {
                             block_id: bid,
@@ -2404,16 +2451,7 @@ impl App {
                 items,
                 mut selected,
             } => {
-                let filtered: Vec<&PickerItem> = items
-                    .iter()
-                    .filter(|it| {
-                        filter.is_empty()
-                            || fuzzy_match(
-                                &format!("{} {}", it.label, it.detail).to_ascii_lowercase(),
-                                &filter.to_ascii_lowercase(),
-                            )
-                    })
-                    .collect();
+                let filtered = filter_picker_items(&items, &filter);
                 match key.code {
                     KeyCode::Esc => return vec![],
                     KeyCode::Up => selected = selected.saturating_sub(1),
@@ -2784,14 +2822,17 @@ impl App {
                 };
                 self.default_node_id = node_id;
                 if let Some(bid) = self.active_block_id {
-                    self.set_notice(format!("Node -> {label}"), false);
-                    return vec![Effect::UpdateBlock {
-                        block_id: bid,
-                        patch: Box::new(UpdateBlockRequest {
-                            target_node_id: node_id,
-                            ..Default::default()
-                        }),
-                    }];
+                    if let Some(nid) = node_id {
+                        self.set_notice(format!("Node -> {label}"), false);
+                        return vec![Effect::UpdateBlock {
+                            block_id: bid,
+                            patch: Box::new(UpdateBlockRequest {
+                                target_node_id: Some(nid),
+                                ..Default::default()
+                            }),
+                        }];
+                    }
+                    self.set_notice("Default node for new chats -> Auto", false);
                 } else {
                     self.set_notice(format!("Default node -> {label}"), false);
                 }
@@ -3133,6 +3174,31 @@ fn short_title(prompt: &str) -> String {
     } else {
         out
     }
+}
+
+/// Shared picker filter used by both `state.rs` (selection) and `render.rs` (display).
+pub fn filter_picker_items<'a>(items: &'a [PickerItem], filter: &str) -> Vec<&'a PickerItem> {
+    let q = filter.trim().to_ascii_lowercase();
+    items
+        .iter()
+        .filter(|it| {
+            q.is_empty()
+                || fuzzy_match(
+                    &format!("{} {}", it.label, it.detail).to_ascii_lowercase(),
+                    &q,
+                )
+        })
+        .collect()
+}
+
+/// Prefer `AllowOnce`, then `AllowAlways`, falling back to the first option.
+pub fn preferred_allow_option(options: &[ApprovalOption]) -> Option<String> {
+    options
+        .iter()
+        .find(|o| o.kind == ApprovalKind::AllowOnce)
+        .or_else(|| options.iter().find(|o| o.kind == ApprovalKind::AllowAlways))
+        .or_else(|| options.first())
+        .map(|o| o.id.clone())
 }
 
 fn fuzzy_match(haystack: &str, needle: &str) -> bool {
@@ -3515,5 +3581,162 @@ mod tests {
             [Effect::CreateBlock { project_id, req }]
                 if *project_id == pid && req.branch == "feat/tui"
         ));
+    }
+
+    #[test]
+    fn approval_y_prefers_allow_once_over_leading_reject_option() {
+        let mut app = App::new("http://127.0.0.1:7878".into(), None, TuiArgs::default());
+        let pid = ProjectId::new();
+        let b = sample_block(pid, "main");
+        let bid = b.id;
+        app.active_project_id = Some(pid);
+        app.active_block_id = Some(bid);
+        app.blocks.push(b);
+
+        let ev = SessionEvent {
+            id: SessionEventId::new(),
+            block_id: bid,
+            seq: 1,
+            event_type: turnout_protocol::model::SessionEventType::ApprovalReq,
+            payload: SessionPayload::ApprovalReq {
+                request_id: "r-order".into(),
+                title: "Run cmd".into(),
+                options: vec![
+                    ApprovalOption {
+                        id: "deny".into(),
+                        name: "Reject".into(),
+                        kind: ApprovalKind::RejectOnce,
+                    },
+                    ApprovalOption {
+                        id: "always".into(),
+                        name: "Allow always".into(),
+                        kind: ApprovalKind::AllowAlways,
+                    },
+                    ApprovalOption {
+                        id: "once".into(),
+                        name: "Allow once".into(),
+                        kind: ApprovalKind::AllowOnce,
+                    },
+                ],
+            },
+            turn: None,
+            created_at: 1000,
+        };
+        app.apply_server_event(ServerEvent::SessionEventAppended { event: ev });
+        let eff = app.handle_key(key(KeyCode::Char('y')));
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::BlockAction {
+                action: BlockAction::Approve {
+                    choice: Some(c),
+                    ..
+                },
+                ..
+            }] if c == "once"
+        ));
+    }
+
+    #[test]
+    fn multifield_question_commits_text_input_on_tab() {
+        let mut app = App::new("http://127.0.0.1:7878".into(), None, TuiArgs::default());
+        let pid = ProjectId::new();
+        let b = sample_block(pid, "main");
+        let bid = b.id;
+        app.active_project_id = Some(pid);
+        app.active_block_id = Some(bid);
+        app.blocks.push(b);
+
+        let ev = SessionEvent {
+            id: SessionEventId::new(),
+            block_id: bid,
+            seq: 1,
+            event_type: turnout_protocol::model::SessionEventType::Question,
+            payload: SessionPayload::Question {
+                request_id: "q-multi".into(),
+                message: "Config".into(),
+                fields: vec![
+                    QuestionField {
+                        id: "name".into(),
+                        title: Some("Name".into()),
+                        description: None,
+                        required: true,
+                        input: FieldInput::Text {
+                            format: None,
+                            default: None,
+                        },
+                    },
+                    QuestionField {
+                        id: "count".into(),
+                        title: Some("Count".into()),
+                        description: None,
+                        required: false,
+                        input: FieldInput::Number {
+                            integer: true,
+                            minimum: None,
+                            maximum: None,
+                            default: None,
+                        },
+                    },
+                ],
+                url: None,
+                answer_later: false,
+            },
+            turn: None,
+            created_at: 1000,
+        };
+        app.apply_server_event(ServerEvent::SessionEventAppended { event: ev });
+        for c in "demo".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        // Tab advances to field 2 and MUST persist "demo" into question_values["name"].
+        app.handle_key(key(KeyCode::Tab));
+        for c in "42".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        let eff = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            eff.as_slice(),
+            [Effect::BlockAction {
+                action: BlockAction::Answer(ans),
+                ..
+            }] if ans.answer.values.get("name") == Some(&AnswerValue::Text("demo".into()))
+                && ans.answer.values.get("count") == Some(&AnswerValue::Number(42.0))
+        ));
+    }
+
+    #[test]
+    fn picker_fuzzy_filter_shared_and_node_auto_hidden_for_active_block() {
+        let mut app = App::new("http://127.0.0.1:7878".into(), None, TuiArgs::default());
+        app.open_picker(PickerKind::Agent);
+        let Some(Modal::Picker { items, .. }) = &app.modal else {
+            panic!()
+        };
+        let found = filter_picker_items(items, "cc");
+        assert!(found.iter().any(|i| i.id == "claude_code"));
+
+        // Node picker offers Auto when no block is active, omits it when a block is active.
+        app.open_picker(PickerKind::Node);
+        let Some(Modal::Picker { items, .. }) = &app.modal else {
+            panic!()
+        };
+        assert!(items.iter().any(|i| i.id == "__auto__"));
+
+        let pid = ProjectId::new();
+        let b = sample_block(pid, "main");
+        app.active_block_id = Some(b.id);
+        app.blocks.push(b);
+        app.open_picker(PickerKind::Node);
+        let Some(Modal::Picker { items, .. }) = &app.modal else {
+            panic!()
+        };
+        assert!(!items.iter().any(|i| i.id == "__auto__"));
+    }
+
+    #[test]
+    fn composer_display_col_tracks_wide_chars() {
+        let mut c = ComposerState::default();
+        c.insert_str("hi 👋a");
+        // "hi " = 3, "👋" = 2, "a" = 1 -> display col 6 (whereas chars().count() is 5)
+        assert_eq!(c.cursor_line_display_col(), (0, 6));
     }
 }

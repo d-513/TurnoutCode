@@ -1,7 +1,7 @@
 //! Pure conversation timeline builder, live streaming merger, tool call formatter, and pending
 //! user-action detector (mirrors `apps/web/src/lib/timeline.ts` and `lib/tools.ts`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use turnout_protocol::events::{LiveChunk, LiveItem, LivePart, utf16_len};
 use turnout_protocol::ids::GrantId;
 use turnout_protocol::model::{
@@ -158,6 +158,7 @@ pub enum TimelineItem {
         tool: String,
         reason: String,
         allowed: Option<bool>,
+        stopped: bool,
     },
     Verdict {
         ok: bool,
@@ -228,6 +229,7 @@ pub fn build_timeline(
     let mut approvals: HashMap<String, usize> = HashMap::new();
     let mut questions: HashMap<String, usize> = HashMap::new();
     let mut credentials: HashMap<GrantId, usize> = HashMap::new();
+    let mut seen_agent_msg_ids: HashSet<String> = HashSet::new();
 
     for ev in ordered {
         match ev.payload {
@@ -243,6 +245,7 @@ pub fn build_timeline(
                 });
             }
             SessionPayload::AgentMsg { text, harness } => {
+                seen_agent_msg_ids.insert(ev.id.to_string());
                 if let Some(TimelineItem::Agent {
                     text: prev,
                     harness: prev_h,
@@ -265,6 +268,13 @@ pub fn build_timeline(
                 status,
                 raw,
             } => {
+                if let Some(req_id) = stopped_waiting_credential(&raw)
+                    && let Some(&idx) = credentials.get(&req_id)
+                    && let TimelineItem::Credential { stopped, .. } = &mut items[idx]
+                {
+                    *stopped = true;
+                    continue;
+                }
                 if let Some(&idx) = tools.get(&tool_call_id) {
                     if let TimelineItem::Tool {
                         title: prev_title,
@@ -446,6 +456,7 @@ pub fn build_timeline(
                     tool,
                     reason,
                     allowed: None,
+                    stopped: false,
                 });
             }
             SessionPayload::CredentialRes {
@@ -527,6 +538,9 @@ pub fn build_timeline(
         }
         match item.part {
             LivePart::Text => {
+                if seen_agent_msg_ids.contains(&item.id) {
+                    continue;
+                }
                 items.push(TimelineItem::Agent {
                     text: item.text.clone(),
                     harness,
@@ -612,7 +626,7 @@ pub fn detect_pending_action(items: &[TimelineItem], family_paused: bool) -> Opt
                 tool,
                 reason,
                 allowed: None,
-                ..
+                stopped: false,
             } => {
                 return Some(PendingAction::Credential {
                     request_id: *request_id,
@@ -628,6 +642,16 @@ pub fn detect_pending_action(items: &[TimelineItem], family_paused: bool) -> Opt
         return Some(PendingAction::FamilyPaused);
     }
     None
+}
+
+/// Detect the Hub's marker `ToolCall` indicating the agent stopped waiting for a credential request.
+fn stopped_waiting_credential(raw: &serde_json::Value) -> Option<GrantId> {
+    if raw.get("turnout").and_then(|v| v.as_str()) != Some("credential") {
+        return None;
+    }
+    raw.get("request_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<GrantId>().ok())
 }
 
 /// Summarize a tool call into a clean one-line label (like Claude Code / Turnout web).
@@ -850,5 +874,76 @@ mod tests {
             pending,
             Some(PendingAction::Approval { request_id, .. }) if request_id == "req-1"
         ));
+    }
+
+    #[test]
+    fn dedupes_persisted_live_text_and_respects_stopped_credential_marker() {
+        use turnout_protocol::ids::CredentialId;
+
+        let msg_ev = ev(
+            1,
+            SessionPayload::AgentMsg {
+                text: "Already saved".into(),
+                harness: HarnessKind::ClaudeCode,
+            },
+        );
+        let msg_id = msg_ev.id.to_string();
+        let req_id = GrantId::new();
+        let events = vec![
+            msg_ev,
+            ev(
+                2,
+                SessionPayload::CredentialReq {
+                    request_id: req_id,
+                    credential_id: CredentialId::new(),
+                    name: "GitHub".into(),
+                    tool: "gh".into(),
+                    reason: "push".into(),
+                },
+            ),
+            ev(
+                3,
+                SessionPayload::ToolCall {
+                    tool_call_id: "cred-stop".into(),
+                    title: "Stopped waiting".into(),
+                    status: "completed".into(),
+                    raw: serde_json::json!({
+                        "turnout": "credential",
+                        "request_id": req_id.to_string(),
+                    }),
+                },
+            ),
+        ];
+        let live = vec![
+            LiveItem {
+                id: msg_id,
+                part: LivePart::Text,
+                text: "Already saved".into(),
+                subagent: None,
+            },
+            LiveItem {
+                id: "new-live".into(),
+                part: LivePart::Text,
+                text: "Fresh chunk".into(),
+                subagent: None,
+            },
+        ];
+
+        let items = build_timeline(&events, &live, HarnessKind::ClaudeCode);
+        // Should have 1 persisted Agent + 1 stopped Credential + 1 fresh streaming Agent (no dup, no spurious ToolCall)
+        let agent_texts: Vec<&str> = items
+            .iter()
+            .filter_map(|i| match i {
+                TimelineItem::Agent { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(agent_texts, vec!["Already saved", "Fresh chunk"]);
+        assert!(
+            items
+                .iter()
+                .all(|i| !matches!(i, TimelineItem::Tool { .. }))
+        );
+        assert_eq!(detect_pending_action(&items, false), None);
     }
 }

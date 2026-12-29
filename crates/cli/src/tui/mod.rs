@@ -47,6 +47,7 @@ fn restore_terminal() {
         let mut out = io::stdout();
         let _ = execute!(
             out,
+            crossterm::cursor::Show,
             DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen

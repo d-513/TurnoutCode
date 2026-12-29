@@ -13,7 +13,7 @@ use crate::tui::markdown::{
 };
 use crate::tui::state::{
     App, CommitDiffState, InlinePromptState, LoginForm, Modal, NewChatForm, PaletteEntry,
-    PaletteFilter, PickerItem, SidebarItem,
+    PaletteFilter, PickerItem, SidebarItem, filter_picker_items,
 };
 use crate::tui::timeline::{PendingAction, TimelineItem, summarize_tool, tool_detail_lines};
 use crate::tui::ws::WsStatus;
@@ -651,13 +651,18 @@ fn render_conversation(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 name,
                 reason,
                 allowed,
+                stopped,
                 ..
-            } => match allowed {
-                None => lines.push(Line::from(vec![
+            } => match (allowed, stopped) {
+                (None, false) => lines.push(Line::from(vec![
                     Span::styled("   ■ Credential requested: ", WARN_BOLD),
                     Span::styled(format!("{name} — {reason}"), INK),
                 ])),
-                Some(ok) => lines.push(Line::from(vec![
+                (None, true) => lines.push(Line::from(vec![
+                    Span::styled("   · Credential ", MUTED),
+                    Span::styled(format!("{name}: agent stopped waiting"), MUTED),
+                ])),
+                (Some(ok), _) => lines.push(Line::from(vec![
                     Span::styled("   · Credential ", MUTED),
                     Span::styled(
                         format!("{name}: {}", if *ok { "allowed" } else { "denied" }),
@@ -914,12 +919,15 @@ fn render_inline_prompt(frame: &mut Frame<'_>, area: Rect, prompt: &InlinePrompt
                     )));
                 }
             } else {
-                for (i, opt) in options.iter().take(6).enumerate() {
-                    let sel = prompt.focused && prompt.selected == i;
-                    let prefix = if sel { "▸ " } else { "  " };
+                let max_vis = 6usize;
+                let sel = prompt.selected.min(options.len().saturating_sub(1));
+                let start = if sel >= max_vis { sel + 1 - max_vis } else { 0 };
+                for (i, opt) in options.iter().enumerate().skip(start).take(max_vis) {
+                    let is_sel = prompt.focused && sel == i;
+                    let prefix = if is_sel { "▸ " } else { "  " };
                     lines.push(Line::from(Span::styled(
                         format!("{prefix}{}. {}  ({})", i + 1, opt.name, opt.kind),
-                        if sel { SEL } else { INK },
+                        if is_sel { SEL } else { INK },
                     )));
                 }
             }
@@ -1155,10 +1163,16 @@ fn render_composer(frame: &mut Frame<'_>, area: Rect, app: &App) {
         }
     } else {
         let raw_lines: Vec<&str> = app.composer.text.split('\n').collect();
-        let (cur_line, cur_col) = app.composer.cursor_line_col();
+        let (cur_line, cur_col) = app.composer.cursor_line_display_col();
         let max_vis = text_h as usize;
         let skip = if cur_line >= max_vis && max_vis > 0 {
             cur_line + 1 - max_vis
+        } else {
+            0
+        };
+        let avail_w = (text_area.width as usize).saturating_sub(3).max(1);
+        let h_scroll = if cur_col >= avail_w {
+            cur_col + 1 - avail_w
         } else {
             0
         };
@@ -1169,16 +1183,22 @@ fn render_composer(frame: &mut Frame<'_>, area: Rect, app: &App) {
             .take(max_vis)
             .map(|(i, l)| {
                 let prefix = if i == 0 { " > " } else { "   " };
+                let slice = if i == cur_line && h_scroll > 0 {
+                    slice_display_window(l, h_scroll, avail_w)
+                } else {
+                    slice_display_window(l, 0, avail_w)
+                };
                 Line::from(vec![
                     Span::styled(prefix, if focused { BOLD } else { MUTED }),
-                    Span::styled((*l).to_owned(), INK),
+                    Span::styled(slice, INK),
                 ])
             })
             .collect();
         frame.render_widget(Paragraph::new(rendered), text_area);
         if focused {
             let cy = text_area.y + (cur_line.saturating_sub(skip)) as u16;
-            let cx = (text_area.x + 3 + cur_col as u16).min(text_area.x + text_area.width - 1);
+            let vis_col = cur_col.saturating_sub(h_scroll);
+            let cx = (text_area.x + 3 + vis_col as u16).min(text_area.x + text_area.width - 1);
             frame.set_cursor_position((cx, cy));
         }
     }
@@ -1435,15 +1455,7 @@ fn render_picker_modal(
     );
     render_hline(frame, chunks[1]);
 
-    let filtered: Vec<&PickerItem> = items
-        .iter()
-        .filter(|it| {
-            filter.is_empty()
-                || format!("{} {}", it.label, it.detail)
-                    .to_ascii_lowercase()
-                    .contains(&filter.to_ascii_lowercase())
-        })
-        .collect();
+    let filtered = filter_picker_items(items, filter);
 
     let sel = selected.min(filtered.len().saturating_sub(1));
     let max_rows = chunks[2].height as usize;
@@ -1769,6 +1781,37 @@ fn render_help_modal(frame: &mut Frame<'_>, area: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Extract a horizontal slice of `s` starting at display column `skip_cols` of at most `max_cols`.
+fn slice_display_window(s: &str, skip_cols: usize, max_cols: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut out = String::new();
+    let mut col = 0usize;
+    let mut taken = 0usize;
+    for ch in s.chars() {
+        let w = ch.width().unwrap_or(0);
+        if col + w <= skip_cols {
+            col += w;
+            continue;
+        }
+        if col < skip_cols {
+            // Wide char straddling left edge: skip it and pad 1 space.
+            col += w;
+            if taken < max_cols {
+                out.push(' ');
+                taken += 1;
+            }
+            continue;
+        }
+        if taken + w > max_cols {
+            break;
+        }
+        out.push(ch);
+        col += w;
+        taken += w;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1927,5 +1970,33 @@ mod tests {
         let buf = terminal.backend().buffer().clone();
         let text: String = buf.content().iter().map(|c| c.symbol()).collect();
         assert!(text.contains("/plan"));
+    }
+
+    #[test]
+    fn composer_scrolls_horizontally_and_picker_renders_fuzzy_matches() {
+        use crate::tui::state::PickerKind;
+
+        let backend = TestBackend::new(40, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut app = App::new("http://127.0.0.1:7878".into(), None, TuiArgs::default());
+        app.sidebar_open = false;
+
+        // Long single line (>40 cols) scrolls horizontally so tail stays visible.
+        app.composer
+            .set_text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaTAIL_VISIBLE".into());
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("TAIL_VISIBLE"));
+
+        // Fuzzy picker filter `cc` renders Claude Code identically to state selection.
+        app.open_picker(PickerKind::Agent);
+        if let Some(Modal::Picker { filter, .. }) = &mut app.modal {
+            *filter = "cc".into();
+        }
+        terminal.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Claude Code"));
     }
 }
