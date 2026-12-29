@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { HarnessUsage, UsageResponse, UsageWindow } from "../../bindings";
 import { api, errorMessage, isOffline } from "../../api/client";
-import { NEEDS_HUB, useHubLink } from "../../api/hub";
+import { NEEDS_HUB, onHubBack, useHubLink } from "../../api/hub";
 import { AgentLogo } from "../../components/AgentLogo";
 import { IconMonitor } from "../../components/icons";
 import { PageHeader } from "../../components/Layout";
@@ -49,6 +49,7 @@ export function UsageView() {
 
   useEffect(() => {
     void load(false);
+    return onHubBack(() => void load(false));
   }, [load]);
 
   // Keep reset countdowns and "updated X ago" fresh once a minute.

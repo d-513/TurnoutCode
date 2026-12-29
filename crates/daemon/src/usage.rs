@@ -1830,11 +1830,17 @@ pub(crate) fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
         0
     } else if rem.starts_with('+') || rem.starts_with('-') {
         let sign = if rem.starts_with('-') { -1 } else { 1 };
-        let tz = &rem[1..];
+        let tz = rem.get(1..)?;
         let (h, m) = if tz.len() >= 5 && tz.as_bytes().get(2) == Some(&b':') {
-            (tz[0..2].parse::<i64>().ok()?, tz[3..5].parse::<i64>().ok()?)
+            (
+                tz.get(0..2)?.parse::<i64>().ok()?,
+                tz.get(3..5)?.parse::<i64>().ok()?,
+            )
         } else if tz.len() >= 4 {
-            (tz[0..2].parse::<i64>().ok()?, tz[2..4].parse::<i64>().ok()?)
+            (
+                tz.get(0..2)?.parse::<i64>().ok()?,
+                tz.get(2..4)?.parse::<i64>().ok()?,
+            )
         } else {
             return None;
         };
@@ -1882,6 +1888,9 @@ mod tests {
             parse_rfc3339_ms("2027-01-01T00:00:00Z")
         );
         assert_eq!(parse_rfc3339_ms("not-a-date"), None);
+        // Non-ASCII bytes in timezone offset must return None without panicking.
+        assert_eq!(parse_rfc3339_ms("2026-06-06T20:00:00+éé:00"), None);
+        assert_eq!(parse_rfc3339_ms("2026-06-06T20:00:00-🚀00"), None);
     }
 
     #[test]

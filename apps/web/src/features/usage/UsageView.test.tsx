@@ -290,14 +290,21 @@ describe("UsageView", () => {
     await waitFor(() => expect(screen.getByText("No online nodes")).toBeTruthy());
   });
 
-  it("disables Refresh when offline while showing cached snapshot", async () => {
+  it("disables Refresh when offline while showing cached snapshot and reloads when Hub returns", async () => {
     markOffline();
-    vi.spyOn(api, "getUsage").mockResolvedValue({ ...sampleUsage, cached: true });
+    const spy = vi
+      .spyOn(api, "getUsage")
+      .mockResolvedValueOnce({ ...sampleUsage, cached: true })
+      .mockResolvedValueOnce({ ...sampleUsage, cached: false });
 
     render(<UsageView />);
     await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
     const btn = screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
+
+    markOnline();
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+    expect(btn.disabled).toBe(false);
   });
 
   it("places the Usage navigation entry next to the user in Layout and routes #/usage", () => {
