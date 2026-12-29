@@ -245,8 +245,11 @@ jobs:
           plutil -lint "${app}/Contents/Info.plist"
           codesign --verify --deep --strict "$app"
           "${app}/Contents/MacOS/turnout" --version
+          "${app}/Contents/MacOS/turnout" tui --help >/dev/null
           "${app}/Contents/MacOS/turnoutd" --version
           test -x "${app}/Contents/MacOS/turnout-desktop"
+          test -x dist/macos/turnout-darwin-arm64
+          ./dist/macos/turnout-darwin-arm64 --version
 
       - name: Render and syntax-check Homebrew Cask
         run: |
@@ -273,6 +276,8 @@ jobs:
           path: |
             dist/macos/*.dmg
             dist/macos/*.dmg.sha256
+            dist/macos/turnout-darwin-arm64
+            dist/macos/turnout-darwin-arm64.sha256
             dist/macos/turnout-code.rb
             dist/macos/metadata.env
             dist/macos/signing.env
@@ -338,6 +343,7 @@ jobs:
           ./target/release/turnout-hub --version
           ./target/release/turnoutd --version
           ./target/release/turnout --version
+          ./target/release/turnout tui --help >/dev/null
 
       - name: Package Linux assets
         run: |
@@ -381,6 +387,7 @@ jobs:
         run: |
           mkdir -p release-assets
           cp dist/release-macos-arm64/*.dmg release-assets/
+          cp dist/release-macos-arm64/turnout-darwin-arm64 release-assets/
           cp dist/release-macos-arm64/turnout-code.rb release-assets/
           cp dist/release-linux-amd64/* release-assets/
           cp dist/release-linux-arm64/* release-assets/
@@ -413,7 +420,8 @@ jobs:
 
           ### macOS (Apple Silicon / arm64)
           - **Signing:** ${signing_note}
-          - **Bundles:** \`Turnout Code.app\` + \`turnoutd\` + \`turnout\` CLI (\`${DMG_NAME}\`)
+          - **Bundles:** \`Turnout Code.app\` + \`turnoutd\` + \`turnout\` CLI & TUI (\`${DMG_NAME}\`)
+          - **Standalone CLI & TUI:** \`turnout-darwin-arm64\`
           \`\`\`sh
           brew tap ${tap_short}
           brew install --cask turnout-code
@@ -421,7 +429,7 @@ jobs:
 
           ### Linux (amd64 & arm64)
           - \`turnoutd-linux-{amd64,arm64}\` — standalone node daemon (also usable as guest binary in \`TURNOUT_GUEST_DAEMON_DIR\`)
-          - \`turnout-linux-{amd64,arm64}\` — standalone CLI
+          - \`turnout-linux-{amd64,arm64}\` — standalone CLI & interactive TUI (\`turnout\` / \`turnout tui\`)
           - \`turnout-hub-linux-{amd64,arm64}.tar.gz\` — \`turnout-hub\` + \`turnoutd\` + web UI
 
           ### Containers (GHCR, amd64 & arm64)

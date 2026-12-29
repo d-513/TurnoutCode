@@ -10,13 +10,14 @@ mod args;
 mod client;
 mod forward;
 mod output;
+mod tui;
 
 use anyhow::bail;
 use args::{
     AppsCmd, ArtifactsCmd, BlockCmd, BranchesCmd, Cli, Cmd, CodegraphCmd, CreateBlockArgs,
-    DeleteBranchesArgs, JoinTokenCmd, NodesCmd, ProjectsCmd,
+    DeleteBranchesArgs, JoinTokenCmd, NodesCmd, ProjectsCmd, TuiArgs,
 };
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use client::{HubClient, fill};
 use reqwest::Method;
 use serde::Serialize;
@@ -542,14 +543,47 @@ async fn block_action(c: &HubClient, id: BlockId, action: BlockAction) -> anyhow
     .await
 }
 
+fn should_launch_tui(cmd: &Option<Cmd>, json: bool, stdin_tty: bool, stdout_tty: bool) -> bool {
+    match cmd {
+        Some(Cmd::Tui(_)) => true,
+        None => !json && stdin_tty && stdout_tty,
+        Some(_) => false,
+    }
+}
+
 async fn run(cli: Cli) -> anyhow::Result<()> {
-    let c = HubClient::new(&cli.hub_url, cli.api_token.clone())?;
+    let (hub_url, api_token) =
+        tui::auth::resolve_connection(cli.hub_url.as_deref(), cli.api_token.as_deref());
+
+    if should_launch_tui(
+        &cli.cmd,
+        cli.json,
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+    ) {
+        let tui_args = match cli.cmd {
+            Some(Cmd::Tui(a)) => a,
+            _ => TuiArgs::default(),
+        };
+        return tui::run(hub_url, api_token, tui_args).await;
+    }
+
+    let Some(cmd) = cli.cmd else {
+        Cli::command().print_help()?;
+        eprintln!();
+        bail!(
+            "no subcommand provided (pass a subcommand, or run in an interactive terminal for the TUI)"
+        );
+    };
+
+    let c = HubClient::new(&hub_url, api_token)?;
     let json = cli.json;
     let now = output::now_ms();
-    match cli.cmd {
+    match cmd {
+        Cmd::Tui(_) => unreachable!("handled above"),
         Cmd::Status => {
             let h: HealthResponse = c.get(routes::HEALTH, &[]).await?;
-            emit(json, &h, |h| output::health(h, &cli.hub_url))?;
+            emit(json, &h, |h| output::health(h, &hub_url))?;
             if !h.ok {
                 bail!("hub reports not ok");
             }
@@ -923,8 +957,29 @@ mod tests {
         let c = parse(&["block", "answer", &BlockId::new().to_string(), "--decline"]);
         assert!(matches!(
             c.cmd,
-            Cmd::Block(BlockCmd::Answer { decline: true, .. })
+            Some(Cmd::Block(BlockCmd::Answer { decline: true, .. }))
         ));
+    }
+
+    #[test]
+    fn tui_invocation_and_tty_detection() {
+        let bare = parse(&[]);
+        assert!(bare.cmd.is_none());
+        assert!(should_launch_tui(&bare.cmd, false, true, true));
+        assert!(!should_launch_tui(&bare.cmd, false, false, true));
+        assert!(!should_launch_tui(&bare.cmd, true, true, true));
+
+        let bid = BlockId::new();
+        let explicit = parse(&["tui", "-p", "demo", "-b", "feat/x", "-c", &bid.to_string()]);
+        assert!(should_launch_tui(&explicit.cmd, false, false, false));
+        match explicit.cmd {
+            Some(Cmd::Tui(a)) => {
+                assert_eq!(a.project.as_deref(), Some("demo"));
+                assert_eq!(a.branch.as_deref(), Some("feat/x"));
+                assert_eq!(a.chat, Some(bid));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -936,8 +991,8 @@ mod tests {
     fn global_flags_anywhere() {
         let c = parse(&["nodes", "list", "--json", "--hub-url", "http://x:1"]);
         assert!(c.json);
-        assert_eq!(c.hub_url, "http://x:1");
-        assert!(matches!(c.cmd, Cmd::Nodes(NodesCmd::List)));
+        assert_eq!(c.hub_url.as_deref(), Some("http://x:1"));
+        assert!(matches!(c.cmd, Some(Cmd::Nodes(NodesCmd::List))));
         let c = parse(&["--api-token", "t", "status"]);
         assert_eq!(c.api_token.as_deref(), Some("t"));
         assert_eq!(
@@ -956,7 +1011,7 @@ mod tests {
             "https://github.com/o/r",
         ]);
         match c.cmd {
-            Cmd::Projects(ProjectsCmd::Create { name, origin, .. }) => {
+            Some(Cmd::Projects(ProjectsCmd::Create { name, origin, .. })) => {
                 assert_eq!(name, "demo");
                 assert_eq!(origin.as_deref(), Some("https://github.com/o/r"));
             }
@@ -965,7 +1020,7 @@ mod tests {
         let id = ProjectId::new();
         let c = parse(&["project", "rm", &id.to_string(), "-y"]);
         assert!(
-            matches!(c.cmd, Cmd::Projects(ProjectsCmd::Delete { project, yes: true }) if project == id)
+            matches!(c.cmd, Some(Cmd::Projects(ProjectsCmd::Delete { project, yes: true })) if project == id)
         );
         assert!(Cli::try_parse_from(["turnout", "projects", "get", "not-a-uuid"]).is_err());
     }
@@ -975,7 +1030,7 @@ mod tests {
         let p = ProjectId::new().to_string();
         let request = |args: &[&str]| {
             let c = parse(&[&["branches", "delete", &p], args].concat());
-            let Cmd::Branches(BranchesCmd::Delete(a)) = c.cmd else {
+            let Some(Cmd::Branches(BranchesCmd::Delete(a))) = c.cmd else {
                 panic!()
             };
             delete_branches_request(&a)
@@ -1018,7 +1073,7 @@ mod tests {
             "--depends-on",
             &format!("{dep2}:approve"),
         ]);
-        let Cmd::Block(BlockCmd::Create(a)) = c.cmd else {
+        let Some(Cmd::Block(BlockCmd::Create(a))) = c.cmd else {
             panic!()
         };
         let r = create_block_request(&a);
@@ -1043,7 +1098,7 @@ mod tests {
             "--branch",
             "b",
         ]);
-        let Cmd::Block(BlockCmd::Create(a)) = c.cmd else {
+        let Some(Cmd::Block(BlockCmd::Create(a))) = c.cmd else {
             panic!()
         };
         let r = create_block_request(&a);
@@ -1073,9 +1128,9 @@ mod tests {
     fn block_actions_serialize() {
         let id = BlockId::new();
         let c = parse(&["block", "approve", &id.to_string(), "--choice", "allow"]);
-        let Cmd::Block(BlockCmd::Approve {
+        let Some(Cmd::Block(BlockCmd::Approve {
             request_id, choice, ..
-        }) = c.cmd
+        })) = c.cmd
         else {
             panic!()
         };
@@ -1104,11 +1159,11 @@ mod tests {
         let c = parse(&["block", "logs", &id.to_string(), "-f", "--after-seq", "5"]);
         assert!(matches!(
             c.cmd,
-            Cmd::Block(BlockCmd::Logs {
+            Some(Cmd::Block(BlockCmd::Logs {
                 after_seq: 5,
                 follow: true,
                 ..
-            })
+            }))
         ));
 
         let src = Block {
@@ -1155,7 +1210,7 @@ mod tests {
     fn nodes_and_join_token() {
         let n = NodeId::new();
         let c = parse(&["node", "drain", &n.to_string()]);
-        assert!(matches!(c.cmd, Cmd::Nodes(NodesCmd::Drain { node }) if node == n));
+        assert!(matches!(c.cmd, Some(Cmd::Nodes(NodesCmd::Drain { node })) if node == n));
         assert_eq!(
             node_path(routes::NODE_DRAIN, n),
             format!("/nodes/{n}/drain")
@@ -1163,7 +1218,7 @@ mod tests {
         let c = parse(&["join-token", "create", "vm1", "--parent", &n.to_string()]);
         assert!(matches!(
             c.cmd,
-            Cmd::JoinToken(JoinTokenCmd::Create { parent: Some(p), .. }) if p == n
+            Some(Cmd::JoinToken(JoinTokenCmd::Create { parent: Some(p), .. })) if p == n
         ));
     }
 

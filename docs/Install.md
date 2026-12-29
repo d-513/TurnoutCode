@@ -77,7 +77,7 @@ register anything itself.
 ```nix
 imports = [ inputs.turnout.nixosModules.desktop ];
 programs.turnout-desktop = {
-  enable = true;                     # app, .desktop entry, icons, `turnout` CLI
+  enable = true;                     # app, .desktop entry, icons, `turnout` CLI & interactive TUI
   daemon = {
     enable = true;                   # systemd user service `turnoutd` for every user
     autostart = true;                # start at login; false = `systemctl --user start turnoutd`
@@ -116,7 +116,7 @@ Same options as the NixOS module; it installs into the user profile and writes `
 
 ## Without a module
 
-`nix run github:you/TurnoutCode#turnout-hub`, `#turnoutd`, `#turnout` (CLI), `#turnout-desktop`. A node daemon's own PATH decides which
+`nix run github:you/TurnoutCode#turnout-hub`, `#turnoutd`, `#turnout` (CLI & interactive TUI — run `turnout` in a terminal or `turnout tui`), `#turnout-desktop`. A node daemon's own PATH decides which
 agent CLIs it finds. The Hub gives sandboxes the `turnoutd` that sits next to it; that one is built for NixOS, so a sandbox without
 Nix needs `TURNOUT_GUEST_DAEMON_DIR` pointed at a generic Linux build.
 
@@ -124,8 +124,8 @@ Nix needs `TURNOUT_GUEST_DAEMON_DIR` pointed at a generic Linux build.
 
 Unified rolling builds from `main` are published by `.github/workflows/release.yml` as versioned GitHub Releases (`rolling-<version>`, pruning past the latest 10) with `SHA256SUMS.txt`:
 
-- **Linux (`amd64` & `arm64`):** standalone `turnoutd-linux-<arch>` (also directly usable as the generic Linux guest binary for a NixOS Hub's `TURNOUT_GUEST_DAEMON_DIR`), `turnout-linux-<arch>` CLI, and `turnout-hub-linux-<arch>.tar.gz` (`turnout-hub` + `turnoutd` + web UI).
-- **macOS Apple Silicon (`arm64`, macOS 13+):** `TurnoutCode-<version>-arm64.dmg` plus automatic updates to a Homebrew tap repository (`<owner>/homebrew-tap` by default):
+- **Linux (`amd64` & `arm64`):** standalone `turnoutd-linux-<arch>` (also directly usable as the generic Linux guest binary for a NixOS Hub's `TURNOUT_GUEST_DAEMON_DIR`), `turnout-linux-<arch>` CLI & interactive TUI, and `turnout-hub-linux-<arch>.tar.gz` (`turnout-hub` + `turnoutd` + web UI).
+- **macOS Apple Silicon (`arm64`, macOS 13+):** `TurnoutCode-<version>-arm64.dmg` (bundling `turnout-desktop`, `turnoutd`, and `turnout` CLI/TUI), standalone `turnout-darwin-arm64` CLI & TUI, plus automatic updates to a Homebrew tap repository (`<owner>/homebrew-tap` by default):
 
 ```sh
 brew tap d-513/tap
@@ -140,8 +140,8 @@ homebrew.casks = [ "d-513/tap/turnout-code" ];
 ```
 
 What it installs and how collisions are avoided:
-- **`/Applications/Turnout Code.app`** bundles `turnout-desktop` (with the web UI embedded), `turnoutd`, and `turnout` together inside `Contents/MacOS/` from the same commit (`TURNOUT_COMMIT`), so the app, daemon, CLI, and Tart VM guest staging never drift out of sync.
-- **No dependency collisions:** CI builds against Apple's system SDK only and verifies via `otool -L` that only `/System/Library/` and `/usr/lib/` are linked. The Cask links `turnout` and `turnoutd` onto `PATH` and declares no Homebrew formula dependencies (your Nix/Homebrew toolchain, agent CLIs, and language servers stay untouched).
+- **`/Applications/Turnout Code.app`** bundles `turnout-desktop` (with the web UI embedded), `turnoutd`, and `turnout` (CLI & interactive TUI) together inside `Contents/MacOS/` from the same commit (`TURNOUT_COMMIT`), so the app, daemon, CLI/TUI, and Tart VM guest staging never drift out of sync.
+- **No dependency collisions:** CI builds against Apple's system SDK only and verifies via `otool -L` that only `/System/Library/` and `/usr/lib/` are linked. The Cask links `turnout` (run `turnout` or `turnout tui` for the interactive TUI) and `turnoutd` onto `PATH` and declares no Homebrew formula dependencies (your Nix/Homebrew toolchain, agent CLIs, and language servers stay untouched). Standalone `turnout-darwin-arm64` and `turnout-linux-{amd64,arm64}` binaries are also attached to every release for headless/SSH machines without the desktop app.
 - **GUI `PATH`:** launching `Turnout Code.app` from Finder/Spotlight/Dock hydrates `PATH` from your login shell (plus Nix, Homebrew, `~/.local/bin`, and `~/.cargo/bin`) so agent CLIs, `tart`, `podman`, and language servers are found automatically.
 - **Upgrades:** every `main` build produces a monotonically ordered version (`0.1.0-<YYYYMMDD>.<run>-<sha>`) with a verified SHA-256, so plain `brew upgrade` (no `--greedy`) picks up new builds cleanly. Older rolling releases beyond the latest 10 are pruned automatically.
 

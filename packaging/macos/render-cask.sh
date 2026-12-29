@@ -63,8 +63,9 @@ if [ "$NOTARIZED" != "true" ]; then
     This rolling build is ad-hoc signed (not Apple-notarized), so Homebrew cleared
     com.apple.quarantine on Turnout Code.app after install.
 
-    `turnout` and `turnoutd` are linked on PATH from inside the app bundle so the
-    CLI, daemon, and desktop app always stay on the exact same build.
+    `turnout` (CLI & interactive TUI — run `turnout` or `turnout tui`) and `turnoutd`
+    are linked on PATH from inside the app bundle so the CLI/TUI, daemon, and desktop
+    app always stay on the exact same build.
     To run the node as a background LaunchAgent, run:
       turnoutd join <hub-url> --join-token <token>
   EOS
@@ -72,8 +73,9 @@ if [ "$NOTARIZED" != "true" ]; then
 else
   CAVEATS_BLOCK='
   caveats <<~EOS
-    `turnout` and `turnoutd` are linked on PATH from inside the app bundle so the
-    CLI, daemon, and desktop app always stay on the exact same build.
+    `turnout` (CLI & interactive TUI — run `turnout` or `turnout tui`) and `turnoutd`
+    are linked on PATH from inside the app bundle so the CLI/TUI, daemon, and desktop
+    app always stay on the exact same build.
     To run the node as a background LaunchAgent, run:
       turnoutd join <hub-url> --join-token <token>
   EOS

@@ -226,7 +226,7 @@ let
     pname = "turnout";
     bin = "turnout";
     path = [ pkgs.git ];
-    description = "Turnout Code command line";
+    description = "Turnout Code CLI and interactive TUI";
   };
 
   # Tauri v2 desktop app: the web UI is compiled into the binary (frontendDist = apps/web/dist).

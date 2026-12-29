@@ -64,6 +64,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 dotenvy = "0.15"
 clap = { version = "4", features = ["derive", "env", "string"] }
 
+# --- TUI (`turnout` CLI) ---
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+crossterm = { version = "0.28", features = ["event-stream"] }
+unicode-width = "0.2"
+
 # --- networking ---
 iroh = "1"
 axum = { version = "0.8", features = ["ws", "macros"] }
