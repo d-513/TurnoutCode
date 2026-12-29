@@ -45,6 +45,7 @@ pub mod lsp;
 pub mod media;
 pub mod model;
 pub mod models;
+pub mod oauth;
 pub mod plans;
 pub mod ports;
 pub mod questions;
@@ -318,6 +319,12 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<users::ChangePasswordRequest>()
         .register_mut::<users::CreateUserRequest>()
         .register_mut::<users::UpdateUserRequest>();
+    // oauth / mcp
+    t.register_mut::<oauth::OAuthConsentScope>()
+        .register_mut::<oauth::OAuthConsentInfo>()
+        .register_mut::<oauth::OAuthDecisionRequest>()
+        .register_mut::<oauth::OAuthDecisionResponse>()
+        .register_mut::<oauth::OAuthGrant>();
     // voice
     t.register_mut::<voice::VoiceProvider>()
         .register_mut::<voice::VoiceProviderInfo>()

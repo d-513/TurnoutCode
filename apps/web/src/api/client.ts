@@ -100,6 +100,10 @@ import type {
   Node,
   NodeLink,
   NodeId,
+  OAuthConsentInfo,
+  OAuthDecisionRequest,
+  OAuthDecisionResponse,
+  OAuthGrant,
   Page,
   PrAction,
   Project,
@@ -326,6 +330,12 @@ export const api = {
   listAuthTokens: () => request<UserToken[]>("GET", "/auth/tokens"),
   createAuthToken: (req: CreateUserTokenRequest) => request<CreateUserTokenResponse>("POST", "/auth/tokens", req),
   deleteAuthToken: (id: UserTokenId) => request<void>("DELETE", `/auth/tokens/${enc(id)}`),
+  oauthAuthorizeInfo: (params: Record<string, string | undefined>) =>
+    request<OAuthConsentInfo>("GET", `/oauth/authorize/info${query(params)}`),
+  oauthAuthorizeDecision: (req: OAuthDecisionRequest) =>
+    request<OAuthDecisionResponse>("POST", "/oauth/authorize/decision", req),
+  listOAuthGrants: () => request<OAuthGrant[]>("GET", "/oauth/grants"),
+  revokeOAuthGrant: (id: string) => request<void>("DELETE", `/oauth/grants/${enc(id)}`),
 
   listUsers: () => request<User[]>("GET", "/users"),
   createUser: (req: CreateUserRequest) => request<User>("POST", "/users", req),

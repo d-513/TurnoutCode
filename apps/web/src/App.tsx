@@ -9,6 +9,7 @@ import { Layout } from "./components/Layout";
 import { Toasts } from "./components/Toasts";
 import { BareTitleBar } from "./components/WindowChrome";
 import { Login } from "./features/auth/Login";
+import { OAuthAuthorize } from "./features/auth/OAuthAuthorize";
 import { ProjectsView } from "./features/projects/ProjectsView";
 import { NewChatView } from "./features/graph/NewChatView";
 import { ProjectView } from "./features/graph/ProjectView";
@@ -55,7 +56,16 @@ export function App() {
 function Authed() {
   const route = useRoute();
   const authed = useApp((s) => !!s.token || !!s.currentUser);
-  useEffect(() => (authed ? startRealtime() : undefined), [authed]);
+  useEffect(() => (authed && route.name !== "oauth-authorize" ? startRealtime() : undefined), [authed, route.name]);
+
+  if (route.name === "oauth-authorize") {
+    return (
+      <>
+        <BareTitleBar />
+        <OAuthAuthorize params={route.params} />
+      </>
+    );
+  }
 
   return (
     <Layout route={route}>

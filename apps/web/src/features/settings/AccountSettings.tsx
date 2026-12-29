@@ -1,8 +1,8 @@
 // Settings → Account (`#/settings/account`): profile summary, password change, personal API tokens, and sign out.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import type { AuthMethods, CreateUserTokenResponse, User, UserToken } from "../../bindings";
+import type { AuthMethods, CreateUserTokenResponse, OAuthGrant, User, UserToken } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
-import { NEEDS_HUB, onHubBack, useHubLink } from "../../api/hub";
+import { hubUrl, NEEDS_HUB, onHubBack, useHubLink } from "../../api/hub";
 import { Button, CopyButton, EmptyState, ErrorLine, Modal } from "../../components/ui";
 import { Field, FieldRow, FormActions, NumberInput, SecretInput, TextField } from "../../components/form";
 import { relativeTime } from "../../lib/format";
@@ -17,6 +17,7 @@ export function AccountSettings() {
   const [user, setUser] = useState<User | null>(storeUser);
   const [methods, setMethods] = useState<AuthMethods | null>(null);
   const [tokens, setTokens] = useState<UserToken[] | null>(null);
+  const [grants, setGrants] = useState<OAuthGrant[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
 
@@ -26,12 +27,14 @@ export function AccountSettings() {
       api.authMe(),
       api.listAuthTokens(),
       api.authMethods().catch(() => null),
+      api.listOAuthGrants().catch(() => [] as OAuthGrant[]),
     ]).then(
-      ([me, toks, meth]) => {
+      ([me, toks, meth, oauthGrants]) => {
         setUser(me);
         appStore.set((s) => ({ ...s, currentUser: me }));
         setTokens(toks);
         setMethods(meth);
+        setGrants(oauthGrants);
       },
       (e) => setLoadError(errorMessage(e)),
     );
@@ -76,6 +79,7 @@ export function AccountSettings() {
 
           <PasswordSection user={user} passwordEnabled={methods ? methods.password : true} offline={offline} onChanged={load} />
           <TokensSection tokens={tokens} offline={offline} onChanged={load} />
+          <McpOAuthSection grants={grants} offline={offline} onChanged={load} />
         </>
       )}
 
@@ -390,6 +394,94 @@ function TokensSection({
           </form>
         </Modal>
       ) : null}
+    </Group>
+  );
+}
+
+function McpOAuthSection({
+  grants,
+  offline,
+  onChanged,
+}: {
+  grants: OAuthGrant[] | null;
+  offline: boolean;
+  onChanged: () => void;
+}) {
+  const [revoking, setRevoking] = useState<string | null>(null);
+  const mcpUrl = (() => {
+    const raw = hubUrl("/mcp");
+    if (raw.startsWith("http://") || raw.startsWith("https://")) return raw;
+    try {
+      return new URL(raw, window.location.origin).toString();
+    } catch {
+      return raw;
+    }
+  })();
+
+  async function revoke(g: OAuthGrant) {
+    setRevoking(g.id);
+    try {
+      await api.revokeOAuthGrant(g.id);
+      notify("info", `Revoked MCP access for “${g.client_name}”`);
+      onChanged();
+    } catch (err) {
+      notify("error", `Couldn't revoke client: ${errorMessage(err)}`);
+    } finally {
+      setRevoking(null);
+    }
+  }
+
+  return (
+    <Group
+      id="account.mcp"
+      title="MCP server & connected apps"
+      description="Connect external agents (Claude Desktop, Claude Code, Cursor, Antigravity, Codex) to this Hub over Streamable HTTP MCP with OAuth 2.1."
+    >
+      <div className="py-3.5">
+        <div className="text-xs font-medium text-muted">MCP endpoint URL</div>
+        <div className="mt-1.5 flex items-center gap-2 rounded-md border border-line bg-bg px-3 py-2">
+          <code data-testid="mcp-endpoint-url" className="min-w-0 flex-1 break-all font-mono text-xs text-fg">
+            {mcpUrl}
+          </code>
+          <CopyButton text={mcpUrl} />
+        </div>
+      </div>
+
+      {grants === null ? (
+        <p className="py-4 text-xs text-muted">Loading connected MCP apps…</p>
+      ) : grants.length === 0 ? (
+        <div className="py-5">
+          <EmptyState
+            title="No connected MCP apps"
+            description="Point an external MCP client at the endpoint URL above to authorize it via OAuth."
+          />
+        </div>
+      ) : (
+        grants.map((g) => (
+          <div key={g.id} className="flex flex-wrap items-center gap-3 py-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium text-fg">{g.client_name}</span>
+                <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-muted">{g.scope}</span>
+              </div>
+              <div className="mt-0.5 text-xs text-muted">
+                Authorized {relativeTime(g.created_at)}
+                {g.last_used_at ? ` · Last used ${relativeTime(g.last_used_at)}` : " · Never used"}
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={offline || revoking === g.id}
+              busy={revoking === g.id}
+              title={offline ? NEEDS_HUB : undefined}
+              onClick={() => void revoke(g)}
+            >
+              Revoke
+            </Button>
+          </div>
+        ))
+      )}
     </Group>
   );
 }

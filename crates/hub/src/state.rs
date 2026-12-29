@@ -83,6 +83,8 @@ pub struct AppState {
     pub dashboards: crate::dashboards::Dashboards,
     /// OIDC discovery/JWKS cache + in-memory single-use auth states.
     pub oidc: OidcRuntime,
+    /// In-memory Streamable HTTP MCP sessions served at `/mcp`.
+    pub mcp: crate::mcp::McpSessions,
     /// Native opt-in Code Graph per project (`<data_dir>/codegraph/<project_id>.db`).
     pub codegraph: crate::codegraph::CodeGraph,
     /// Lightweight owner lookup cache for hot-path event scoping.
@@ -119,6 +121,7 @@ impl AppState {
             terminals: Default::default(),
             dashboards,
             oidc: OidcRuntime::new(),
+            mcp: crate::mcp::McpSessions::new(),
             codegraph,
             owners: Default::default(),
         }
