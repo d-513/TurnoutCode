@@ -3,7 +3,7 @@
 
 use super::{
     Check, CheckState, Conditional, Forge, NewPull, Pull, RepoRef, ReviewComment, ReviewThread,
-    http::{Http, encode},
+    http::{Http, encode, join_etags, non_empty, split_etags},
 };
 use serde::Deserialize;
 use turnout_protocol::model::{ForgeKind, PrState};
@@ -75,15 +75,62 @@ struct WireStatus {
     allow_failure: bool,
     target_url: Option<String>,
     description: Option<String>,
+    started_at: Option<String>,
+    finished_at: Option<String>,
+    created_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WirePipeline {
+    id: i64,
+    status: String,
+    web_url: Option<String>,
+    source: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
 }
 
 fn check_state(status: &str, allow_failure: bool) -> CheckState {
     match status {
         "success" => CheckState::Passed,
         "failed" if allow_failure => CheckState::Neutral,
-        "failed" | "canceled" => CheckState::Failed,
+        "failed" => CheckState::Failed,
+        "canceled" | "cancelled" => CheckState::Cancelled,
+        "running" => CheckState::Running,
         "skipped" | "manual" => CheckState::Neutral,
         _ => CheckState::Pending,
+    }
+}
+
+fn wire_status_to_check(s: WireStatus) -> Check {
+    Check {
+        id: s.id,
+        state: check_state(&s.status, s.allow_failure),
+        result: s.status,
+        name: s.name,
+        url: non_empty(s.target_url),
+        title: non_empty(s.description),
+        summary: None,
+        started_at: non_empty(s.started_at).or_else(|| non_empty(s.created_at)),
+        finished_at: non_empty(s.finished_at),
+    }
+}
+
+fn wire_pipeline_to_check(p: WirePipeline) -> Check {
+    let state = check_state(&p.status, false);
+    let finished_at = (!matches!(state, CheckState::Pending | CheckState::Running))
+        .then_some(non_empty(p.updated_at))
+        .flatten();
+    Check {
+        id: p.id,
+        state,
+        result: p.status,
+        name: format!("Pipeline #{}", p.id),
+        url: non_empty(p.web_url),
+        title: non_empty(p.source),
+        summary: None,
+        started_at: non_empty(p.created_at),
+        finished_at,
     }
 }
 
@@ -156,27 +203,80 @@ impl Forge for Gitlab {
         etag: Option<&str>,
     ) -> anyhow::Result<Conditional<Vec<Check>>> {
         // The latest status per job name; a CI job's status id is the job id.
-        let path = format!(
+        let statuses_path = format!(
             "{}/repository/commits/{sha}/statuses?per_page=100",
             project(repo)
         );
-        Ok(self
+        let pipelines_path = format!("{}/pipelines?sha={sha}&per_page=20", project(repo));
+        let (statuses_tag, pipelines_tag) = split_etags(etag);
+
+        let statuses_res = self
             .http
-            .conditional::<Vec<WireStatus>>(&path, etag)
-            .await?
-            .map(|v| {
-                v.into_iter()
-                    .map(|s| Check {
-                        id: s.id,
-                        state: check_state(&s.status, s.allow_failure),
-                        result: s.status,
-                        name: s.name,
-                        url: s.target_url,
-                        title: s.description,
-                        summary: None,
-                    })
-                    .collect()
-            }))
+            .conditional::<Vec<WireStatus>>(&statuses_path, statuses_tag)
+            .await?;
+        let pipelines_res = match self
+            .http
+            .conditional::<Vec<WirePipeline>>(&pipelines_path, pipelines_tag)
+            .await
+        {
+            Ok(r) => Some(r),
+            Err(e) => {
+                tracing::debug!(%repo, sha, error = %e, "GitLab pipelines query unavailable");
+                None
+            }
+        };
+
+        if matches!(statuses_res, Conditional::NotModified)
+            && matches!(pipelines_res, None | Some(Conditional::NotModified))
+        {
+            return Ok(Conditional::NotModified);
+        }
+
+        let (statuses_etag, statuses) = match statuses_res {
+            Conditional::Modified { etag, value } => (etag, value),
+            Conditional::NotModified => {
+                match self
+                    .http
+                    .conditional::<Vec<WireStatus>>(&statuses_path, None)
+                    .await?
+                {
+                    Conditional::Modified { etag, value } => (etag, value),
+                    Conditional::NotModified => (statuses_tag.map(str::to_owned), vec![]),
+                }
+            }
+        };
+        let (pipelines_etag, pipelines) = match pipelines_res {
+            Some(Conditional::Modified { etag, value }) => (etag, value),
+            Some(Conditional::NotModified) => {
+                match self
+                    .http
+                    .conditional::<Vec<WirePipeline>>(&pipelines_path, None)
+                    .await
+                {
+                    Ok(Conditional::Modified { etag, value }) => (etag, value),
+                    _ => (pipelines_tag.map(str::to_owned), vec![]),
+                }
+            }
+            None => (None, vec![]),
+        };
+
+        let mut out: Vec<Check> = statuses.into_iter().map(wire_status_to_check).collect();
+        if out.is_empty() {
+            out.extend(pipelines.into_iter().map(wire_pipeline_to_check));
+        } else if let Some(latest) = pipelines.into_iter().next() {
+            let p_check = wire_pipeline_to_check(latest);
+            if matches!(p_check.state, CheckState::Failed | CheckState::Cancelled)
+                && !out
+                    .iter()
+                    .any(|c| matches!(c.state, CheckState::Failed | CheckState::Cancelled))
+            {
+                out.push(p_check);
+            }
+        }
+        Ok(Conditional::Modified {
+            etag: join_etags(statuses_etag, pipelines_etag),
+            value: out,
+        })
     }
 
     async fn list_branches(

@@ -100,7 +100,7 @@ async fn a_place_has_numbered_terminals_with_their_own_ports_in_the_folder() {
     let out = talk(
         &f.terms,
         one.id,
-        "echo \"at=$(pwd) port=$PORT owner=$TURNOUT_CHAT_ID\"; echo done-$((1+1))\n",
+        "echo \"at=$(pwd) port=$TURNOUT_PORT_RANGE_START owner=$TURNOUT_CHAT_ID\"; echo done-$((1+1))\n",
         "done-2",
     )
     .await;
@@ -120,7 +120,7 @@ async fn a_place_has_numbered_terminals_with_their_own_ports_in_the_folder() {
     let out2 = talk(
         &f.terms,
         two.id,
-        "echo \"port=$PORT \"; echo ok-$((2+2))\n",
+        "echo \"port=$TURNOUT_PORT_RANGE_START \"; echo ok-$((2+2))\n",
         "ok-4",
     )
     .await;

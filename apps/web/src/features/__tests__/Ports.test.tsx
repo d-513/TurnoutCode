@@ -75,8 +75,11 @@ describe("ChatPorts", () => {
     await userEvent.click(plug("nothing listens"));
     expect(screen.getByText(":20010–20019")).toBeTruthy();
     expect(screen.getByText("Nothing listens yet.")).toBeTruthy();
-    expect(screen.getByText("API_PORT").nextSibling?.textContent).toBe("20011");
+    expect(screen.getByText("TURNOUT_PORT_RANGE_START").nextSibling?.textContent).toBe("20010");
     expect(screen.getByText("TURNOUT_PORT_RANGE_END").nextSibling?.textContent).toBe("20019");
+    expect(screen.queryByText("PORT")).toBeNull();
+    expect(screen.queryByText("API_PORT")).toBeNull();
+    expect(screen.queryByText("DB_PORT")).toBeNull();
   });
 
   it("opens a web port through the Hub's preview and copies the forward command for the others", async () => {

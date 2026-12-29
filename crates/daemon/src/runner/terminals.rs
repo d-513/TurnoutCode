@@ -8,7 +8,7 @@
 //! into the terminal, and the user's shell in a PTY ([`super::pty`]).
 //!
 //! A terminal is owned like a chat is, by its id ([`TerminalId::owner`]): it has a port block of its
-//! own (`$PORT`, …, `TURNOUT_CHAT_ID`) and its shell's process group, so what listens in it is found
+//! own (`$TURNOUT_PORT_RANGE_START`–`$TURNOUT_PORT_RANGE_END`, `TURNOUT_CHAT_ID`) and its shell's process group, so what listens in it is found
 //! by the scan and reported as the owner's `DaemonEvent::Ports`, and stopping it stops all of that
 //! ([`super::ports::Ports::leave`]). Its output is a ring replayed to every new attachment.
 //!

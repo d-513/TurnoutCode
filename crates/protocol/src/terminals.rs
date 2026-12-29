@@ -8,7 +8,7 @@
 //! `setup_cmd` (shown in the terminal while it waits), then starts the user's shell there.
 //!
 //! On the node a terminal is owned like a chat is ([`TerminalId::owner`]): it has its own port block
-//! (`$PORT`, …) and process group, so what listens in it is found and reported as its ports, can be
+//! (`$TURNOUT_PORT_RANGE_START`–`$TURNOUT_PORT_RANGE_END`) and process group, so what listens in it is found and reported as its ports, can be
 //! stopped, and is reached through previews. Its output is kept in a ring (`TURNOUT_PTY_RING_BYTES`)
 //! that is replayed whenever somebody attaches (`StreamHeader::Pty`). Terminals live in memory: a
 //! shell ends with its daemon, and when its branch leaves the node.

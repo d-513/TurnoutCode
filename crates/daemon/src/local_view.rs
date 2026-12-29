@@ -743,6 +743,7 @@ async fn commits(dir: &Path, branch: &str, limit: u32) -> anyhow::Result<LaneCom
                 author: f.next()?.to_owned(),
                 subject: f.next()?.to_owned(),
                 at: f.next()?.trim().parse::<i64>().unwrap_or(0) * 1000,
+                ci: None,
             })
         })
         .collect();

@@ -1,6 +1,9 @@
 //! The sync against a scripted forge, and each HTTP client against a fake host.
 
-use super::{sync::aggregate_ci, *};
+use super::{
+    sync::{CommitCiTracker, aggregate_ci, aggregate_commit_ci, sync_commits_ci},
+    *,
+};
 use crate::forge::sync::SyncReport;
 use axum::{
     body::Bytes,
@@ -13,8 +16,10 @@ use std::{
     sync::{Arc, Mutex as StdMutex},
 };
 use turnout_protocol::{
+    api::CommitCiState,
     ids::ProjectId,
     model::{CiStatus, ForgeKind, PrState},
+    now_ms,
 };
 
 // ---- scripted forge ---------------------------------------------------------------------
@@ -145,6 +150,8 @@ fn check(id: i64, state: CheckState, result: &str) -> Check {
         url: None,
         title: Some("Tests failed".into()),
         summary: None,
+        started_at: None,
+        finished_at: None,
     }
 }
 
@@ -260,6 +267,7 @@ async fn etags_and_pr_ci_sync() {
         SyncReport {
             pulls_not_modified: true,
             updated_prs: vec![],
+            updated_commit_ci: vec![],
             branches_changed: false
         }
     );
@@ -546,8 +554,8 @@ async fn gitea_over_http() {
             "GET",
             "/api/v1/repos/o/r/commits/def456/status".into(),
             json!({"state": "failure", "statuses": [
-                {"id": 7, "status": "failure", "context": "ci / test", "target_url": "https://codeberg.org/o/r/actions/runs/1/jobs/0", "description": "Failing after 3s"},
-                {"id": 8, "status": "success", "context": "ci / lint"},
+                {"id": 7, "status": "failure", "context": "ci / test", "target_url": "https://codeberg.org/o/r/actions/runs/1/jobs/0", "description": "Failing after 3s", "created_at": "2026-12-01T12:00:00Z", "updated_at": "2026-12-01T12:00:03Z"},
+                {"id": 8, "status": "success", "context": "ci / lint", "created_at": "2026-12-01T12:00:00Z", "updated_at": "2026-12-01T12:00:02Z"},
             ]}),
         ),
         (
@@ -620,9 +628,16 @@ async fn github_over_http() {
             "GET",
             "/api/v3/repos/o/r/commits/s1/check-runs?per_page=100".into(),
             json!({"check_runs": [
-                {"id": 1, "name": "a", "status": "completed", "conclusion": "success"},
+                {"id": 1, "name": "a", "status": "completed", "conclusion": "success", "html_url": "https://gh.example/1", "started_at": "2026-12-01T10:00:00Z", "completed_at": "2026-12-01T10:01:30Z"},
                 {"id": 2, "name": "b", "status": "completed", "conclusion": "skipped"},
-                {"id": 3, "name": "c", "status": "in_progress", "conclusion": null},
+                {"id": 3, "name": "c", "status": "in_progress", "conclusion": null, "started_at": "2026-12-01T10:02:00Z"},
+            ]}),
+        ),
+        (
+            "GET",
+            "/api/v3/repos/o/r/commits/s1/status".into(),
+            json!({"state": "success", "statuses": [
+                {"id": 99, "context": "deploy/vercel", "state": "success", "target_url": "https://vercel.example/1", "description": "Preview ready", "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:45Z"},
             ]}),
         ),
     ])
@@ -631,10 +646,147 @@ async fn github_over_http() {
     let gh = client(ForgeKind::Github, &base, "ghp").unwrap();
     assert_eq!(gh.whoami().await.unwrap(), "octo");
     assert_eq!(header(&seen, 0, "authorization"), "Bearer ghp");
-    let Conditional::Modified { value, .. } = gh.checks(&repo(), "s1", None).await.unwrap() else {
+    let Conditional::Modified { etag, value } = gh.checks(&repo(), "s1", None).await.unwrap()
+    else {
         panic!("modified")
     };
+    assert_eq!(value.len(), 4);
     assert_eq!(aggregate_ci(&value), Some(CiStatus::Pending));
+    let ci = aggregate_commit_ci(&value, 1234).unwrap();
+    assert_eq!(ci.state, CommitCiState::Running);
+    // Running check sorts before passed and neutral.
+    assert_eq!(ci.checks[0].name, "c");
+    assert_eq!(ci.checks[0].state, CommitCiState::Running);
+    assert!(ci.checks.iter().any(|c| c.name == "deploy/vercel"
+        && c.state == CommitCiState::Passed
+        && c.url.as_deref() == Some("https://vercel.example/1")
+        && c.started_at.as_deref() == Some("2026-12-01T10:00:00Z")
+        && c.finished_at.as_deref() == Some("2026-12-01T10:00:45Z")));
+    // Unchanged body on both endpoints yields NotModified with the composite ETag.
+    assert_eq!(
+        gh.checks(&repo(), "s1", etag.as_deref()).await.unwrap(),
+        Conditional::NotModified
+    );
+}
+
+#[tokio::test]
+async fn gitlab_pipelines_fallback_and_timestamps() {
+    let p = "/api/v4/projects/group%2Frepo";
+    let (base, _) = fake_host(vec![
+        (
+            "GET",
+            format!("{p}/repository/commits/pipe1/statuses?per_page=100"),
+            json!([]),
+        ),
+        (
+            "GET",
+            format!("{p}/pipelines?sha=pipe1&per_page=20"),
+            json!([
+                {"id": 77, "status": "running", "web_url": "https://gl.example/group/repo/-/pipelines/77", "source": "push", "created_at": "2026-12-01T11:00:00Z", "updated_at": "2026-12-01T11:01:00Z"},
+            ]),
+        ),
+    ])
+    .await;
+    let gl = client(ForgeKind::Gitlab, &base, "tok").unwrap();
+    let repo = RepoRef {
+        path: "group/repo".into(),
+    };
+    let Conditional::Modified { etag, value } = gl.checks(&repo, "pipe1", None).await.unwrap()
+    else {
+        panic!("modified")
+    };
+    assert_eq!(value.len(), 1);
+    assert_eq!(value[0].name, "Pipeline #77");
+    assert_eq!(value[0].state, CheckState::Running);
+    assert_eq!(
+        value[0].url.as_deref(),
+        Some("https://gl.example/group/repo/-/pipelines/77")
+    );
+    assert_eq!(value[0].started_at.as_deref(), Some("2026-12-01T11:00:00Z"));
+    assert_eq!(value[0].finished_at, None);
+    assert_eq!(
+        gl.checks(&repo, "pipe1", etag.as_deref()).await.unwrap(),
+        Conditional::NotModified
+    );
+}
+
+#[tokio::test]
+async fn commit_ci_persistence_and_ttl() {
+    let (db, pid) = db_with_project("https://github.com/o/r.git").await;
+    let mock = Mock::default();
+    mock.checks.lock().unwrap().insert(
+        "sha-pass".into(),
+        (
+            "e1".into(),
+            vec![
+                check(1, CheckState::Passed, "success"),
+                check(2, CheckState::Neutral, "skipped"),
+            ],
+        ),
+    );
+    mock.checks.lock().unwrap().insert(
+        "sha-run".into(),
+        (
+            "e2".into(),
+            vec![
+                check(3, CheckState::Passed, "success"),
+                check(4, CheckState::Running, "in_progress"),
+            ],
+        ),
+    );
+    let tracker = CommitCiTracker::default();
+    let now = now_ms();
+    let commits = vec![
+        ("sha-pass".into(), now - 10_000),
+        ("sha-run".into(), now - 5_000),
+        ("sha-empty".into(), now - 1_000),
+    ];
+
+    // First sync fetches all three, persists them, and returns updates for the two with checks.
+    let updates = sync_commits_ci(&db, &tracker, pid, &mock, &repo(), &commits, false).await;
+    assert_eq!(updates.len(), 2);
+    let by_sha: HashMap<_, _> = updates.into_iter().map(|u| (u.sha, u.ci)).collect();
+    assert_eq!(by_sha["sha-pass"].state, CommitCiState::Passed);
+    assert_eq!(by_sha["sha-run"].state, CommitCiState::Running);
+
+    let cached = crate::db::commit_ci::get_for_shas(
+        &db,
+        pid,
+        &["sha-pass".into(), "sha-run".into(), "sha-empty".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cached["sha-pass"].ci.as_ref().map(|c| c.state),
+        Some(CommitCiState::Passed)
+    );
+    assert!(
+        cached["sha-empty"].ci.is_none(),
+        "empty checks stored as none"
+    );
+    mock.take_calls();
+
+    // Immediate second sync skips all three due to TTL (zero forge API calls).
+    let updates2 = sync_commits_ci(&db, &tracker, pid, &mock, &repo(), &commits, false).await;
+    assert!(updates2.is_empty());
+    assert!(mock.take_calls().is_empty());
+
+    // Forced sync re-checks with ETags; when sha-run fails, it updates DB and emits an update.
+    mock.checks.lock().unwrap().insert(
+        "sha-run".into(),
+        (
+            "e3".into(),
+            vec![
+                check(3, CheckState::Passed, "success"),
+                check(4, CheckState::Failed, "failure"),
+            ],
+        ),
+    );
+    let updates3 = sync_commits_ci(&db, &tracker, pid, &mock, &repo(), &commits, true).await;
+    assert_eq!(updates3.len(), 1);
+    assert_eq!(updates3[0].sha, "sha-run");
+    assert_eq!(updates3[0].ci.state, CommitCiState::Failed);
+    assert_eq!(updates3[0].ci.checks[0].name, "job-4");
 }
 
 #[test]

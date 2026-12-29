@@ -4,7 +4,7 @@
 //!
 //! A run is owned like a chat is, by an id ([`RunId::owner`]) that has a port block
 //! ([`super::ports::Ports`]) and process groups ([`super::procs::Groups`]): its command gets
-//! `$PORT`, `$API_PORT` … of its own, and what listens for it is found by the same scan and
+//! `$TURNOUT_PORT_RANGE_START`–`$TURNOUT_PORT_RANGE_END` of its own, and what listens for it is found by the same scan and
 //! reported as the owner's [`DaemonEvent::Ports`]. It starts in the folder's Nix environment
 //! ([`super::nixenv`]), after the repo's `setup_cmd` has run in that folder once, with stdout and
 //! stderr as one stream. The end of that stream is kept ([`Ring`]) and sent to the Hub as it
@@ -731,7 +731,7 @@ fn whole_chars(buf: &mut Vec<u8>) -> String {
 /// What agents are told about the tools.
 pub const INSTRUCTIONS: &str = "The branch's `.turnout.toml` may list commands (`[[commands]]`: a dev \
 server, a database, a one-off task). `apps` lists them with what runs; `app_start` runs one in the \
-background in this branch's folder, with ports of its own (`$PORT` …), `app_logs` reads what it wrote and \
+background in this branch's folder, with ports of its own (`$TURNOUT_PORT_RANGE_START`–`$TURNOUT_PORT_RANGE_END`), `app_logs` reads what it wrote and \
 `app_stop` stops it. The user sees them on the Application page. Use these for servers you start instead \
 of backgrounding them in a shell.";
 
@@ -754,7 +754,7 @@ pub fn definitions() -> Vec<serde_json::Value> {
         },
         {
             "name": "app_start",
-            "description": "Run a command of .turnout.toml in the background in this branch's folder, in the folder's Nix environment, with its own ports ($PORT, $API_PORT …). Returns when it is started, not when it is ready: read `app_logs` for that. Fails if it runs already (use `restart`). It keeps running after your turn until `app_stop` or the user stops it, and the user sees it on the Application page.",
+            "description": "Run a command of .turnout.toml in the background in this branch's folder, in the folder's Nix environment, with its own ports ($TURNOUT_PORT_RANGE_START-$TURNOUT_PORT_RANGE_END). Returns when it is started, not when it is ready: read `app_logs` for that. Fails if it runs already (use `restart`). It keeps running after your turn until `app_stop` or the user stops it, and the user sees it on the Application page.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -836,8 +836,8 @@ pub fn describe(run: &AppRun, ports: Option<&turnout_protocol::ports::ChatPorts>
     }
     if let Some(p) = ports {
         out.push_str(&format!(
-            "; its ports {}-{} ($PORT = {})",
-            p.start, p.end, p.start
+            "; its ports {}-{} ($TURNOUT_PORT_RANGE_START = {}, $TURNOUT_PORT_RANGE_END = {})",
+            p.start, p.end, p.start, p.end
         ));
         for o in &p.open {
             out.push_str(&format!("; listening on :{} ({}", o.port, o.process));
@@ -972,7 +972,7 @@ impl Runner {
                     ""
                 };
                 Ok(format!(
-                    "Started \"{n}\" (`{}`). It is starting in the background: read `app_logs` to see it come up. Its ports are $PORT and the others of its own block.{gui_note}",
+                    "Started \"{n}\" (`{}`). It is starting in the background: read `app_logs` to see it come up. Its ports are $TURNOUT_PORT_RANGE_START-$TURNOUT_PORT_RANGE_END.{gui_note}",
                     run.line
                 ))
             }

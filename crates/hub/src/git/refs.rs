@@ -273,6 +273,7 @@ impl RepoStore {
                 author: c.author,
                 subject: c.subject,
                 at: c.committed_at,
+                ci: None,
             });
         }
         Ok((commits, false))

@@ -2,7 +2,7 @@
 
 use super::{
     Check, CheckState, Conditional, Forge, NewPull, Pull, RepoRef, ReviewComment, ReviewThread,
-    http::Http,
+    http::{Http, join_etags, non_empty, split_etags},
 };
 use serde::Deserialize;
 use turnout_protocol::model::{ForgeKind, PrState};
@@ -102,12 +102,30 @@ struct WireCheck {
     status: String,
     conclusion: Option<String>,
     html_url: Option<String>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
     output: Option<WireCheckOutput>,
 }
 #[derive(Deserialize)]
 struct WireCheckOutput {
     title: Option<String>,
     summary: Option<String>,
+}
+#[derive(Deserialize)]
+struct WireCommitStatus {
+    #[serde(default)]
+    statuses: Vec<WireLegacyStatus>,
+}
+#[derive(Deserialize)]
+struct WireLegacyStatus {
+    id: i64,
+    context: String,
+    /// `success` | `failure` | `error` | `pending`
+    state: String,
+    target_url: Option<String>,
+    description: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
 }
 #[derive(Deserialize)]
 struct WireBranch {
@@ -120,12 +138,56 @@ struct WireUser {
 
 fn check_state(status: &str, conclusion: Option<&str>) -> CheckState {
     match conclusion {
-        Some("failure" | "timed_out" | "cancelled" | "action_required" | "startup_failure") => {
-            CheckState::Failed
-        }
-        _ if status != "completed" => CheckState::Pending,
+        Some("failure" | "timed_out" | "action_required" | "startup_failure") => CheckState::Failed,
+        Some("cancelled") => CheckState::Cancelled,
         Some("success") => CheckState::Passed,
+        Some(_) => CheckState::Neutral,
+        None => match status {
+            "in_progress" => CheckState::Running,
+            s if s != "completed" => CheckState::Pending,
+            _ => CheckState::Neutral,
+        },
+    }
+}
+
+fn legacy_status_state(state: &str) -> CheckState {
+    match state {
+        "success" => CheckState::Passed,
+        "failure" | "error" => CheckState::Failed,
+        "pending" => CheckState::Pending,
         _ => CheckState::Neutral,
+    }
+}
+
+fn wire_check_to_check(c: WireCheck) -> Check {
+    Check {
+        id: c.id,
+        state: check_state(&c.status, c.conclusion.as_deref()),
+        result: c.conclusion.unwrap_or(c.status),
+        name: c.name,
+        url: non_empty(c.html_url),
+        title: non_empty(c.output.as_ref().and_then(|o| o.title.clone())),
+        summary: non_empty(c.output.and_then(|o| o.summary)),
+        started_at: non_empty(c.started_at),
+        finished_at: non_empty(c.completed_at),
+    }
+}
+
+fn wire_status_to_check(s: WireLegacyStatus) -> Check {
+    let state = legacy_status_state(&s.state);
+    let finished_at = (!matches!(state, CheckState::Pending | CheckState::Running))
+        .then_some(non_empty(s.updated_at))
+        .flatten();
+    Check {
+        id: s.id,
+        state,
+        result: s.state,
+        name: s.context,
+        url: non_empty(s.target_url),
+        title: non_empty(s.description),
+        summary: None,
+        started_at: non_empty(s.created_at),
+        finished_at,
     }
 }
 
@@ -178,25 +240,66 @@ impl Forge for Github {
         sha: &str,
         etag: Option<&str>,
     ) -> anyhow::Result<Conditional<Vec<Check>>> {
-        let path = format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100");
-        Ok(self
+        let runs_path = format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100");
+        let status_path = format!("/repos/{repo}/commits/{sha}/status");
+        let (runs_tag, status_tag) = split_etags(etag);
+
+        let runs_res = self
             .http
-            .conditional::<WireChecks>(&path, etag)
-            .await?
-            .map(|v| {
-                v.check_runs
-                    .into_iter()
-                    .map(|c| Check {
-                        id: c.id,
-                        state: check_state(&c.status, c.conclusion.as_deref()),
-                        result: c.conclusion.unwrap_or(c.status),
-                        name: c.name,
-                        url: c.html_url,
-                        title: c.output.as_ref().and_then(|o| o.title.clone()),
-                        summary: c.output.and_then(|o| o.summary),
-                    })
-                    .collect()
-            }))
+            .conditional::<WireChecks>(&runs_path, runs_tag)
+            .await?;
+        let status_res = match self
+            .http
+            .conditional::<WireCommitStatus>(&status_path, status_tag)
+            .await
+        {
+            Ok(r) => Some(r),
+            Err(e) => {
+                tracing::debug!(%repo, sha, error = %e, "GitHub combined commit status unavailable");
+                None
+            }
+        };
+
+        if matches!(runs_res, Conditional::NotModified)
+            && matches!(status_res, None | Some(Conditional::NotModified))
+        {
+            return Ok(Conditional::NotModified);
+        }
+
+        let (runs_etag, runs) = match runs_res {
+            Conditional::Modified { etag, value } => (etag, value.check_runs),
+            Conditional::NotModified => {
+                match self
+                    .http
+                    .conditional::<WireChecks>(&runs_path, None)
+                    .await?
+                {
+                    Conditional::Modified { etag, value } => (etag, value.check_runs),
+                    Conditional::NotModified => (runs_tag.map(str::to_owned), vec![]),
+                }
+            }
+        };
+        let (status_etag, statuses) = match status_res {
+            Some(Conditional::Modified { etag, value }) => (etag, value.statuses),
+            Some(Conditional::NotModified) => {
+                match self
+                    .http
+                    .conditional::<WireCommitStatus>(&status_path, None)
+                    .await
+                {
+                    Ok(Conditional::Modified { etag, value }) => (etag, value.statuses),
+                    _ => (status_tag.map(str::to_owned), vec![]),
+                }
+            }
+            None => (None, vec![]),
+        };
+
+        let mut out: Vec<Check> = runs.into_iter().map(wire_check_to_check).collect();
+        out.extend(statuses.into_iter().map(wire_status_to_check));
+        Ok(Conditional::Modified {
+            etag: join_etags(runs_etag, status_etag),
+            value: out,
+        })
     }
 
     async fn list_branches(

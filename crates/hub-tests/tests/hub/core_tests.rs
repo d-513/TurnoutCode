@@ -9360,6 +9360,44 @@ async fn graph_commits_per_lane() {
     assert_eq!(st, 200);
     assert_eq!(out[0]["commits"].as_array().unwrap().len(), 1);
     assert_eq!(out[0]["more"], true);
+
+    // Cached commit CI is hydrated onto returned GraphCommit items without blocking on forge HTTP.
+    let tip_sha = dev["commits"][0]["sha"].as_str().unwrap().to_owned();
+    let ci = turnout_protocol::api::CommitCi {
+        state: turnout_protocol::api::CommitCiState::Failed,
+        checks: vec![turnout_protocol::api::CommitCiCheck {
+            name: "build".into(),
+            state: turnout_protocol::api::CommitCiState::Failed,
+            result: "failure".into(),
+            url: Some("https://github.com/o/r/actions/runs/1".into()),
+            title: Some("Build error".into()),
+            started_at: Some("2026-12-01T10:00:00Z".into()),
+            finished_at: Some("2026-12-01T10:01:00Z".into()),
+        }],
+        updated_at: 1_700_000_000_000,
+    };
+    turnout_hub::db::commit_ci::upsert(
+        &h.state.db,
+        p,
+        &tip_sha,
+        Some(&ci),
+        Some("etag-1"),
+        ci.updated_at,
+    )
+    .await
+    .unwrap();
+    let (st, out) = s
+        .post(&url, json!({"branches": ["dev"], "limit": null}))
+        .await;
+    assert_eq!(st, 200, "{out}");
+    let hydrated = &out[0]["commits"][0];
+    assert_eq!(hydrated["ci"]["state"], "failed");
+    assert_eq!(hydrated["ci"]["checks"][0]["name"], "build");
+    assert_eq!(
+        hydrated["ci"]["checks"][0]["url"],
+        "https://github.com/o/r/actions/runs/1"
+    );
+    assert!(out[0]["commits"][1].get("ci").is_none());
 }
 
 #[tokio::test]

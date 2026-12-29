@@ -194,7 +194,9 @@ fn terminals_open_on_the_node_with_the_branch_and_move_with_it() {
         let setup = ws.until("setup-ran-here").await;
         assert!(setup.contains("setup-ran-here"));
         let at = format!(" at {}", folder.display());
-        let out = ws.ask("echo \"marker-$PORT at $PWD\"\n", &at).await;
+        let out = ws
+            .ask("echo \"marker-$TURNOUT_PORT_RANGE_START at $PWD\"\n", &at)
+            .await;
         let port: u16 = out
             .split("marker-")
             .filter_map(|s| s.split(' ').next()?.parse().ok())
@@ -204,7 +206,7 @@ fn terminals_open_on_the_node_with_the_branch_and_move_with_it() {
 
         // What listens in it is its port, and can be stopped.
         ws.ask(
-            "python3 -m http.server $PORT --bind 127.0.0.1 >/dev/null 2>&1 & echo server-$PORT\n",
+            "python3 -m http.server $TURNOUT_PORT_RANGE_START --bind 127.0.0.1 >/dev/null 2>&1 & echo server-$TURNOUT_PORT_RANGE_START\n",
             "server-2",
         )
         .await;

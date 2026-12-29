@@ -384,6 +384,19 @@ pub async fn sync(
         for pr in &report.updated_prs {
             state.emit_to(auth.user_id, ServerEvent::PrUpdated { pr: pr.clone() });
         }
+        let mut ci_updates = report.updated_commit_ci;
+        ci_updates.extend(
+            forge::sync::sync_branch_tips_ci(&state, p.id, client.as_ref(), &f.repo, true).await,
+        );
+        if !ci_updates.is_empty() {
+            state.emit_to(
+                auth.user_id,
+                ServerEvent::CommitCiUpdated {
+                    project_id: p.id,
+                    updates: ci_updates,
+                },
+            );
+        }
         out.prs_synced = true;
         out.updated_prs = report.updated_prs;
     }

@@ -1,5 +1,5 @@
 //! A chat's browser through the real path: a scripted agent calls `browser_*` on the tool server of
-//! a real node (with a real headless Chromium), against a page the test serves on the chat's `$PORT`.
+//! a real node (with a real headless Chromium), against a page the test serves on the chat's `$TURNOUT_PORT_RANGE_START`.
 
 use crate::real;
 
@@ -34,9 +34,9 @@ while IFS= read -r line; do
     say "\"id\":$id,\"result\":{\"sessionId\":\"$sid\"}" ;;
   *'"method":"session/prompt"'*)
     case "$line" in
-    *PORT*) text "port=$PORT" ;;
+    *PORT*) text "port=$TURNOUT_PORT_RANGE_START" ;;
     *GO*)
-      snap=$(tool 1 browser_navigate "{\"url\":\"http://127.0.0.1:$PORT/\"}")
+      snap=$(tool 1 browser_navigate "{\"url\":\"http://127.0.0.1:$TURNOUT_PORT_RANGE_START/\"}")
       ref=$(printf '%s' "$snap" | sed -En 's/.*button \\"Buy\\"[^[]*\[(e[0-9]+)\].*/\1/p')
       if [ -z "$ref" ]; then text "no button"; else
         out=$(tool 2 browser_click "{\"ref\":\"$ref\"}")

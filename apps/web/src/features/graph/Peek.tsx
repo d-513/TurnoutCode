@@ -6,7 +6,8 @@ import { dayLabel, placePeek, RULER_H, type Box, type TimelineLayout } from "../
 import { harnessLabel, relativeTime, statusWord } from "../../lib/format";
 import { subagentWords, summarise } from "../../lib/family";
 import { cx } from "../../components/ui";
-import { StatusMark } from "../../components/status";
+import { StatusMark, CommitCiMark } from "../../components/status";
+import { ciSummaryText } from "../../lib/ci";
 import { DiffCount, duration, tookMs } from "./ChatSheet";
 import type { TimelineView } from "./useTimeline";
 import { BranchName } from "../../components/BranchName";
@@ -112,6 +113,7 @@ function commitPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
   const n = m.commits.length;
   if (n === 1) {
     const c = m.commits[0];
+    const ci = c.ci ?? null;
     return (
       <>
         <p className="line-clamp-2 font-medium">{c.subject || "(no message)"}</p>
@@ -121,7 +123,23 @@ function commitPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
           <span>{relativeTime(c.at, now)}</span>
           <span className="font-mono">{short(c.sha)}</span>
         </Facts>
-        <Hint>{by === "keys" ? "Enter shows it on the Code page" : "Click to see it on the Code page"}</Hint>
+        {ci ? (
+          <p className="flex items-center gap-1.5 pt-0.5 text-2xs">
+            <CommitCiMark state={ci.state} />
+            <span className={cx(ci.state === "failed" && "text-err", ci.state === "passed" && "text-ok", (ci.state === "running" || ci.state === "pending") && "text-warn", (ci.state === "cancelled" || ci.state === "neutral") && "text-muted")}>
+              {ciSummaryText(ci)}
+            </span>
+          </p>
+        ) : null}
+        <Hint>
+          {ci
+            ? by === "keys"
+              ? "Enter shows checks and commit"
+              : "Click to see checks and commit"
+            : by === "keys"
+              ? "Enter shows it on the Code page"
+              : "Click to see it on the Code page"}
+        </Hint>
       </>
     );
   }
@@ -139,7 +157,8 @@ function commitPeek(l: TimelineLayout, i: number, by: PeekBy, now: number) {
       </Facts>
       <ul className="flex flex-col pt-0.5">
         {latest.map((c) => (
-          <li key={c.sha} className="flex min-w-0 gap-2 text-2xs">
+          <li key={c.sha} className="flex min-w-0 items-center gap-2 text-2xs">
+            {c.ci ? <CommitCiMark state={c.ci.state} /> : null}
             <span className="shrink-0 font-mono text-faint">{short(c.sha)}</span>
             <span className="min-w-0 truncate">{c.subject || "(no message)"}</span>
           </li>

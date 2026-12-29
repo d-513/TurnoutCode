@@ -825,6 +825,87 @@ pub struct LaneCommits {
     pub more: bool,
 }
 
+/// Aggregated or per-check CI/CD state for a commit on GitHub, GitLab, or Gitea/Forgejo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CommitCiState {
+    Passed,
+    Failed,
+    Running,
+    Pending,
+    Cancelled,
+    /// Skipped, allowed to fail, or neutral.
+    Neutral,
+}
+
+impl CommitCiState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Running => "running",
+            Self::Pending => "pending",
+            Self::Cancelled => "cancelled",
+            Self::Neutral => "neutral",
+        }
+    }
+}
+
+impl std::str::FromStr for CommitCiState {
+    type Err = crate::model::ParseEnumError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "passed" => Ok(Self::Passed),
+            "failed" => Ok(Self::Failed),
+            "running" => Ok(Self::Running),
+            "pending" => Ok(Self::Pending),
+            "cancelled" => Ok(Self::Cancelled),
+            "neutral" => Ok(Self::Neutral),
+            other => Err(crate::model::ParseEnumError {
+                kind: "CommitCiState",
+                value: other.to_owned(),
+            }),
+        }
+    }
+}
+
+/// One CI check run, commit status, or pipeline job of a commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct CommitCiCheck {
+    pub name: String,
+    pub state: CommitCiState,
+    /// The forge's own word for it (`success`, `failure`, `in_progress`, `canceled`, …).
+    pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// RFC 3339 timestamp when the check started, if reported by the forge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// RFC 3339 timestamp when the check finished, if reported by the forge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+/// Aggregated CI/CD summary and individual checks for a commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct CommitCi {
+    pub state: CommitCiState,
+    pub checks: Vec<CommitCiCheck>,
+    /// When this CI snapshot was fetched from the forge (Unix ms).
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at: i64,
+}
+
+/// One commit's updated CI snapshot, pushed via [`crate::events::ServerEvent::CommitCiUpdated`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct CommitCiUpdate {
+    pub sha: String,
+    pub ci: CommitCi,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct GraphCommit {
     pub sha: String,
@@ -835,6 +916,9 @@ pub struct GraphCommit {
     /// Commit time, Unix ms.
     #[specta(type = specta_typescript::Number)]
     pub at: i64,
+    /// CI/CD status and checks from the project's forge, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci: Option<CommitCi>,
 }
 
 /// A merge into a branch that is not finished: its folder is in the middle of it, and a Reconcile

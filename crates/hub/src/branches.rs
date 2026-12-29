@@ -875,5 +875,30 @@ pub async fn lane_commits(
             more,
         });
     }
+    // Hydrate cached commit-level CI from SQLite immediately (never block on forge HTTP),
+    // and trigger a rate-limited background refresh for visible commits.
+    let mut visible: Vec<(String, i64)> = Vec::new();
+    let mut shas: Vec<String> = Vec::new();
+    for lane in &out {
+        for c in &lane.commits {
+            shas.push(c.sha.clone());
+            visible.push((c.sha.clone(), c.at));
+        }
+    }
+    if !shas.is_empty() {
+        match db::commit_ci::get_for_shas(&state.db, p.id, &shas).await {
+            Ok(cached) => {
+                for lane in &mut out {
+                    for c in &mut lane.commits {
+                        c.ci = cached.get(&c.sha).and_then(|r| r.ci.clone());
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(project = %p.id, error = %e, "reading cached commit_ci failed");
+            }
+        }
+        crate::forge::sync::schedule_commit_ci(state.clone(), p.clone(), visible);
+    }
     Ok(out)
 }

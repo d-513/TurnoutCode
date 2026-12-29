@@ -167,7 +167,7 @@ export function appGuiResolution(
 /** A starter for the empty page: what to put in `.turnout.toml`. */
 export const EXAMPLE = `[[commands]]
 name = "dev"
-run = "pnpm dev --port $PORT"
+run = "pnpm dev --port $TURNOUT_PORT_RANGE_START"
 description = "The dev server"
 
 [[commands]]

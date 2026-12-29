@@ -125,6 +125,35 @@ impl Http {
 /// Marks an ETag that Turnout made from a body (never sent to the host).
 const BODY_TAG: &str = "turnout:";
 
+/// Keep an optional string only when it has non-whitespace content (forges like Gitea often
+/// send `""` for absent URLs or descriptions).
+pub fn non_empty(s: Option<String>) -> Option<String> {
+    s.filter(|v| !v.trim().is_empty())
+}
+
+/// Split a composite ETag made by [`join_etags`] (`"<primary>\n<secondary>"`).
+pub fn split_etags(etag: Option<&str>) -> (Option<&str>, Option<&str>) {
+    let Some(e) = etag else {
+        return (None, None);
+    };
+    match e.split_once('\n') {
+        Some((a, b)) => ((!a.is_empty()).then_some(a), (!b.is_empty()).then_some(b)),
+        None => ((!e.is_empty()).then_some(e), None),
+    }
+}
+
+/// Join two optional ETags into one composite tag.
+pub fn join_etags(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (None, None) => None,
+        (a, b) => Some(format!(
+            "{}\n{}",
+            a.unwrap_or_default(),
+            b.unwrap_or_default()
+        )),
+    }
+}
+
 /// Percent-encode one path segment (GitLab wants `group%2Frepo` as a project id).
 pub fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
