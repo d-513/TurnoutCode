@@ -130,6 +130,7 @@ import type {
   UpsertGitHostRequest,
   SetGitSshKeyRequest,
   UpsertHarnessProfileRequest,
+  UsageResponse,
   User,
   UserId,
   UserToken,
@@ -244,8 +245,10 @@ async function through(method: string, path: string, init: RequestInit): Promise
 
 /** Keep a read's answer for when the Hub can't be reached. */
 function keep(method: string, path: string, value: unknown, body: unknown) {
-  if (method === "GET") void save(path, value);
-  else if (CALL.test(path)) void saveCall(path, body as CallDashboardRequest, value as DashboardResult);
+  if (method === "GET") {
+    void save(path, value);
+    if (path === "/usage?refresh=1") void save("/usage", value);
+  } else if (CALL.test(path)) void saveCall(path, body as CallDashboardRequest, value as DashboardResult);
   else if (COMMITS.test(path)) saveLaneCommits(decodeURIComponent(path.split("/")[2]), value as LaneCommits[]);
 }
 
@@ -318,6 +321,7 @@ const dashboard = (id: ProjectId, name: string) => `/projects/${enc(id)}/dashboa
 
 export const api = {
   health: () => request<HealthResponse>("GET", "/health"),
+  getUsage: (refresh = false) => request<UsageResponse>("GET", refresh ? "/usage?refresh=1" : "/usage"),
   authMethods: () => request<AuthMethods>("GET", "/auth/methods"),
   login: (req: LoginRequest) => request<LoginResponse>("POST", "/auth/login", req),
   logout: () => request<void>("POST", "/auth/logout"),

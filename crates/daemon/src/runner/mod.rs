@@ -1866,7 +1866,8 @@ impl Runner {
             | HubRequest::ReadLogin { .. }
             | HubRequest::CheckCredential { .. }
             | HubRequest::GetNodeConfig
-            | HubRequest::UpdateNodeConfig { .. } => {
+            | HubRequest::UpdateNodeConfig { .. }
+            | HubRequest::GetHarnessUsage { .. } => {
                 Err(rpc_err(codes::UNSUPPORTED, "node request routed to runner"))
             }
         }

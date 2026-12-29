@@ -87,6 +87,8 @@ pub struct AppState {
     pub codegraph: crate::codegraph::CodeGraph,
     /// In-flight deduplication and backoff state for commit-level CI polling.
     pub commit_ci: crate::forge::sync::CommitCiTracker,
+    /// Per-user short-TTL cache of harness usage snapshots (`GET /api/v1/usage`).
+    pub usage: crate::usage::UsageCache,
     /// Lightweight owner lookup cache for hot-path event scoping.
     owners: Arc<RwLock<OwnershipCache>>,
 }
@@ -123,6 +125,7 @@ impl AppState {
             oidc: OidcRuntime::new(),
             codegraph,
             commit_ci: Default::default(),
+            usage: Default::default(),
             owners: Default::default(),
         }
     }

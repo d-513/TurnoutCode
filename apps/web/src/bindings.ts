@@ -1798,6 +1798,33 @@ export type HarnessProfileSecretInput = {
 	global_instructions?: string | null,
 };
 
+/**  Usage report for one harness. */
+export type HarnessUsage = {
+	harness: HarnessKind,
+	status: UsageStatus,
+	/**  Whether the answering node has this harness installed/configured. */
+	installed: boolean,
+	/**  Node that answered for this harness (`None` if no online node had it). */
+	node_id?: NodeId | null,
+	node_name?: string | null,
+	/**  Subscription plan / tier name (e.g. `"Max (5x)"`, `"ChatGPT Pro"`, `"Copilot Individual"`). */
+	plan?: string | null,
+	/**  Non-sensitive account identifier (email or username — never a token). */
+	account?: string | null,
+	/**  Rate-limit / quota windows. */
+	windows: UsageWindow[],
+	/**  Extra usage / credit balance, when applicable. */
+	credits?: UsageCredits | null,
+	/**  Local CLI session/token statistics, when available. */
+	local_stats?: LocalUsageStats | null,
+	/**  Additional non-sensitive metadata pairs. */
+	extra: UsageFact[],
+	/**  Honest explanation when status is not `Ok`. */
+	error?: string | null,
+	/**  Unix epoch ms when this snapshot was collected. */
+	fetched_at: number,
+};
+
 export type HealthResponse = {
 	ok: boolean,
 	version: string,
@@ -2113,6 +2140,18 @@ export type LivePart =
  *  outlives the turn, until the call's `completed` event ends it.
  */
 "background";
+
+/**  Local CLI activity / token stats (e.g. from `opencode stats --days 7 --cost --models --json`). */
+export type LocalUsageStats = {
+	/**  Time period label (e.g. `"Last 7 days"`). */
+	period: string,
+	sessions: number,
+	prompts: number,
+	input_tokens: number,
+	output_tokens: number,
+	cache_read_tokens: number,
+	cost_usd?: number | null,
+};
 
 /**  `GET /credentials/presets/{tool}/login?node_id=&path=`: what *Use my login* would copy, masked. */
 export type LoginPreview = {
@@ -3666,6 +3705,80 @@ export type UpsertHarnessProfileRequest = {
 	name: string,
 	secret: HarnessProfileSecretInput,
 	bind_harnesses?: HarnessKind[],
+};
+
+/**  Extra usage / credit balance (e.g. Claude extra usage, Codex credits, Copilot overage). */
+export type UsageCredits = {
+	/**  Whether extra usage / credits are enabled on the account. */
+	enabled: boolean,
+	/**  Whether credits are unlimited. */
+	unlimited: boolean,
+	/**  Amount consumed in `currency` (or units). */
+	used?: number | null,
+	/**  Monthly or total spending cap, if configured. */
+	limit?: number | null,
+	/**  Remaining credit balance, when reported directly. */
+	balance?: number | null,
+	/**  Currency or unit code (e.g. `"USD"`, `"credits"`). */
+	currency?: string | null,
+	/**  Optional human-readable note (e.g. `"Overage permitted"`). */
+	note?: string | null,
+};
+
+/**  Additional non-sensitive fact pair (e.g. `"Parallel limit"` -> `"30"`). */
+export type UsageFact = {
+	label: string,
+	value: string,
+};
+
+/**  Response of `GET /api/v1/usage`. */
+export type UsageResponse = {
+	/**  One entry per [`HarnessKind`], in canonical order. */
+	harnesses: HarnessUsage[],
+	/**  Number of the user's online runner nodes considered. */
+	online_nodes: number,
+	/**  Unix epoch ms when this aggregate snapshot was produced. */
+	fetched_at: number,
+	/**  `true` when served from the Hub's short in-memory cache. */
+	cached: boolean,
+};
+
+/**  Outcome of querying usage for a harness. */
+export type UsageStatus = 
+/**  Usage data (rate-limit windows, credits, and/or local stats) was fetched successfully. */
+"ok" | 
+/**  Harness is installed/configured, but does not expose a local/client quota API. */
+"unsupported" | 
+/**  Harness is installed on a node, but is not signed in / has no credentials configured. */
+"not_signed_in" | 
+/**  Harness was not found installed on any online node. */
+"not_installed" | 
+/**  Harness is present on a node, but querying its usage API or CLI failed. */
+"error";
+
+/**  One rate-limit or quota window (e.g. "5-hour session", "Weekly", "Premium requests"). */
+export type UsageWindow = {
+	/**  Human-readable label, e.g. `"5-hour window"`, `"Weekly"`, `"Premium requests"`. */
+	label: string,
+	/**  Optional grouping label (e.g. `"Gemini Models"`, `"Claude and GPT models"`). */
+	group?: string | null,
+	/**
+	 *  Percentage of this window's quota consumed (`0.0..=100.0`).
+	 *  `None` when unlimited or when only raw counts are known.
+	 */
+	used_percent?: number | null,
+	/**  Discrete units used, when reported (e.g. `80.0` premium requests). */
+	used?: number | null,
+	/**  Discrete allowance/entitlement, when reported (e.g. `1500.0` premium requests). */
+	limit?: number | null,
+	/**  Unit for `used` / `limit` (e.g. `"requests"`, `"credits"`). */
+	unit?: string | null,
+	/**  Whether this category is unlimited on the current plan. */
+	unlimited: boolean,
+	/**  When this window resets (Unix epoch milliseconds). */
+	resets_at?: number | null,
+	/**  Optional short secondary detail (e.g. model list or overage note). */
+	detail?: string | null,
 };
 
 /**  Public representation of a Hub user (never includes `password_hash`). */

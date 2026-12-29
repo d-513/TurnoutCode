@@ -26,6 +26,7 @@ mod sandboxes;
 mod settings;
 mod tasks;
 mod terminals;
+mod usage;
 mod users;
 mod voice;
 
@@ -51,6 +52,7 @@ use turnout_protocol::{
     codegraph::routes as cg_routes,
     commands::routes as cmd_routes,
     sandboxes::routes as sb_routes,
+    usage::routes as usage_routes,
 };
 
 /// Router with its own [`Scheduler`] (tests / tools). The Hub binary uses [`router_with`]
@@ -252,6 +254,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::AGENT_ACCESS_HARNESS, patch(access::update))
         .route(routes::AGENT_ACCESS_SYNC, get(access::sync))
         .route(routes::AGENT_ACCESS_ENTRY, get(access::entry))
+        .route(usage_routes::USAGE, get(usage::get))
         .route(
             routes::HARNESS_PROFILES,
             get(harness::list).post(harness::upsert),

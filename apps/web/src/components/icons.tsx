@@ -53,6 +53,11 @@ export const IconNodes = (p: P) => (
     <path d="M7 7h.01M7 17h.01" />
   </Svg>
 );
+export const IconUsage = (p: P) => (
+  <Svg {...p}>
+    <path d="M5 19v-6M12 19V5M19 19v-9" />
+  </Svg>
+);
 export const IconPlus = (p: P) => (
   <Svg {...p}>
     <path d="M12 5v14M5 12h14" />

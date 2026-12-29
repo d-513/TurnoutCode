@@ -61,6 +61,7 @@ pub mod state;
 pub mod terminals;
 pub mod tls;
 pub mod transport;
+pub mod usage;
 pub mod voice;
 pub mod ws;
 

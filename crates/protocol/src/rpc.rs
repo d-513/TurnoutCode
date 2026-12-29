@@ -867,6 +867,11 @@ pub enum HubRequest {
     UpdateNodeConfig {
         req: Json<crate::api::UpdateNodeConfigRequest>,
     },
+    /// Query subscription quota / rate limits / local usage for one coding agent harness on this node
+    /// ([`DaemonResponse::HarnessUsage`]). Never returns raw tokens or credentials.
+    GetHarnessUsage {
+        harness: HarnessKind,
+    },
 }
 
 /// Remove the folder of a branch, if there is one, and everything the node remembers about it.
@@ -945,6 +950,7 @@ pub enum DaemonResponse {
         output: String,
     },
     NodeConfig(Box<Json<crate::api::NodeConfigView>>),
+    HarnessUsage(crate::usage::HarnessUsage),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1023,6 +1029,18 @@ mod tests {
                 code: rpc_error_codes::STALE_EPOCH.into(),
                 message: "x".into(),
             }),
+        });
+        rt(&HubToDaemon::Request {
+            req_id: 9,
+            body: HubRequest::GetHarnessUsage {
+                harness: HarnessKind::ClaudeCode,
+            },
+        });
+        rt(&DaemonToHub::Response {
+            req_id: 9,
+            result: Ok(DaemonResponse::HarnessUsage(
+                crate::usage::HarnessUsage::not_installed(HarnessKind::ClaudeCode),
+            )),
         });
     }
 }

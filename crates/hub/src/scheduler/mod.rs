@@ -107,6 +107,11 @@ impl Dispatch for RegistryDispatch {
                     .request_with_timeout(node_id, req, Duration::from_secs(190))
                     .await
             }
+            HubRequest::GetHarnessUsage { .. } => {
+                self.0
+                    .request_with_timeout(node_id, req, Duration::from_secs(12))
+                    .await
+            }
             req => self.0.request(node_id, req).await,
         }
     }

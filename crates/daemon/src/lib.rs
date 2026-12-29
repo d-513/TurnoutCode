@@ -47,6 +47,7 @@ pub mod node;
 pub mod runner;
 pub mod service;
 pub mod tls;
+pub mod usage;
 
 use config::DaemonConfig;
 use tokio_util::sync::CancellationToken;

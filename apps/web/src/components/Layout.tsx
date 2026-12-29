@@ -58,7 +58,7 @@ import { PaletteButton } from "./Palette";
 import { useMedia } from "../lib/media";
 import { isMac } from "../lib/tauri";
 import { PlaceIcon } from "./PlaceIcon";
-import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconFilter, IconLogout, IconMonitor, IconNodes, IconPin, IconPlus, IconProjects, IconSandbox, IconServer, IconSettings, IconSettle, IconSidebar, IconUser, IconX, TurnoutLogo } from "./icons";
+import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconFilter, IconLogout, IconMonitor, IconNodes, IconPin, IconPlus, IconProjects, IconSandbox, IconServer, IconSettings, IconSettle, IconSidebar, IconUsage, IconUser, IconX, TurnoutLogo } from "./icons";
 import { AgentLogo } from "./AgentLogo";
 import { BranchName } from "./BranchName";
 import { goBack, goForward, useHistorySteps } from "../lib/history";
@@ -210,9 +210,9 @@ export function Layout({ route, children }: { route: Route; children: ReactNode 
     if (!hasNodes) void loadNodes().catch(() => {});
   }, [hasNodes]);
 
-  // Each branch remembers where you were in it; Settings and Nodes remember where you came from.
+  // Each branch remembers where you were in it; Settings, Nodes and Usage remember where you came from.
   const at = href(route);
-  const away = route.name === "settings" || route.name === "nodes" || route.name === "project-settings";
+  const away = route.name === "settings" || route.name === "nodes" || route.name === "usage" || route.name === "project-settings";
   useEffect(() => {
     if (!projectId) return;
     updateMemory(projectId, (m) => remember(m, parseRoute(at), branch));
@@ -473,7 +473,12 @@ function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }
           <NavItem to="#/settings" active={route.name === "settings"} collapsed={collapsed} icon={<IconSettings size={16} />} onClick={onClose}>
             Settings
           </NavItem>
-          <SidebarAccount collapsed={collapsed} active={route.name === "settings" && route.tab === "account"} onClose={onClose} />
+          <SidebarAccount
+            collapsed={collapsed}
+            active={route.name === "settings" && route.tab === "account"}
+            usageActive={route.name === "usage"}
+            onClose={onClose}
+          />
         </div>
       </nav>
     </>
@@ -1499,44 +1504,77 @@ function NavItem({
   );
 }
 
-function SidebarAccount({ collapsed, active, onClose }: { collapsed: boolean; active: boolean; onClose?: () => void }) {
+function SidebarAccount({
+  collapsed,
+  active,
+  usageActive,
+  onClose,
+}: {
+  collapsed: boolean;
+  active: boolean;
+  usageActive: boolean;
+  onClose?: () => void;
+}) {
   const user = useApp((s) => s.currentUser);
-  if (!user) return null;
-  const label = user.display_name || user.username;
+  const label = user ? user.display_name || user.username : null;
   if (collapsed) {
     return (
-      <NavItem to="#/settings/account" active={active} collapsed icon={<IconUser size={16} />} title={`${label} (@${user.username})`} onClick={onClose}>
-        Account
-      </NavItem>
+      <>
+        <NavItem to="#/usage" active={usageActive} collapsed icon={<IconUsage size={16} />} onClick={onClose}>
+          Usage
+        </NavItem>
+        {user ? (
+          <NavItem to="#/settings/account" active={active} collapsed icon={<IconUser size={16} />} title={`${label} (@${user.username})`} onClick={onClose}>
+            Account
+          </NavItem>
+        ) : null}
+      </>
     );
   }
   return (
     <div className="mt-1 flex items-center gap-1 border-t border-line-soft pt-1.5">
+      {user ? (
+        <a
+          href="#/settings/account"
+          onClick={onClose}
+          aria-current={active ? "page" : undefined}
+          className={cx(
+            "flex h-8.5 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-sm font-medium pointer-coarse:h-11",
+            active ? "bg-fg/[0.085] text-fg" : "text-muted hover:bg-fg/[0.045] hover:text-fg",
+          )}
+        >
+          <IconUser size={15} className={cx("shrink-0", !active && "text-faint")} />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+        </a>
+      ) : null}
       <a
-        href="#/settings/account"
+        href="#/usage"
         onClick={onClose}
-        aria-current={active ? "page" : undefined}
+        aria-current={usageActive ? "page" : undefined}
         className={cx(
-          "flex h-8.5 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-sm font-medium pointer-coarse:h-11",
-          active ? "bg-fg/[0.085] text-fg" : "text-muted hover:bg-fg/[0.045] hover:text-fg",
+          "flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium pointer-coarse:h-11",
+          !user && "flex-1 gap-2.5 px-2.5",
+          usageActive ? "bg-fg/[0.085] text-fg" : "text-muted hover:bg-fg/[0.045] hover:text-fg",
         )}
       >
-        <IconUser size={15} className={cx("shrink-0", !active && "text-faint")} />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <IconUsage size={15} className={cx("shrink-0", !usageActive && "text-faint")} />
+        <span>Usage</span>
       </a>
-      <Tooltip content="Sign out" side="top">
-        <IconButton
-          label="Sign out"
-          tooltip={false}
-          size="sm"
-          onClick={() => {
-            onClose?.();
-            logout();
-          }}
-        >
-          <IconLogout size={15} />
-        </IconButton>
-      </Tooltip>
+      {user ? (
+        <Tooltip content="Sign out" side="top">
+          <IconButton
+            label="Sign out"
+            tooltip={false}
+            size="sm"
+            onClick={() => {
+              onClose?.();
+              logout();
+            }}
+          >
+            <IconLogout size={15} />
+          </IconButton>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }
@@ -1575,10 +1613,10 @@ function Breadcrumbs({ route, project, branch, place, chat }: { route: Route; pr
   const parent = useApp((s) => (parentId ? (s.details[parentId]?.block ?? graphBlock(s, parentId)) : undefined));
 
   const items: ReactNode[] = [];
-  if (route.name === "nodes" || route.name === "settings" || route.name === "projects" || !projectId) {
+  if (route.name === "nodes" || route.name === "usage" || route.name === "settings" || route.name === "projects" || !projectId) {
     items.push(
       <span key="page" aria-current="page" className="truncate px-1 font-medium text-fg">
-        {route.name === "nodes" ? "Nodes" : route.name === "settings" ? "Settings" : "Projects"}
+        {route.name === "nodes" ? "Nodes" : route.name === "usage" ? "Usage" : route.name === "settings" ? "Settings" : "Projects"}
       </span>,
     );
   } else {
@@ -1647,16 +1685,18 @@ function PhoneTitle({ route, project, branch, place }: { route: Route; project: 
   const name =
     route.name === "nodes"
       ? "Nodes"
-      : route.name === "settings" || route.name === "project-settings"
-        ? "Settings"
-        : route.name === "projects" || !place
-          ? route.name === "new-chat"
-            ? "New chat"
-            : "Projects"
-          : placeLabel(place);
+      : route.name === "usage"
+        ? "Usage"
+        : route.name === "settings" || route.name === "project-settings"
+          ? "Settings"
+          : route.name === "projects" || !place
+            ? route.name === "new-chat"
+              ? "New chat"
+              : "Projects"
+            : placeLabel(place);
   return (
     <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-fg">
-      {project && route.name !== "nodes" && route.name !== "settings" ? <ProjectLogo name={project.name} size={18} /> : null}
+      {project && route.name !== "nodes" && route.name !== "usage" && route.name !== "settings" ? <ProjectLogo name={project.name} size={18} /> : null}
       <span className="truncate">{name}</span>
     </h2>
   );
