@@ -3,6 +3,7 @@
 // `window.__TAURI_INTERNALS__.invoke` directly. In a plain browser `isTauri()` is false and the
 // calls reject with a clear error.
 import type { DesktopStatusInfo, NodeConfigView, UpdateNodeConfigRequest } from "../bindings";
+import { isDark } from "./theme";
 
 export type { DesktopStatusInfo };
 /** Effective local node (daemon) configuration (`node.toml`, env overrides, lock state). */
@@ -200,6 +201,6 @@ export const windowControls = {
 
 /** What the window shows before the page has painted: the page colour (`--color-bg`). */
 export const setPageBackdrop = () => {
-  const page = window.matchMedia("(prefers-color-scheme: dark)").matches ? "#11100e" : "#fdfcfa";
+  const page = isDark() ? "#11100e" : "#fdfcfa";
   if (isTauri()) void invoke("plugin:webview|set_webview_background_color", { label: "main", value: page }).catch(() => {});
 };

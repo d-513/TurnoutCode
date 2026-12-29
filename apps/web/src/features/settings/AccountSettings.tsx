@@ -77,6 +77,7 @@ export function AccountSettings() {
             />
           </Group>
 
+          <SandboxIdentitySection user={user} offline={offline} onChanged={load} />
           <PasswordSection user={user} passwordEnabled={methods ? methods.password : true} offline={offline} onChanged={load} />
           <TokensSection tokens={tokens} offline={offline} onChanged={load} />
           <McpOAuthSection grants={grants} offline={offline} onChanged={load} />
@@ -117,6 +118,117 @@ export function AccountSettings() {
         </Modal>
       ) : null}
     </>
+  );
+}
+
+function SandboxIdentitySection({
+  user,
+  offline,
+  onChanged,
+}: {
+  user: User;
+  offline: boolean;
+  onChanged: () => void;
+}) {
+  const [gitName, setGitName] = useState(user.git_name ?? "");
+  const [gitEmail, setGitEmail] = useState(user.git_email ?? "");
+  const [dotfilesRepo, setDotfilesRepo] = useState(user.dotfiles_repo ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setGitName(user.git_name ?? "");
+    setGitEmail(user.git_email ?? "");
+    setDotfilesRepo(user.dotfiles_repo ?? "");
+  }, [user.git_name, user.git_email, user.dotfiles_repo]);
+
+  const dirty =
+    gitName.trim() !== (user.git_name ?? "") ||
+    gitEmail.trim() !== (user.git_email ?? "") ||
+    dotfilesRepo.trim() !== (user.dotfiles_repo ?? "");
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!dirty || busy || offline) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api.updateMe({
+        git_name: gitName.trim() || null,
+        git_email: gitEmail.trim() || null,
+        dotfiles_repo: dotfilesRepo.trim() || null,
+      });
+      appStore.set((s) => ({ ...s, currentUser: updated }));
+      notify("info", "Sandbox identity saved");
+      onChanged();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Group
+      id="account.sandbox_identity"
+      title="Sandbox Git identity & dotfiles"
+      description="Applied in sandboxes only — never overrides your normal computers. If Git name or email is blank, Turnout automatically fills it the first time one of your computers connects."
+    >
+      <form onSubmit={submit} noValidate className="divide-y divide-line">
+        {error ? (
+          <div className="py-3">
+            <ErrorLine error={error} className="mb-0" />
+          </div>
+        ) : null}
+        <div data-setting="account.git_identity">
+          <FieldRow
+            label="Git name"
+            hint="Author name for commits made inside sandboxes."
+          >
+            <TextField
+              disabled={offline}
+              placeholder="Auto-filled from your computer"
+              maxLength={256}
+              value={gitName}
+              onValue={setGitName}
+            />
+          </FieldRow>
+          <FieldRow
+            label="Git email"
+            hint="Author email for commits made inside sandboxes."
+          >
+            <TextField
+              mono
+              disabled={offline}
+              placeholder="you@example.com"
+              maxLength={256}
+              value={gitEmail}
+              onValue={setGitEmail}
+            />
+          </FieldRow>
+        </div>
+        <div data-setting="account.dotfiles_repo">
+          <FieldRow
+            label="Sandbox dotfiles repo"
+            hint="Optional Git URL cloned once into new sandboxes (~/.turnout-dotfiles); runs install.sh, bootstrap.sh, or setup.sh if present. Failures are non-fatal."
+          >
+            <TextField
+              mono
+              disabled={offline}
+              placeholder="https://github.com/you/dotfiles.git"
+              maxLength={512}
+              value={dotfilesRepo}
+              onValue={setDotfilesRepo}
+            />
+          </FieldRow>
+        </div>
+        <FormActions className="py-3">
+          <Button type="submit" variant="primary" busy={busy} disabled={!dirty || offline} title={offline ? NEEDS_HUB : undefined}>
+            Save
+          </Button>
+        </FormActions>
+      </form>
+    </Group>
   );
 }
 

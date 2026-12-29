@@ -1900,16 +1900,6 @@ export type HubSettings = {
 	 *  still wins).
 	 */
 	hub_guest_url?: string | null,
-	/**
-	 *  Git `user.name` configured in newly provisioned sandboxes (falls back to the Hub's git
-	 *  config, then `"Turnout"`).
-	 */
-	sandbox_git_name?: string | null,
-	/**
-	 *  Git `user.email` configured in newly provisioned sandboxes (falls back to the Hub's git
-	 *  config, then `"turnout@localhost"`).
-	 */
-	sandbox_git_email?: string | null,
 	/**  Auto-stop online sandboxes after this many idle minutes (`0` = never auto-stop). */
 	sandbox_idle_stop_mins?: number,
 	/**
@@ -3280,6 +3270,17 @@ export type SetGitSshKeyRequest = {
 	private_key?: string | null,
 };
 
+/**  Shared setup applied to every agent before per-agent overrides. Values are never returned. */
+export type SharedAgentAccess = {
+	/**  Environment variables injected for every agent on every node. */
+	env: string[],
+	/**  Config files, relative to the home directory. Written on sandboxed nodes only. */
+	files: string[],
+	mcp_servers: string[],
+	instructions?: string | null,
+	updated_at?: number | null,
+};
+
 /**  Line-numbered verbatim source snippet grouped by file. */
 export type SourceSnippet = {
 	file_path: string,
@@ -3663,10 +3664,6 @@ export type UpdateHubSettingsRequest = {
 	helper_agent?: HelperAgent | null,
 	/**  Outer `None` = unchanged, `Some(None)` / empty = clear override (fall back to env/listen addr). */
 	hub_guest_url?: string | null,
-	/**  Outer `None` = unchanged, `Some(None)` / empty = clear override. */
-	sandbox_git_name?: string | null,
-	/**  Outer `None` = unchanged, `Some(None)` / empty = clear override. */
-	sandbox_git_email?: string | null,
 	/**  `0` = never auto-stop idle sandboxes. */
 	sandbox_idle_stop_mins?: number | null,
 	sandbox_default_oci_image?: string | null,
@@ -3697,6 +3694,16 @@ export type UpdateNodeConfigRequest = {
 	run_chats?: boolean | null,
 	host_sandboxes?: boolean | null,
 	isolate_network?: boolean | null,
+};
+
+/**  `PATCH /api/v1/auth/me`: update the signed-in user's own sandbox identity & dotfiles settings. */
+export type UpdateProfileRequest = {
+	/**  `Some(Some(v))` sets, `Some(None)` (or empty string) clears, `None` leaves unchanged. */
+	git_name?: string | null,
+	/**  `Some(Some(v))` sets, `Some(None)` (or empty string) clears, `None` leaves unchanged. */
+	git_email?: string | null,
+	/**  `Some(Some(url))` sets, `Some(None)` (or empty string) clears, `None` leaves unchanged. */
+	dotfiles_repo?: string | null,
 };
 
 /**  `PATCH /projects/{project_id}`. */
@@ -3834,6 +3841,21 @@ export type User = {
 	username: string,
 	display_name?: string | null,
 	email?: string | null,
+	/**
+	 *  Git `user.name` injected into sandboxes (never overrides normal computers).
+	 *  Auto-populated from a connecting host node when unset.
+	 */
+	git_name?: string | null,
+	/**
+	 *  Git `user.email` injected into sandboxes (never overrides normal computers).
+	 *  Auto-populated from a connecting host node when unset.
+	 */
+	git_email?: string | null,
+	/**
+	 *  Optional Git repository URL cloned into newly provisioned sandboxes (`install.sh` /
+	 *  `bootstrap.sh` / `setup.sh`). Never applied on normal computers.
+	 */
+	dotfiles_repo?: string | null,
 	role: UserRole,
 	has_password: boolean,
 	/**  OIDC issuer identifiers linked to this user. */

@@ -718,6 +718,7 @@ mod tests {
                 name: "Feat / Auth".into(),
                 git_name: "Ada".into(),
                 git_email: "ada@x".into(),
+                dotfiles_repo: None,
             },
             cpus: None,
             mem_mib: None,

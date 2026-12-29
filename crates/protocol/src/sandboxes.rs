@@ -484,9 +484,12 @@ pub struct GuestBootstrap {
     pub join_token: String,
     /// The sandbox's name (`TURNOUT_NODE_NAME`).
     pub name: String,
-    /// Git identity for commits made in the sandbox (the Hub user's, else "Turnout").
+    /// Git identity for commits made in the sandbox (the user's account, else "Turnout").
     pub git_name: String,
     pub git_email: String,
+    /// Optional personal dotfiles Git repository applied once on sandbox boot (non-fatal).
+    #[serde(default)]
+    pub dotfiles_repo: Option<String>,
 }
 
 /// Where a guest's `turnoutd` env file lives.
@@ -679,9 +682,36 @@ if has git; then
   git config --file /root/.gitconfig user.name {name}
   git config --file /root/.gitconfig user.email {email}
 fi
-{start_cmd}"#,
+{dotfiles}{start_cmd}"#,
         name = q(&guest.git_name),
         email = q(&guest.git_email),
+        dotfiles = dotfiles_snippet(guest.dotfiles_repo.as_deref(), "/root"),
+    )
+}
+
+/// Optional non-fatal POSIX shell snippet that clones a personal dotfiles repository into
+/// `<home>/.turnout-dotfiles` and runs `install.sh`, `bootstrap.sh`, or `setup.sh` if present.
+/// Never fails sandbox provisioning.
+pub fn dotfiles_snippet(repo: Option<&str>, home: &str) -> String {
+    let Some(repo) = repo.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    format!(
+        "if command -v git >/dev/null 2>&1; then\n\
+         ( HOME={home} DOTFILES_DIR=\"{home}/.turnout-dotfiles\"; \
+           if [ ! -d \"$DOTFILES_DIR/.git\" ]; then \
+             GIT_TERMINAL_PROMPT=0 git clone --depth 1 {repo} \"$DOTFILES_DIR\"; \
+           fi && \
+           for s in install.sh bootstrap.sh setup.sh; do \
+             if [ -f \"$DOTFILES_DIR/$s\" ]; then \
+               (cd \"$DOTFILES_DIR\" && sh \"$s\"); break; \
+             fi; \
+           done \
+         ) || echo 'turnout: dotfiles setup failed (continuing)' >&2\n\
+         fi\n",
+        home = q(home),
+        repo = q(repo),
     )
 }
 
@@ -850,6 +880,7 @@ mod tests {
             name: "My Box".into(),
             git_name: "O'Brien".into(),
             git_email: "o@x".into(),
+            dotfiles_repo: None,
         };
         let env = g.env_file().unwrap();
         assert!(env.contains("TURNOUT_HUB_URL=http://10.0.0.1:7878\n"));
@@ -867,6 +898,7 @@ mod tests {
             name: "n".into(),
             git_name: "O'Brien".into(),
             git_email: "o@x".into(),
+            dotfiles_repo: None,
         };
         let s = bootstrap_script(&g, GuestStart::Systemd);
         assert!(s.contains(GUEST_MARKER_FILE));

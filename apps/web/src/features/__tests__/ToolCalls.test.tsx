@@ -169,6 +169,53 @@ describe("one tool call", () => {
     expect(screen.getByRole("button", { name: /Ran make/ }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("no rule")).toBeNull();
   });
+
+  it("renders Turnout prose notes in proportional sans instead of monospace, while keeping setup output monospace", async () => {
+    const { container } = render(
+      <>
+        <ToolCall
+          it={item("The agent stopped", { turnout: "stopped", output: "The node restarted while the agent was working. Retry sends the message again." }, "failed")}
+          running={false}
+          wentOn={false}
+        />
+        <ToolCall it={item("Setup", { turnout: "setup", output: "npm ci\nadded 12 packages" }, "failed")} running={false} wentOn={false} />
+      </>,
+    );
+    const prose = screen.getByText(/The node restarted while the agent was working/);
+    expect(prose.tagName).not.toBe("PRE");
+    expect(prose.className).not.toContain("font-mono");
+    expect(prose.className).not.toContain("font-code");
+    const setupPre = container.querySelector("pre");
+    expect(setupPre?.textContent).toContain("npm ci");
+    expect(setupPre?.className).toContain("font-code");
+  });
+
+  it("uses proportional text for prose tool outputs and file counts, reserving mono for code and paths", async () => {
+    render(
+      <>
+        <ToolCall
+          it={item("Web search", { kind: "other", rawOutput: "Found three relevant design notes about spacing and typography." }, "completed")}
+          running={false}
+        />
+        <ToolCall
+          it={item("Edit", {
+            kind: "edit",
+            content: [
+              { type: "diff", path: "/p/src/a.ts", oldText: "a", newText: "b" },
+              { type: "diff", path: "/p/src/b.ts", oldText: "c", newText: "d" },
+            ],
+          })}
+          running={false}
+        />
+      </>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Web search/ }));
+    const prose = screen.getByText(/Found three relevant design notes/);
+    expect(prose.tagName).not.toBe("PRE");
+    expect(prose.className).not.toContain("font-mono");
+    const count = screen.getByText("2 files");
+    expect(count.className).not.toContain("font-mono");
+  });
 });
 
 describe("code in replies", () => {

@@ -414,16 +414,17 @@ fn quit_on_signals(app: AppHandle) {
     });
 }
 
-/// WebKitGTK only offers `getUserMedia` with MediaStream turned on. Keep smooth scrolling enabled
-/// so discrete mouse-wheel steps animate smoothly across frames like modern browsers (touchpads
-/// continue to stream fine per-frame deltas natively).
+/// WebKitGTK only offers `getUserMedia` with MediaStream turned on. Keep smooth scrolling and GPU
+/// hardware acceleration enabled so discrete wheel steps and long conversations composite smoothly
+/// on the GPU instead of software-rasterizing on the CPU (respects `WEBKIT_DISABLE_COMPOSITING_MODE`).
 #[cfg(target_os = "linux")]
 fn set_up_webkit(window: &tauri::WebviewWindow) {
     let _ = window.with_webview(|w| {
-        use webkit2gtk::{SettingsExt, WebViewExt};
+        use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
         if let Some(settings) = WebViewExt::settings(&w.inner()) {
             settings.set_enable_media_stream(true);
             settings.set_enable_smooth_scrolling(true);
+            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Always);
             // Debug builds: the page's console goes to the terminal.
             settings.set_enable_write_console_messages_to_stdout(cfg!(debug_assertions));
         }

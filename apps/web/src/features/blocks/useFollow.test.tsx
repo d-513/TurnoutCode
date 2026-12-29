@@ -305,4 +305,41 @@ describe("useFollow", () => {
     scroller.setHeight(2300);
     expect(scroller.top).toBe(1800);
   });
+
+  it("does zero layout queries during continuous scrolling and repeated wheel ticks, and never writes scrollTop mid-scroll", () => {
+    render(<Harness />);
+    const view = screen.getByTestId("view");
+    const tool = screen.getByRole("button", { name: "Tool" });
+    const scroller = makeScrollable(view, { height: 2000, client: 500 });
+    scroller.setHeight(2000);
+    expect(scroller.top).toBe(1500);
+
+    // First upward wheel detaches from the bottom (allowed to inspect layout once).
+    fireEvent.wheel(view, { deltaY: -40 });
+
+    const rectSpy = vi.spyOn(view, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 500, height: 500 } as DOMRect);
+    const childRectSpy = vi.spyOn(tool, "getBoundingClientRect").mockReturnValue({ top: 100, bottom: 130, height: 30 } as DOMRect);
+    const styleSpy = vi.spyOn(window, "getComputedStyle");
+
+    // Continuous upward wheel ticks + smooth-scroll frames: ZERO getBoundingClientRect or getComputedStyle calls!
+    for (let top = 1480; top >= 1000; top -= 20) {
+      fireEvent.wheel(tool, { deltaY: -20 });
+      scroller.scrollTo(top);
+    }
+    expect(rectSpy).not.toHaveBeenCalled();
+    expect(childRectSpy).not.toHaveBeenCalled();
+    expect(styleSpy).not.toHaveBeenCalled();
+
+    // Streaming growth mid-scroll must NOT write scrollTop or cancel smooth-scroll animation.
+    const setTopSpy = vi.spyOn(view, "scrollTop", "set");
+    scroller.setHeight(2300);
+    expect(setTopSpy).not.toHaveBeenCalled();
+    expect(scroller.top).toBe(1000);
+
+    // Once scrolling settles (`scrollend`), anchor is captured once.
+    act(() => {
+      view.dispatchEvent(new Event("scrollend"));
+    });
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+  });
 });

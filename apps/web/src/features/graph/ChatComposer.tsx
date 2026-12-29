@@ -445,7 +445,7 @@ export function ChatComposer({
                     ? "Anything to add (optional)"
                     : "Ask for a change, a fix or an explanation, or type /plan"
           }
-          className={page ? "px-4 pt-2.5 pb-1.5 text-base" : "px-3.5 pt-2 pb-1 text-sm"}
+          className={page ? "px-3.5 pt-2.5 pb-1 text-[13px] leading-[1.58]" : "px-3.5 pt-2 pb-1 text-[13px] leading-[1.55]"}
         />
         <DraftAttachments projectId={project.id} draftKey={key} onOpen={setViewing} className={page ? "px-3.5 pt-1 pb-1.5" : "px-2.5 pb-1"} />
         {task ? (

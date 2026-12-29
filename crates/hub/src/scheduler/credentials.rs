@@ -45,15 +45,27 @@ impl Scheduler {
         Ok((b, sandbox))
     }
 
-    /// `DaemonRequest::ChatSetup`: the agent's profile and login, the *auto* credentials allowed
-    /// there and those given to this chat before.
+    /// `DaemonRequest::ChatSetup`: the shared all-agents layer merged with the agent's profile.
     async fn agent_profile(
         &self,
         owner: turnout_protocol::ids::UserId,
         harness: HarnessKind,
     ) -> ApiResult<Option<turnout_protocol::model::HarnessProfileSecret>> {
         let db = &self.state.db;
-        Ok(match db::harness::binding_for(db, owner, harness).await? {
+        let shared =
+            match db::harness::get_meta_by_name(db, owner, crate::api::access::SHARED_PROFILE_NAME)
+                .await?
+            {
+                Some(meta) => match db::harness::get_blob(db, meta.id).await? {
+                    Some(blob) => Some(
+                        crypto::decrypt_profile(&store::key(&self.state)?, meta.id, &blob)
+                            .map_err(|e| ApiErr::Internal(anyhow::anyhow!("{e}")))?,
+                    ),
+                    None => None,
+                },
+                None => None,
+            };
+        let specific = match db::harness::binding_for(db, owner, harness).await? {
             Some(id) => match db::harness::get_blob(db, id).await? {
                 Some(blob) => Some(
                     crypto::decrypt_profile(&store::key(&self.state)?, id, &blob)
@@ -62,7 +74,8 @@ impl Scheduler {
                 None => None,
             },
             None => None,
-        })
+        };
+        Ok(crate::api::access::merge_profiles(shared, specific))
     }
 
     /// The agent's setup and login for a session without a chat (a commit message) on `node`, in
@@ -113,8 +126,18 @@ impl Scheduler {
                 .find(|g| g.credential_id == c)
                 .map(|g| g.state)
         };
+        let (git_name, git_email) = if sandbox {
+            match db::users::get(db, owner).await? {
+                Some(u) => (u.git_name, u.git_email),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
         let mut out = ChatSetup {
             profile,
+            git_name,
+            git_email,
             ..Default::default()
         };
         for c in db::credentials::list_for_user(db, owner).await? {

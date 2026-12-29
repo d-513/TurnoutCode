@@ -84,7 +84,7 @@ export function EditMessage({ projectId, blockId, it, cut, onDone }: { projectId
   };
   return (
     <>
-      <div {...files.drop} className="relative rounded-md bg-field outline outline-field-line -outline-offset-1 focus-within:outline-faint">
+      <div {...files.drop} className="relative rounded-[14px] bg-field outline outline-field-line -outline-offset-1 focus-within:outline-faint">
         <PromptArea
           ref={field}
           autoFocus

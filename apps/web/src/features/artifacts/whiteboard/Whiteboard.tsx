@@ -4,13 +4,14 @@
 // Saving: the board saves itself a second after the last change (`onSave` gets a whole `.excalidraw` file, also for a
 // Mermaid source). Only what the user does makes it dirty, not what Excalidraw adjusts on load. When the file changes
 // elsewhere, a clean board follows; a dirty one keeps the user's work and asks which to keep.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CaptureUpdateAction, convertToExcalidrawElements, Excalidraw, getCommonBounds, hashElementsVersion, MainMenu, restoreElements, THEME } from "@excalidraw/excalidraw";
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI, ExcalidrawInitialDataState, NormalizedZoomValue } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import "@excalidraw/excalidraw/index.css";
 import "./whiteboard.css";
 import { bindArrows, FONT, freeCrossingArrows, fromMermaid, PAPER, parseExcalidraw, serializeBoard, type Board, type DiagramFormat } from "../../../lib/diagram";
+import { useDark } from "../../../lib/theme";
 import { Button } from "../../../components/ui";
 import { CodeBlock } from "../../blocks/Markdown";
 import { mermaidConfig } from "./theme";
@@ -71,18 +72,6 @@ async function build(source: string, format: DiagramFormat): Promise<Scene> {
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error: /, "");
-
-const DARK = "(prefers-color-scheme: dark)";
-function useDark(): boolean {
-  return useSyncExternalStore(
-    (on) => {
-      const mq = window.matchMedia(DARK);
-      mq.addEventListener("change", on);
-      return () => mq.removeEventListener("change", on);
-    },
-    () => window.matchMedia(DARK).matches,
-  );
-}
 
 export default function Whiteboard({ source, format, readOnly = false, onSave, onDirty }: WhiteboardProps) {
   const dark = useDark();

@@ -1,6 +1,6 @@
 // The conversation, drawn as one track (`.track` in index.css): prompts are stops, agent text runs alongside,
 // tool calls are ticks, approvals hold the line. OWNER: W5 (Team B — session workspace).
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ApprovalKind, BlockId, HarnessKind, ProjectId, Round, SessionEventId, StepKind, Task } from "../../bindings";
 import { stepName, type Outcome } from "../../lib/steps";
 import { blockAction } from "../../store/app";
@@ -9,9 +9,9 @@ import { splitInlineCode, splitMessage, type ItemOf, type TimelineItem } from ".
 import { foldable } from "../../lib/tools";
 import { CHEVRON, Elapsed, ToolCall, ToolGroup } from "./ToolCall";
 import { AgentLogo } from "../../components/AgentLogo";
-import { Button, cx } from "../../components/ui";
+import { Button, cx, Spinner } from "../../components/ui";
 import { Question } from "./Question";
-import { IconAttention, IconBranch, IconCheckCircle, IconChevron, IconClock, IconFile, IconImage, IconRefresh, IconServer, IconSwap, IconUser, IconXCircle, TurnoutMark } from "../../components/icons";
+import { IconAttention, IconBranch, IconCheckCircle, IconChevron, IconClock, IconFile, IconImage, IconRefresh, IconServer, IconSwap, IconXCircle, TurnoutMark } from "../../components/icons";
 import { CodeBlock, Markdown } from "./Markdown";
 import { MessageActions, type Revising } from "./MessageActions";
 import { Pins, type Pin } from "./Pins";
@@ -85,7 +85,7 @@ export function EventStream({
   const content = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLOListElement>(null);
   // Follows the end while the user is there; holds still when they are not (`useFollow`, `lib/follow.ts`).
-  const { jumpShown, toEnd, toElement } = useFollow(view, content, blockId, followSignal);
+  const { jumpShown, toEnd, toElement, scrolling } = useFollow(view, content, blockId, followSignal);
 
   const rows = useMemo(() => layout(items, blockId), [items, blockId]);
   const pinned = useMemo(() => {
@@ -146,12 +146,13 @@ export function EventStream({
       working={i === cutAt && working}
       onRevise={onRevise}
       onDone={finish}
+      scrolling={scrolling}
     />
     );
     const o = results.get(items[i + (group ? group.length - 1 : 0)]?.id);
     if (!o) return [{ i, line }];
     const result = (
-      <li key={`result:${o.message}`} className="[--gap:1.25rem]">
+      <li key={`result:${o.message}`} className="[--gap:0.875rem]">
         <StepResult projectId={projectId} blockId={blockId} outcome={o} />
       </li>
     );
@@ -163,12 +164,12 @@ export function EventStream({
   // One list, so that a message that has waited stays the same element when its turn comes.
   const ends = [
     tail ? (
-      <li key="tail" className="[--gap:1.25rem]">
+      <li key="tail" className="[--gap:0.875rem]">
         {tail}
       </li>
     ) : null,
     running && !ending ? (
-      <li key="working" className="[--gap:1rem]">
+      <li key="working" data-ending="" className="[--gap:0.75rem]">
         <Working since={since} thought={thought} />
       </li>
     ) : null,
@@ -180,13 +181,13 @@ export function EventStream({
       <div
         ref={view}
         // Our own anchoring (useFollow) instead of the browser's, which WebKit lacks and which would fight ours.
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]"
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain will-change-scroll [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]"
         aria-live="polite"
         // Read out when it is finished, not word by word.
         aria-busy={running}
         aria-label="Conversation"
       >
-        <div ref={content} className="chat-col pt-8 pb-10 text-[15px] leading-[1.65]">
+        <div ref={content} className="chat-col pt-5 pb-8 text-[13px] leading-[1.6] tracking-[-0.004em]">
           {items.length === 0 && !tail && !running ? (
             <div className="flex flex-col items-center gap-1 pt-[12vh] text-center">
               <p className="text-fg">No messages yet</p>
@@ -283,17 +284,17 @@ function fold(rows: Placed[]): { i: number; r: Placed; group?: ItemOf<"tool">[] 
 /** Space above an item: a new prompt starts a new section, consecutive tool calls form one list. */
 function gap(it: TimelineItem, prev: TimelineItem | undefined, self: BlockId): string {
   if (!prev) return "[--gap:0px]";
-  if (it.kind === "user") return "[--gap:2.5rem]";
-  if (it.kind === "tool" && prev.kind === "tool") return "[--gap:0px]";
+  if (it.kind === "user") return "[--gap:1.5rem]";
+  if (it.kind === "tool" && prev.kind === "tool") return "[--gap:0.125rem]";
   // Lines in a row are one list: reports that came in together, messages written one after the other.
   const line = lineLike(it, self);
   const after = lineLike(prev, self);
-  if ((line || it.kind === "tool") && (after || prev.kind === "tool")) return "[--gap:0px]";
-  if (line || after) return "[--gap:0.75rem]";
-  if (it.kind === "subagent" && prev.kind === "subagent") return "[--gap:0px]";
-  if (it.kind === "plan" || prev.kind === "plan") return "[--gap:0.5rem]";
-  if (it.kind === "tool" || prev.kind === "tool" || it.kind === "subagent" || prev.kind === "subagent" || it.kind === "check") return "[--gap:0.75rem]";
-  return "[--gap:1.25rem]";
+  if ((line || it.kind === "tool") && (after || prev.kind === "tool")) return "[--gap:0.125rem]";
+  if (line || after) return "[--gap:0.5rem]";
+  if (it.kind === "subagent" && prev.kind === "subagent") return "[--gap:0.125rem]";
+  if (it.kind === "plan" || prev.kind === "plan") return "[--gap:0.375rem]";
+  if (it.kind === "tool" || prev.kind === "tool" || it.kind === "subagent" || prev.kind === "subagent" || it.kind === "check") return "[--gap:0.5rem]";
+  return "[--gap:0.75rem]";
 }
 
 type RowProps = Placed & {
@@ -315,16 +316,17 @@ type RowProps = Placed & {
   revise: Revising["mode"] | undefined;
   onRevise: (r: Revising | null) => void;
   onDone: () => void;
+  scrolling: RefObject<boolean>;
 } & Omit<Cut, "waits">;
 
 /** Memoised: while text streams in, only its own row is drawn again. */
-const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, aside, wentOn, running, ending, since, pin, waitingFor, canSteer, revise, more, working, onRevise, onDone, round, limit }: RowProps) {
+const Row = memo(function Row({ projectId, blockId, it, gap, named, step, aside, wentOn, running, ending, since, pin, waitingFor, canSteer, revise, more, working, onRevise, onDone, scrolling, round, limit }: RowProps) {
   const [hover, setHover] = useState(false);
   const message = it.kind === "user" || it.kind === "agent";
   const cut = { more, working, waits: !!waitingFor };
   if (!message) {
     return (
-      <li data-id={it.id} data-step={step ?? undefined} className={gap}>
+      <li data-id={it.id} data-step={step ?? undefined} data-ending={ending ? "" : undefined} className={gap}>
         <Item projectId={projectId} blockId={blockId} it={it} running={running} wentOn={wentOn} ending={ending} since={since} />
       </li>
     );
@@ -334,33 +336,26 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, 
       data-id={it.id}
       data-cut={revise}
       data-step={step ?? undefined}
-      className={cx("msg", gap)}
+      className={cx("msg group/msg", gap)}
       onPointerEnter={(e) => {
-        if (e.pointerType === "mouse") setHover(true);
+        if (e.pointerType === "mouse" && !scrolling.current) setHover(true);
       }}
       onPointerLeave={() => setHover(false)}
     >
       {it.kind === "agent" ? (
         <>
-          {logo ? (
-            <Mark>
-              <span className="bg-bg py-1">
-                <AgentLogo agent={it.payload.harness} size={15} />
-              </span>
-            </Mark>
-          ) : null}
-          <span className={named ? "mb-0.5 block text-sm leading-6 text-muted" : "sr-only"}>{harnessLabel(it.payload.harness)}</span>
+          {named ? (
+            <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-faint select-none">
+              <AgentLogo agent={it.payload.harness} size={13} />
+              <span>{harnessLabel(it.payload.harness)}</span>
+            </div>
+          ) : (
+            <span className="sr-only">{harnessLabel(it.payload.harness)}</span>
+          )}
           <Markdown text={it.payload.text} className={aside ? "text-muted" : "transition-colors"} />
         </>
       ) : revise === "edit" ? (
-        <>
-          <Mark className="h-11!">
-            <span className={cx("bg-bg py-1", waitingFor ? "text-muted" : "text-fg")}>
-              {waitingFor ? <IconClock size={13} /> : <IconUser size={13} />}
-            </span>
-          </Mark>
-          <EditMessage projectId={projectId} blockId={blockId} it={it} cut={cut} onDone={onDone} />
-        </>
+        <EditMessage projectId={projectId} blockId={blockId} it={it} cut={cut} onDone={onDone} />
       ) : (
         <>
           {round ? <RoundLabel round={round} limit={limit} /> : null}
@@ -368,7 +363,8 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, 
           {revise === "delete" ? (
             <ConfirmDelete blockId={blockId} it={it} cut={cut} onDone={onDone} />
           ) : waitingFor ? (
-            <p className="mt-1.5 flex flex-wrap items-center gap-x-3 text-[13px] leading-5 text-muted">
+            <p className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2.5 text-xs leading-5 text-muted">
+              <IconClock size={12} className="shrink-0 text-faint" />
               {waitingFor}
               {canSteer ? <SendNow blockId={blockId} eventId={it.id} /> : null}
             </p>
@@ -380,10 +376,10 @@ const Row = memo(function Row({ projectId, blockId, it, gap, logo, named, step, 
   );
 });
 
-/** Sits on the line, level with the first line of text. `bg-bg` interrupts the line behind it. */
+/** Inline leading mark slot (kept exported for sub-components). */
 export function Mark({ children, className }: { children?: ReactNode; className?: string }) {
   return (
-    <span aria-hidden className={cx("track-mark", className)}>
+    <span aria-hidden className={cx("inline-flex shrink-0 items-center justify-center", className)}>
       {children}
     </span>
   );
@@ -408,16 +404,24 @@ function UserMessage({
 }) {
   const files = it.payload.attachments;
   return (
-    <div className="msg-sent relative rounded-2xl border border-line-soft bg-raised px-4 py-3">
-      <Mark className="-left-8">
-        <span className={cx("bg-bg py-1", waits ? "text-muted" : "text-fg")}>
-          {waits ? <IconClock size={13} /> : turnout ? <TurnoutMark size={13} /> : <IconUser size={13} />}
-        </span>
-      </Mark>
-      <span className="sr-only">{turnout ? "Turnout: " : "You: "}</span>
-      <time className="float-right ml-4 text-xs leading-6 text-faint select-none">{relativeTime(it.at)}</time>
-      {it.payload.step ? <StepText step={it.payload.step} brief={it.brief} text={it.payload.text} bare={bare} /> : <MessageText text={it.payload.text} />}
-      {files.length ? <Chips projectId={projectId} paths={files} onOpen={(p) => openArtifact(blockId, p)} className={it.payload.text ? "mt-2" : "pt-0.5"} /> : null}
+    <div className="flex items-end justify-end gap-2.5">
+      <time className="shrink-0 pb-1 text-xs text-faint opacity-0 select-none group-hover/msg:opacity-100 pointer-coarse:opacity-100">{relativeTime(it.at)}</time>
+      <div
+        className={cx(
+          "msg-sent w-fit max-w-[84%] min-w-0 rounded-[14px] border border-line bg-raised px-3.5 py-2 shadow-bubble",
+          waits && "opacity-80",
+        )}
+      >
+        <span className="sr-only">{turnout ? "Turnout: " : "You: "}</span>
+        {turnout ? (
+          <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-faint">
+            <TurnoutMark size={12} />
+            <span>Turnout</span>
+          </p>
+        ) : null}
+        {it.payload.step ? <StepText step={it.payload.step} brief={it.brief} text={it.payload.text} bare={bare} /> : <MessageText text={it.payload.text} />}
+        {files.length ? <Chips projectId={projectId} paths={files} onOpen={(p) => openArtifact(blockId, p)} className={it.payload.text ? "mt-1.5" : "pt-0.5"} /> : null}
+      </div>
     </div>
   );
 }
@@ -510,15 +514,15 @@ function StepText({ step, brief, text, bare }: { step: StepKind; brief: ItemOf<"
 function Verdict({ it }: { it: ItemOf<"verdict"> }) {
   const { ok, problems } = it.payload;
   return (
-    <div className="text-sm leading-6">
-      <Mark>
-        <span className={cx("bg-bg py-1", ok ? "text-ok" : "text-err")}>
+    <div className="rounded-[14px] border border-line bg-pane/75 px-3.5 py-2.5 text-[12.5px] leading-[1.55] shadow-card">
+      <p className="flex items-center gap-2 font-medium text-fg">
+        <span aria-hidden className={ok ? "text-ok" : "text-err"}>
           {ok ? <IconCheckCircle size={13} /> : <IconXCircle size={13} />}
         </span>
-      </Mark>
-      <p className="font-medium text-fg">{ok ? "Review: good" : `Review: ${problems.length === 1 ? "1 problem" : `${problems.length} problems`}`}</p>
+        <span>{ok ? "Review: good" : `Review: ${problems.length === 1 ? "1 problem" : `${problems.length} problems`}`}</span>
+      </p>
       {problems.length ? (
-        <ol className="mt-1 list-decimal space-y-1 pl-5 text-muted">
+        <ol className="mt-1.5 list-decimal space-y-1 pl-6 text-muted">
           {problems.map((p, i) => (
             <li key={i} className="wrap-anywhere">
               {p}
@@ -530,7 +534,7 @@ function Verdict({ it }: { it: ItemOf<"verdict"> }) {
   );
 }
 
-/** The open end of the track, and how long this turn has taken. What the agent thinks is a press away, like a tool call. */
+/** The open end of the conversation while the agent works. What the agent thinks is a press away. */
 function Working({ since, thought }: { since: number | undefined; thought: string }) {
   const [open, setOpen] = useState(false);
   const word = <span className="shimmer">{thought ? "Thinking" : "Working"}</span>;
@@ -541,21 +545,23 @@ function Working({ since, thought }: { since: number | undefined; thought: strin
     </span>
   ) : null;
   return (
-    <div className="pb-4 text-sm leading-6 text-muted">
+    <div className="pb-2 text-xs leading-6 text-muted">
       <span aria-hidden className="track-end" />
       {thought ? (
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="group/tool inline-flex items-center gap-2 hover:text-fg">
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="group/tool inline-flex items-center gap-2 rounded-lg px-1.5 py-0.5 hover:bg-fg/[0.04] hover:text-fg">
+          <Spinner size={11} className="text-fg" />
           {word}
           {time}
           <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
         </button>
       ) : (
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex items-center gap-2 px-1.5 py-0.5">
+          <Spinner size={11} className="text-fg" />
           {word}
           {time}
         </span>
       )}
-      {thought && open ? <Tail className="mt-1 max-h-24 text-faint">{thought}</Tail> : null}
+      {thought && open ? <Tail className="mt-1.5 max-h-28 rounded-xl border border-line-soft bg-pane/70 px-3 py-2 text-xs leading-[1.55] text-faint">{thought}</Tail> : null}
     </div>
   );
 }
@@ -621,7 +627,19 @@ export function Quoted({ text }: { text: string }) {
 
 // --- tool calls: ToolCall.tsx ----------------------------------------------------------
 
-const OUTPUT = "overflow-auto rounded-xl border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6]";
+const OUTPUT = "overflow-auto rounded-xl border border-line bg-pane px-3 py-2 font-code text-xs leading-[1.55]";
+const PROSE_BOX = "overflow-auto rounded-xl border border-line-soft bg-pane/75 px-3.5 py-2.5 text-[12.5px] leading-[1.58]";
+
+/** True when an approval title looks like a shell command or file path rather than a plain-English description. */
+function looksCommandLike(text: string): boolean {
+  const s = text.trim();
+  if (!s) return false;
+  if (s.includes("\n")) return true;
+  // Shell operators, flags, paths, env assignments, or lowercase command tokens.
+  if (/[|&;`$<>]/.test(s) || /(?:^|\s)(?:--?[a-zA-Z]|\/|~\/|\.\.?\/|[A-Z_][A-Z0-9_]*=)/.test(s)) return true;
+  // Single token or starts with a lowercase program name (not a capitalized English sentence).
+  return !/\s/.test(s) || /^[a-z0-9_./-]+(?:\s|$)/.test(s);
+}
 
 // --- where and by whom the chat goes on ---------------------------------------------------
 
@@ -652,11 +670,11 @@ function Moved({ it }: { it: ItemOf<"moved"> }) {
 /** A quiet line of its own: from here on somebody or somewhere else. */
 function Took({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
-    <div className="text-sm leading-6 text-muted">
-      <Mark>
-        <span className="bg-bg py-1 text-muted">{icon}</span>
-      </Mark>
-      {children}
+    <div className="flex items-start gap-2 px-1 text-[12.5px] leading-5 text-muted">
+      <span aria-hidden className="mt-0.5 shrink-0 text-faint">
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1">{children}</span>
     </div>
   );
 }
@@ -679,24 +697,22 @@ function Switched({ icon, context, children }: { icon: ReactNode; context: strin
           <IconChevron size={11} className={cx("text-ghost transition-transform duration-150", open && "rotate-90")} />
         </button>
       </Took>
-      {open ? <pre className={cx(OUTPUT, "mt-1 wrap-anywhere whitespace-pre-wrap text-muted")}>{context}</pre> : null}
+      {open ? <p className={cx(PROSE_BOX, "mt-1 wrap-anywhere whitespace-pre-wrap text-muted")}>{context}</p> : null}
     </>
   );
 }
 
 // --- approvals --------------------------------------------------------------------------
 
-/** The line stops here until the user decides. Used for agent requests and for session-level gates. */
+/** The conversation pauses here until the user decides. Used for agent requests and for session-level gates. */
 export function Gate({ label, title, children, actions }: { label: string; title: string; children?: ReactNode; actions: ReactNode }) {
   return (
-    <div role="group" aria-label={label}>
-      <Mark>
-        <span className="bg-bg py-1 text-warn">
-          <IconAttention size={14} />
-        </span>
-      </Mark>
-      <p className="text-sm leading-6 text-warn">{label}</p>
-      <p className="text-pretty text-fg">{title}</p>
+    <div role="group" aria-label={label} className="rounded-[14px] border border-warn/25 bg-warn/[0.045] px-4 py-3">
+      <p className="flex items-center gap-1.5 text-xs font-medium text-warn">
+        <IconAttention size={13} />
+        <span>{label}</span>
+      </p>
+      <p className="mt-1 text-[13px] leading-[1.55] text-pretty text-fg">{title}</p>
       {children}
       <div className="mt-3 flex flex-wrap items-center gap-2">{actions}</div>
     </div>
@@ -721,11 +737,9 @@ function Approval({ blockId, it }: { blockId: BlockId; it: ItemOf<"approval"> })
     const kind = option?.kind ?? (answered === "reject" ? "reject_once" : "allow_once");
     const rejected = kind.startsWith("reject");
     return (
-      <div className="flex items-baseline gap-4 text-sm leading-6">
-        <Mark>
-          <span className="ml-[7px] w-[7px] border-t border-faint" />
-        </Mark>
-        <span className="min-w-0 truncate font-mono text-[13px] text-muted" title={p.title}>
+      <div className="flex items-center gap-2 px-1 text-[12.5px] leading-6">
+        <span aria-hidden className="size-1 shrink-0 rounded-full bg-ghost" />
+        <span className={cx("min-w-0 truncate text-muted", looksCommandLike(p.title) && "font-code text-xs")} title={p.title}>
           {p.title}
         </span>
         <span className={cx("ml-auto shrink-0 text-xs", rejected ? "text-err" : "text-faint")}>{OUTCOME[kind]}</span>
@@ -767,7 +781,11 @@ function Approval({ blockId, it }: { blockId: BlockId; it: ItemOf<"approval"> })
         </>
       }
     >
-      <pre className={cx(OUTPUT, "mt-2 max-h-60 wrap-anywhere whitespace-pre-wrap text-fg")}>{p.title}</pre>
+      {looksCommandLike(p.title) ? (
+        <pre className={cx(OUTPUT, "mt-2 max-h-60 wrap-anywhere whitespace-pre-wrap text-fg")}>{p.title}</pre>
+      ) : (
+        <p className={cx(PROSE_BOX, "mt-2 max-h-60 wrap-anywhere whitespace-pre-wrap text-fg")}>{p.title}</p>
+      )}
     </Gate>
   );
 }

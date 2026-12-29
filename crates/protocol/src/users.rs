@@ -52,6 +52,18 @@ pub struct User {
     pub username: String,
     pub display_name: Option<String>,
     pub email: Option<String>,
+    /// Git `user.name` injected into sandboxes (never overrides normal computers).
+    /// Auto-populated from a connecting host node when unset.
+    #[serde(default)]
+    pub git_name: Option<String>,
+    /// Git `user.email` injected into sandboxes (never overrides normal computers).
+    /// Auto-populated from a connecting host node when unset.
+    #[serde(default)]
+    pub git_email: Option<String>,
+    /// Optional Git repository URL cloned into newly provisioned sandboxes (`install.sh` /
+    /// `bootstrap.sh` / `setup.sh`). Never applied on normal computers.
+    #[serde(default)]
+    pub dotfiles_repo: Option<String>,
     pub role: UserRole,
     pub has_password: bool,
     /// OIDC issuer identifiers linked to this user.
@@ -126,6 +138,20 @@ pub struct CreateUserRequest {
 
 fn default_user_role() -> UserRole {
     UserRole::User
+}
+
+/// `PATCH /api/v1/auth/me`: update the signed-in user's own sandbox identity & dotfiles settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct UpdateProfileRequest {
+    /// `Some(Some(v))` sets, `Some(None)` (or empty string) clears, `None` leaves unchanged.
+    #[serde(default)]
+    pub git_name: Option<Option<String>>,
+    /// `Some(Some(v))` sets, `Some(None)` (or empty string) clears, `None` leaves unchanged.
+    #[serde(default)]
+    pub git_email: Option<Option<String>>,
+    /// `Some(Some(url))` sets, `Some(None)` (or empty string) clears, `None` leaves unchanged.
+    #[serde(default)]
+    pub dotfiles_repo: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

@@ -148,6 +148,8 @@ fn hello(join_token: Option<&str>) -> Hello {
         name: "fake-daemon".into(),
         isolation_tier: IsolationTier::Host,
         capabilities: NodeCapabilities::default(),
+        git_name: None,
+        git_email: None,
     }
 }
 

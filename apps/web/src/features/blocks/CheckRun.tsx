@@ -47,8 +47,13 @@ export function CheckRun({ blockId, it }: { blockId: BlockId; it: ItemOf<"check"
 
   return (
     <div role="group" aria-label={`${WORDS[p.state]}: ${p.command}`}>
-      <span aria-hidden className="track-mark h-7 pointer-coarse:h-11">
-        <span className="flex bg-bg py-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className={LINE}
+      >
+        <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
           {running ? (
             <Spinner size={11} className="text-fg" />
           ) : p.state === "passed" ? (
@@ -56,18 +61,11 @@ export function CheckRun({ blockId, it }: { blockId: BlockId; it: ItemOf<"check"
           ) : bad ? (
             <IconX size={12} className="text-err" />
           ) : (
-            <span className="h-px w-[7px] bg-faint" />
+            <span className="size-1 rounded-full bg-ghost" />
           )}
         </span>
-      </span>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className={LINE}
-      >
         <span className={cx("shrink-0", p.state === "passed" ? "text-ok" : bad ? "text-err" : "")}>{WORDS[p.state]}</span>
-        <span className="min-w-0 truncate font-mono">{p.command}</span>
+        <span className="min-w-0 truncate font-code text-xs">{p.command}</span>
         <span className="shrink-0 text-faint tabular-nums">{running ? <Since at={it.at} /> : took(p.duration_ms)}</span>
         <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
       </button>
@@ -109,7 +107,7 @@ function Growing({ className, children }: { className?: string; children: string
   return (
     <pre
       ref={ref}
-      className={cx("overflow-auto rounded-xl border border-line bg-surface px-3.5 py-2.5 font-mono text-xs leading-[1.6] wrap-anywhere whitespace-pre-wrap text-muted", className)}
+      className={cx("overflow-auto rounded-xl border border-line bg-pane px-3 py-2 font-code text-xs leading-[1.55] wrap-anywhere whitespace-pre-wrap text-muted", className)}
     >
       {children}
     </pre>

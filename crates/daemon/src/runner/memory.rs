@@ -418,6 +418,8 @@ mod tests {
             name: "n".into(),
             isolation_tier: IsolationTier::Host,
             capabilities: Default::default(),
+            git_name: None,
+            git_email: None,
         };
         let l = link.clone();
         tokio::spawn(async move {

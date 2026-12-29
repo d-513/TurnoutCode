@@ -651,9 +651,14 @@ fn git_config_snippet(spec: &CreateSpec) -> String {
         "if command -v git >/dev/null 2>&1; then\n\
          git config --file /root/.gitconfig user.name {name}\n\
          git config --file /root/.gitconfig user.email {email}\n\
-         fi\n",
+         fi\n\
+         {dotfiles}",
         name = sh_quote(&spec.guest.git_name),
         email = sh_quote(&spec.guest.git_email),
+        dotfiles = turnout_protocol::sandboxes::dotfiles_snippet(
+            spec.guest.dotfiles_repo.as_deref(),
+            "/root",
+        ),
     )
 }
 
@@ -905,6 +910,7 @@ mod tests {
                 name: "x".into(),
                 git_name: "Turnout".into(),
                 git_email: "t@x".into(),
+                dotfiles_repo: None,
             },
             cpus: None,
             mem_mib: None,

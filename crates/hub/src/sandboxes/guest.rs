@@ -15,30 +15,28 @@ use std::{
 };
 use turnout_protocol::sandboxes::{GUEST_ARCHES, GUEST_DIR};
 
-/// Commits made in sandboxes carry Hub Settings' configured Git author, else the Hub user's
-/// global Git identity, else "Turnout" / "turnout@localhost".
-pub async fn git_identity(state: &crate::state::AppState) -> (String, String) {
-    let (cfg_name, cfg_email) = crate::settings::sandbox_git_identity(state).await;
-    let get = |key: &'static str| async move {
-        let out = tokio::process::Command::new("git")
-            .args(["config", "--global", key])
-            .output()
-            .await
-            .ok()?;
-        let v = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        (!v.is_empty()).then_some(v)
-    };
-    let name = match cfg_name {
-        Some(n) => n,
-        None => get("user.name").await.unwrap_or_else(|| "Turnout".into()),
-    };
-    let email = match cfg_email {
-        Some(e) => e,
-        None => get("user.email")
-            .await
-            .unwrap_or_else(|| "turnout@localhost".into()),
-    };
-    (name, email)
+/// Commits made in sandboxes carry the owning user's configured Git identity (auto-populated from
+/// their host nodes when unset), else `"Turnout"` / `"turnout@localhost"`, plus their optional
+/// sandbox dotfiles repository URL.
+pub async fn user_sandbox_profile(
+    state: &crate::state::AppState,
+    owner: turnout_protocol::ids::UserId,
+) -> (String, String, Option<String>) {
+    let user = crate::db::users::get(&state.db, owner).await.ok().flatten();
+    let name = user
+        .as_ref()
+        .and_then(|u| u.git_name.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Turnout".into());
+    let email = user
+        .as_ref()
+        .and_then(|u| u.git_email.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "turnout@localhost".into());
+    let dotfiles_repo = user
+        .and_then(|u| u.dotfiles_repo)
+        .filter(|s| !s.trim().is_empty());
+    (name, email, dotfiles_repo)
 }
 
 /// The `turnoutd` binary for `arch`, and whether it needs its libraries bundled.

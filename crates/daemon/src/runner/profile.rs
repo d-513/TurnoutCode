@@ -4,9 +4,10 @@
 //!   vars are injected; MCP servers and instructions travel over ACP session config.
 //! * `materialize` (ephemeral VMs): write profile files into the chat's private home
 //!   ([`super::credentials`], deleted with the chat's folder), mode `0700`/`0600`, and point
-//!   `CLAUDE_CONFIG_DIR` / `XDG_CONFIG_HOME` / `CODEX_HOME` at it (`agy` has
-//!   no such variable: `acp.rs` passes `--gemini_dir`). The instructions are added to each
-//!   agent's own file.
+//!   agent-specific config vars (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, …)
+//!   at it (`agy` has no such variable: `acp.rs` passes `--gemini_dir`), leaving
+//!   `XDG_CONFIG_HOME` untouched so sandbox `$HOME/.config` dotfiles stay visible. The
+//!   instructions are added to each agent's own file.
 
 use std::path::{Component, Path, PathBuf};
 use turnout_protocol::{
@@ -253,7 +254,7 @@ pub fn materialize(
     }
     for sub in [
         ".claude",
-        ".config",
+        ".config/opencode",
         ".codex",
         ".gemini",
         ".kimi-code",
@@ -266,7 +267,7 @@ pub fn materialize(
     let d = |s: &str| dir.join(s).display().to_string();
     out.env.extend([
         ("CLAUDE_CONFIG_DIR".to_owned(), d(".claude")),
-        ("XDG_CONFIG_HOME".to_owned(), d(".config")),
+        ("OPENCODE_CONFIG_DIR".to_owned(), d(".config/opencode")),
         ("CODEX_HOME".to_owned(), d(".codex")),
         ("KIMI_CODE_HOME".to_owned(), d(".kimi-code")),
         ("COPILOT_HOME".to_owned(), d(".copilot")),

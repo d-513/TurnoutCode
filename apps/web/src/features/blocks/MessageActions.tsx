@@ -44,7 +44,7 @@ export function MessageActions({
   ];
 
   return (
-    <div className={cx("msg-side", it.kind === "user" && "pt-2.5")} data-pinned={pin ? "" : undefined}>
+    <div className={cx("msg-side", it.kind === "user" && "pt-1.5")} data-pinned={pin ? "" : undefined}>
       <div className="msg-sticky">
         <span className="msg-more">
           <Menu

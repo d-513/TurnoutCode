@@ -40,13 +40,14 @@ const POLICY: { value: CredentialPolicy; title: string; description: string }[] 
 ];
 
 function fresh(p: CredentialPreset | null, nodes: Node[]): Draft {
+  const isAgent = (p?.agents.length ?? 0) > 0;
   return {
     id: null,
     tool: p?.id ?? null,
     name: p?.name ?? "",
-    policy: "ask",
-    computers: true,
-    sandboxes: false,
+    policy: isAgent ? "auto" : "ask",
+    computers: !isAgent,
+    sandboxes: isAgent,
     allProjects: true,
     projects: [],
     check: p?.check ?? "",
@@ -184,10 +185,11 @@ export function CredentialsSettings() {
         title="Credentials"
         description={
           <>
-            Logins for agents and the tools they run, such as gh, npm or a deploy key. Stored encrypted, never shown again, and hidden in chats. For pull
-            requests in Turnout, add a{" "}
+            Encrypted logins delivered into RAM-backed chat folders (never written to your computer's <code>$HOME</code>). Agent logins start
+            automatically in sandboxes; tool tokens (<code>gh</code>, <code>wrangler</code>, <code>npm</code>, deploy keys) ask by default. For PRs and
+            CI on the Hub, use{" "}
             <a className="underline" href="#/settings/hub?at=hub.git_hosts">
-              Git host under Hub
+              Git hosts under Hub
             </a>
             .
           </>
@@ -199,80 +201,109 @@ export function CredentialsSettings() {
         }
       />
       <ErrorLine error={error} />
-      <ul className="divide-y divide-line border-y border-line">
-        {list === null ? (
+      {list === null ? (
+        <ul className="divide-y divide-line border-y border-line">
           <li className="py-3">
             <Skeleton className="h-4 w-64 rounded" />
           </li>
-        ) : list.length === 0 ? (
-          <li className="py-3 text-xs text-muted">None yet. Add one, or start with your own login: pick a tool and "Use my login".</li>
-        ) : (
-          list.map((c) => {
-            const p = presetOf(c.tool);
-            const r = checks[c.id];
-            const given = c.uses.filter((u) => u.state === "given");
-            const what = [...c.env, ...c.files.map((f) => `~/${f}`)];
-            const policy = p?.agents.length ? "Always" : c.policy === "ask" ? "Asks you" : "Given";
-            const scope = c.computers && c.sandboxes ? "everywhere" : c.computers ? "computers" : "sandboxes";
-            return (
-              <li key={c.id} className="py-3">
-                <div className="flex items-start gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                      <span className="min-w-0 truncate text-sm font-medium text-fg">{c.name}</span>
-                      <span className="text-xs text-muted">{p?.label ?? c.tool}</span>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs">
-                      <span className="min-w-0 truncate font-mono text-fg" title={what.join(", ")}>
-                        {what.join(", ") || "Nothing stored"}
-                      </span>
-                      <span className="shrink-0 text-muted">
-                        {policy}, {scope}
-                      </span>
-                    </div>
-                  </div>
-                  <span className="flex shrink-0 items-center gap-1">
-                    <Button
-                      size="sm"
-                      busy={r === "busy"}
-                      disabled={!c.check || offline}
-                      title={offline ? NEEDS_HUB : c.check ? c.check : "No check command"}
-                      onClick={() => void check(c)}
-                    >
-                      Check
-                    </Button>
-                    <Button size="sm" variant="ghost" aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>
-                      {given.length ? `In ${given.length} chat${given.length === 1 ? "" : "s"}` : "Where"}
-                    </Button>
-                    <Menu
-                      label={`More for ${c.name}`}
-                      items={[
-                        { label: "Change", disabled: offline, onSelect: () => setDraft(editing(c)) },
-                        "separator",
-                        { label: "Delete", danger: true, disabled: offline, onSelect: () => setRemoving({ c, all: false }) },
-                      ]}
-                    />
-                  </span>
+        </ul>
+      ) : list.length === 0 ? (
+        <ul className="divide-y divide-line border-y border-line">
+          <li className="py-3 text-xs text-muted">None yet. Add an agent login for sandboxes, or a tool token (`gh`, `wrangler`, `npm`, deploy key).</li>
+        </ul>
+      ) : (
+        <div className="space-y-8">
+          {[
+            {
+              key: "agents",
+              title: "Agent logins",
+              hint: "Required to run agents inside sandboxes. Delivered automatically at chat start; computers keep using their own local logins unless enabled here.",
+              items: list.filter((c) => (presetOf(c.tool)?.agents.length ?? 0) > 0),
+            },
+            {
+              key: "tools",
+              title: "Tool & service credentials",
+              hint: "Tokens and keys for tools agents run (gh, wrangler, npm, gcloud, deploy keys). Ask by default via request_credential.",
+              items: list.filter((c) => (presetOf(c.tool)?.agents.length ?? 0) === 0),
+            },
+          ]
+            .filter((g) => g.items.length > 0)
+            .map((group) => (
+              <div key={group.key}>
+                <div className="mb-2">
+                  <h3 className="text-xs font-medium text-fg">{group.title}</h3>
+                  <p className="text-xs text-muted">{group.hint}</p>
                 </div>
-                {c.read_from ? (
-                  <p className="mt-0.5 text-2xs text-faint">
-                    Copied from {c.read_from}
-                    {c.read_at ? ` ${relativeTime(c.read_at)}` : ""}
-                  </p>
-                ) : null}
-                {r && r !== "busy" ? (
-                  <pre role="status" className={r.ok ? "mt-1 font-mono text-2xs whitespace-pre-wrap text-muted" : "mt-1 font-mono text-2xs whitespace-pre-wrap text-err"}>
-                    {r.ok ? "Works" : "Doesn't work"}
-                    {r.node_name ? ` on ${r.node_name}` : ""}
-                    {r.output ? `\n${r.output}` : ""}
-                  </pre>
-                ) : null}
-                {open === c.id ? <Uses c={c} offline={offline} onRemoveAll={() => setRemoving({ c, all: true })} /> : null}
-              </li>
-            );
-          })
-        )}
-      </ul>
+                <ul className="divide-y divide-line border-y border-line">
+                  {group.items.map((c) => {
+                    const p = presetOf(c.tool);
+                    const r = checks[c.id];
+                    const given = c.uses.filter((u) => u.state === "given");
+                    const what = [...c.env, ...c.files.map((f) => `~/${f}`)];
+                    const policy = p?.agents.length ? "Always" : c.policy === "ask" ? "Asks you" : "Given";
+                    const scope = c.computers && c.sandboxes ? "everywhere" : c.computers ? "computers" : "sandboxes";
+                    return (
+                      <li key={c.id} className="py-3">
+                        <div className="flex items-start gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                              <span className="min-w-0 truncate text-sm font-medium text-fg">{c.name}</span>
+                              <span className="text-xs text-muted">{p?.label ?? c.tool}</span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs">
+                              <span className="min-w-0 truncate font-mono text-fg" title={what.join(", ")}>
+                                {what.join(", ") || "Nothing stored"}
+                              </span>
+                              <span className="shrink-0 text-muted">
+                                {policy}, {scope}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="flex shrink-0 items-center gap-1">
+                            <Button
+                              size="sm"
+                              busy={r === "busy"}
+                              disabled={!c.check || offline}
+                              title={offline ? NEEDS_HUB : c.check ? c.check : "No check command"}
+                              onClick={() => void check(c)}
+                            >
+                              Check
+                            </Button>
+                            <Button size="sm" variant="ghost" aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>
+                              {given.length ? `In ${given.length} chat${given.length === 1 ? "" : "s"}` : "Where"}
+                            </Button>
+                            <Menu
+                              label={`More for ${c.name}`}
+                              items={[
+                                { label: "Change", disabled: offline, onSelect: () => setDraft(editing(c)) },
+                                "separator",
+                                { label: "Delete", danger: true, disabled: offline, onSelect: () => setRemoving({ c, all: false }) },
+                              ]}
+                            />
+                          </span>
+                        </div>
+                        {c.read_from ? (
+                          <p className="mt-0.5 text-2xs text-faint">
+                            Copied from {c.read_from}
+                            {c.read_at ? ` ${relativeTime(c.read_at)}` : ""}
+                          </p>
+                        ) : null}
+                        {r && r !== "busy" ? (
+                          <pre role="status" className={r.ok ? "mt-1 font-mono text-2xs whitespace-pre-wrap text-muted" : "mt-1 font-mono text-2xs whitespace-pre-wrap text-err"}>
+                            {r.ok ? "Works" : "Doesn't work"}
+                            {r.node_name ? ` on ${r.node_name}` : ""}
+                            {r.output ? `\n${r.output}` : ""}
+                          </pre>
+                        ) : null}
+                        {open === c.id ? <Uses c={c} offline={offline} onRemoveAll={() => setRemoving({ c, all: true })} /> : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+        </div>
+      )}
 
       {draft ? (
         <Editor

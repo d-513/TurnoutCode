@@ -10,8 +10,7 @@ use crate::{
         self, AGENT_LIMITS, DEFAULT_BRANCH, HELPER_AGENT, HUB_GUEST_URL, MIN_POLL_SECS,
         ORIGIN_POLL_SECS, PREVIEW_DOMAIN, SANDBOX_DEFAULT_INCUS_CLOUD_INIT,
         SANDBOX_DEFAULT_INCUS_CONTAINER_IMAGE, SANDBOX_DEFAULT_INCUS_VM_IMAGE,
-        SANDBOX_DEFAULT_OCI_IMAGE, SANDBOX_DEFAULT_TART_IMAGE, SANDBOX_GIT_EMAIL, SANDBOX_GIT_NAME,
-        SANDBOX_IDLE_STOP_MINS, SYNC_MODE,
+        SANDBOX_DEFAULT_OCI_IMAGE, SANDBOX_DEFAULT_TART_IMAGE, SANDBOX_IDLE_STOP_MINS, SYNC_MODE,
     },
     state::AppState,
 };
@@ -142,26 +141,6 @@ pub async fn update(
             _ => deletes.push(HUB_GUEST_URL),
         }
     }
-    if let Some(name) = req.sandbox_git_name {
-        check_unlocked(SANDBOX_GIT_NAME)?;
-        match name.map(|s| s.trim().to_owned()) {
-            Some(s) if !s.is_empty() => {
-                validate_git_field("sandbox_git_name", &s)?;
-                writes.push((SANDBOX_GIT_NAME, s));
-            }
-            _ => deletes.push(SANDBOX_GIT_NAME),
-        }
-    }
-    if let Some(email) = req.sandbox_git_email {
-        check_unlocked(SANDBOX_GIT_EMAIL)?;
-        match email.map(|s| s.trim().to_owned()) {
-            Some(s) if !s.is_empty() => {
-                validate_git_field("sandbox_git_email", &s)?;
-                writes.push((SANDBOX_GIT_EMAIL, s));
-            }
-            _ => deletes.push(SANDBOX_GIT_EMAIL),
-        }
-    }
     if let Some(mins) = req.sandbox_idle_stop_mins {
         if mins > MAX_IDLE_STOP_MINS {
             return Err(ApiErr::BadRequest(format!(
@@ -237,15 +216,6 @@ fn validate_guest_url(u: &str) -> ApiResult<()> {
     {
         return Err(ApiErr::BadRequest(format!(
             "hub_guest_url `{u}` contains invalid characters"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_git_field(field: &str, v: &str) -> ApiResult<()> {
-    if v.len() > 200 || v.bytes().any(|b| b.is_ascii_control()) {
-        return Err(ApiErr::BadRequest(format!(
-            "{field} must be 200 characters or fewer with no control characters"
         )));
     }
     Ok(())

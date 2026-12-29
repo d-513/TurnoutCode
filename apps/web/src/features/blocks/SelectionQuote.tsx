@@ -27,21 +27,28 @@ export function SelectionQuote({ within, onQuote }: { within: RefObject<HTMLElem
         look();
       }
     };
-    const gone = () => setFound(null);
     document.addEventListener("selectionchange", look);
     document.addEventListener("pointerdown", down);
     document.addEventListener("pointerup", up);
-    window.addEventListener("scroll", gone, true);
-    window.addEventListener("resize", gone);
     return () => {
       clearTimeout(timer);
       document.removeEventListener("selectionchange", look);
       document.removeEventListener("pointerdown", down);
       document.removeEventListener("pointerup", up);
+    };
+  }, [within]);
+
+  const active = found !== null;
+  useEffect(() => {
+    if (!active) return;
+    const gone = () => setFound(null);
+    window.addEventListener("scroll", gone, { capture: true, passive: true });
+    window.addEventListener("resize", gone, { passive: true });
+    return () => {
       window.removeEventListener("scroll", gone, true);
       window.removeEventListener("resize", gone);
     };
-  }, [within]);
+  }, [active]);
 
   if (!found) return null;
   return (

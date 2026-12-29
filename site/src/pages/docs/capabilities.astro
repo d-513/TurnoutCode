@@ -9,6 +9,7 @@ const toc = [
   { id: "code", label: "Code, LSPs & Code Graph" },
   { id: "ports", label: "Ports, terminals & apps" },
   { id: "subagents", label: "Subagents, dashboards & artifacts" },
+  { id: "identity-dotfiles-auth", label: "Identity, dotfiles & auth" },
   { id: "credentials", label: "Credentials & offline" },
 ];
 ---
@@ -166,6 +167,52 @@ const toc = [
     <li><strong>Dashboards:</strong> Agent-authored interactive UIs in <code>dashboards/&lt;name&gt;/</code> with a small JS backend running in a locked-down QuickJS helper (rlimits + Linux seccomp), per-dashboard SQLite, and sandboxed iframes without <code>allow-same-origin</code>.</li>
     <li><strong>Artifacts &amp; Voice:</strong> Per-project synced <code>.artifacts</code> folder (never in Git, conflict-safe, holds <code>plans/*.md</code>). Optional cloud voice transcription (OpenAI, xAI, OpenRouter) configured once on the Hub.</li>
   </ul>
+
+  <h2 id="identity-dotfiles-auth">Identity, dotfiles &amp; auth: computers vs. sandboxes</h2>
+  <p>
+    Normal computers and sandboxes have <strong>opposite defaults</strong>. A normal computer is trusted and its <code>$HOME</code> belongs to you (or Nix Home Manager / your dotfiles manager); Turnout never overwrites files in your home directory there. A sandbox is untrusted and ephemeral, so Turnout materializes everything it needs from the Hub in four clean layers:
+  </p>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Layer</th>
+          <th>Where it lives</th>
+          <th>Normal computers</th>
+          <th>Sandboxes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Git identity</strong></td>
+          <td><strong>Settings → Account</strong> (<code>git_name</code>, <code>git_email</code>)</td>
+          <td><strong>Ignored</strong> — uses your local <code>~/.gitconfig</code>. When your first computer connects, Turnout automatically populates blank Hub fields from your local Git config.</td>
+          <td><strong>Auto-injected</strong> into <code>/root/.gitconfig</code> on provision and live via <code>GIT_AUTHOR_*</code> / <code>GIT_COMMITTER_*</code> on every chat.</td>
+        </tr>
+        <tr>
+          <td><strong>2. Authentication</strong></td>
+          <td><strong>Settings → Credentials</strong> (Agent logins + Tool credentials)</td>
+          <td><strong>Optional</strong> — local logins work as-is; credentials are only injected if explicitly enabled or approved.</td>
+          <td><strong>Required &amp; gated</strong> — agent logins start automatically; tool tokens (<code>gh</code>, <code>wrangler</code>, <code>npm</code>, deploy keys) ask by default via <code>request_credential</code>. RAM-backed, never in images.</td>
+        </tr>
+        <tr>
+          <td><strong>3. Agent setup</strong></td>
+          <td><strong>Settings → Agents</strong> (<strong>All agents (Shared)</strong> + per-agent overrides)</td>
+          <td><strong>Additive only</strong> — shared + per-agent instructions and MCP servers travel over ACP without touching <code>$HOME</code>.</td>
+          <td><strong>Materialized</strong> into agent-specific config dirs (<code>CLAUDE_CONFIG_DIR</code>, <code>CODEX_HOME</code>, <code>OPENCODE_CONFIG_DIR</code>, …) without hijacking <code>XDG_CONFIG_HOME</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>4. Personal dotfiles</strong> <em>(optional)</em></td>
+          <td><strong>Settings → Account</strong> (<code>dotfiles_repo</code>)</td>
+          <td><strong>Never touched</strong>.</td>
+          <td><strong>Cloned once</strong> on provision into <code>~/.turnout-dotfiles</code> and runs <code>install.sh</code>, <code>bootstrap.sh</code>, or <code>setup.sh</code> if present (non-fatal). Real <code>~/.config</code> stays visible.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    <strong>Hub Git hosts vs. Sandbox Git auth:</strong> Configure GitHub, GitLab, or Gitea under <strong>Settings → Hub → Git hosts</strong> so the Hub can show PRs, CI status, and push to <code>origin</code>. Because sandboxes sync commits through the Hub's <code>turnout</code> remote over iroh and are treated as untrusted, they <strong>never</strong> receive Hub Git host tokens. Only add a scoped Git token or deploy key under <strong>Settings → Credentials</strong> if you want sandboxed agents to run <code>gh</code> or push directly.
+  </p>
 
   <h2 id="credentials">Credentials &amp; offline mode</h2>
   <ul>

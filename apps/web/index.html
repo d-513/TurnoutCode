@@ -4,8 +4,7 @@
     <meta charset="UTF-8" />
     <!-- The keyboard shrinks the page (Chrome); iOS ignores that, and lib/viewport.ts follows its visual viewport. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#fdfcfa" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#11100e" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fdfcfa" />
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="Run coding agents on your own computers" />
     <meta name="format-detection" content="telephone=no, date=no, email=no, address=no" />
@@ -17,10 +16,24 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Turnout" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <!-- The page's colour before the styles arrive, so a dark phone never flashes white (index.css repeats it). -->
+    <!-- Apply saved or system theme before first paint so switching or loading never flashes the wrong ground. -->
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("turnout.theme");
+          var dark = pref === "dark" || (pref !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var theme = dark ? "dark" : "light";
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", dark ? "#11100e" : "#fdfcfa");
+        } catch (e) {}
+      })();
+    </script>
     <style>
       html { background: #fdfcfa; }
-      @media (prefers-color-scheme: dark) { html { background: #11100e; } }
+      html[data-theme="dark"] { background: #11100e; }
+      @media (prefers-color-scheme: dark) { html:not([data-theme="light"]) { background: #11100e; } }
     </style>
 
     <title>Turnout Code</title>

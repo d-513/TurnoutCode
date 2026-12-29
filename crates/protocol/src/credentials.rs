@@ -294,8 +294,8 @@ const fn path_var(path: &'static str, var: &'static str, always: bool) -> PathVa
     PathVar { path, var, always }
 }
 
-/// `gh`, `glab`, `tea` and `wrangler` also follow `XDG_CONFIG_HOME`, which points into the chat's
-/// folder in sandboxes.
+/// Tool-specific config path variables. Sandboxes set the `always: true` ones from the start
+/// without overriding `XDG_CONFIG_HOME`, so real `$HOME/.config` dotfiles remain visible.
 pub const PATH_VARS: &[PathVar] = &[
     path_var(".config/gh/", "GH_CONFIG_DIR", true),
     path_var(".config/glab-cli/", "GLAB_CONFIG_DIR", true),
@@ -305,6 +305,7 @@ pub const PATH_VARS: &[PathVar] = &[
         "GOOGLE_APPLICATION_CREDENTIALS",
         false,
     ),
+    path_var(".config/.wrangler/", "WRANGLER_HOME", false),
     path_var(".docker/", "DOCKER_CONFIG", true),
     path_var(".aws/credentials", "AWS_SHARED_CREDENTIALS_FILE", true),
     path_var(".aws/config", "AWS_CONFIG_FILE", true),
@@ -552,12 +553,19 @@ pub fn mask_known(text: &str, secrets: &[String]) -> Option<String> {
 /// Everything a node needs to start an agent for a chat. Hub -> node only.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatSetup {
-    /// The agent's own setup (Settings → Agents), without its login.
+    /// The agent's own setup (Settings → Agents, merged with the shared all-agents layer),
+    /// without its login.
     pub profile: Option<HarnessProfileSecret>,
     /// The agent's login: merged into the profile.
     pub logins: Vec<Delivered>,
     /// *auto* credentials allowed here, and those given to this chat before.
     pub credentials: Vec<Delivered>,
+    /// User's Git `user.name` for sandboxed chats (never sent or applied on normal computers).
+    #[serde(default)]
+    pub git_name: Option<String>,
+    /// User's Git `user.email` for sandboxed chats (never sent or applied on normal computers).
+    #[serde(default)]
+    pub git_email: Option<String>,
 }
 
 /// One credential as an agent sees it in `credentials()`.

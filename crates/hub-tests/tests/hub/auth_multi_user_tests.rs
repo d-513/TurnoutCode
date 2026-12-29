@@ -198,6 +198,8 @@ impl TestHub {
                     join_token: Some(jt.token),
                     name: name.into(),
                     isolation_tier: IsolationTier::Host,
+                    git_name: None,
+                    git_email: None,
                     capabilities: NodeCapabilities {
                         build: None,
                         runner: Some(RunnerCapabilities {

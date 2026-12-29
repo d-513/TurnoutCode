@@ -5,7 +5,7 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { cx, Spinner } from "../../components/ui";
 import { EndMark } from "../../components/status";
-import { IconChevron } from "../../components/icons";
+import { IconChevron, IconInfo, IconXCircle } from "../../components/icons";
 import { toolOutput, type ItemOf } from "../../lib/timeline";
 import { elapsed } from "../../lib/format";
 import { ansi, commandOutput, describeTool, editRows, groupStats, readContent, shortPath, summarize, type AnsiSpan } from "../../lib/tools";
@@ -13,20 +13,33 @@ import { highlight, paint, TOKEN } from "../code/highlight";
 import type { DiffRow } from "../code/parsePatch";
 import "../code/code.css";
 
-/** Sits on the track, level with the line (the same as `EventStream`'s `Mark`). */
+/** Inline icon slot for activity rows (kept exported for AgentMessage, Plan, Subagent). */
 export function Tick({ children }: { children: ReactNode }) {
   return (
-    <span aria-hidden className="track-mark h-7 pointer-coarse:h-11">
+    <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
       {children}
     </span>
   );
 }
-export const DASH = <span className="ml-[7px] w-[7px] border-t border-faint" />;
+export const DASH = <span className="size-1 rounded-full bg-ghost" />;
 
-/** A line is a little wider than its text on both sides, so that what you point at has a ground without the text moving. */
+/** Quiet activity row: soft pill hover ground, zero rail clutter. */
 export const LINE =
-  "group/tool -mx-2 flex h-7 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-lg px-2 text-left text-[13px] text-muted hover:bg-fg/[0.045] hover:text-fg focus-visible:outline-offset-0 pointer-coarse:h-11";
+  "group/tool -mx-2 flex min-h-7 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-lg px-2 py-0.5 text-left text-[12.5px] text-muted hover:bg-fg/[0.04] hover:text-fg focus-visible:outline-offset-0 pointer-coarse:min-h-11";
 export const CHEVRON = "shrink-0 text-ghost transition-transform duration-150 group-hover/tool:text-muted";
+
+/** Only set tool targets in mono when they are genuinely code: commands, file paths, or technical search patterns. */
+function isCodeTarget(line: ReturnType<typeof describeTool>): boolean {
+  if (!line.target) return false;
+  if (line.sort === "execute") return true;
+  if (line.sort === "read" || line.sort === "edit" || line.sort === "delete" || line.sort === "move") {
+    return !/^\d+\s+files?$/.test(line.target);
+  }
+  if (line.sort === "search") {
+    return /[/\\.*[\]()^$|:]/.test(line.target) || !/\s/.test(line.target);
+  }
+  return false;
+}
 
 export function ToolCall({
   it,
@@ -87,31 +100,60 @@ export function ToolCall({
         </>
       ) : null}
       {/* The target on its own, so it can be found and selected as is. */}
-      <span className={cx(line.verb || line.sort === "execute" || line.sort === "search" ? "font-mono text-[12.5px]" : undefined, !active && (failed ? "text-fg" : "text-fg/85"))}>{line.target}</span>
+      <span className={cx(isCodeTarget(line) && "font-code text-xs", !active && (failed ? "text-fg" : "text-fg/85"))}>{line.target}</span>
     </span>
   );
+
+  // Turnout's own notes ("The agent stopped", branch/merge/env notices) live inside one unified,
+  // soft rounded card rather than a floating header row with a separate detached box below it.
+  if (own) {
+    return (
+      <div className="my-1 overflow-hidden rounded-[14px] border border-line bg-pane/75 shadow-card">
+        {ending ? <span aria-hidden className="track-end" /> : null}
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          title={p.title || undefined}
+          className="group/tool flex min-h-8 w-full min-w-0 items-center gap-2 px-3.5 py-1.5 text-left text-[12.5px] text-muted hover:bg-fg/[0.025] hover:text-fg pointer-coarse:min-h-11"
+        >
+          <span aria-hidden className={cx("inline-flex shrink-0 items-center", failed ? "text-err" : active ? "text-fg" : "text-faint")}>
+            {failed ? <IconXCircle size={13} /> : active ? <Spinner size={11} /> : <IconInfo size={13} />}
+          </span>
+          <span className={cx("min-w-0 truncate font-medium", failed ? "text-fg/90" : "text-muted group-hover/tool:text-fg")}>{p.title}</span>
+          <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
+          {state ? (
+            <span className={cx("ml-auto shrink-0 pl-2 text-xs", failed ? "text-err" : "text-faint")} title={ended ? String((p.raw as { backgroundEnded: string }).backgroundEnded) : undefined}>
+              {state}
+            </span>
+          ) : (
+            <span className="sr-only">{active ? "Running" : "Done"}</span>
+          )}
+        </button>
+        {open ? <ToolBody it={it} line={line} own active={active} inCard /> : null}
+      </div>
+    );
+  }
 
   return (
     <>
       {ending ? <span aria-hidden className="track-end" /> : null}
-      <Tick>
-        {failed ? (
-          <span className="bg-bg py-1 text-err">
-            <EndMark kind="cross" />
-          </span>
-        ) : active ? (
-          <span className="bg-bg py-1 text-fg">
-            <Spinner size={11} />
-          </span>
-        ) : (
-          DASH
-        )}
-      </Tick>
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} title={p.title || undefined} className={LINE}>
+        <Tick>
+          {failed ? (
+            <span className="text-err">
+              <EndMark kind="cross" />
+            </span>
+          ) : active ? (
+            <Spinner size={11} className="text-fg" />
+          ) : (
+            DASH
+          )}
+        </Tick>
         {label}
         {line.detail ? <span className="shrink-0 text-xs text-faint">{line.detail}</span> : null}
         {line.added || line.deleted ? (
-          <span className="shrink-0 font-mono text-xs tabular-nums">
+          <span className="shrink-0 font-code text-xs tabular-nums">
             {line.added ? <span className="text-ok">+{line.added}</span> : null}
             {line.added && line.deleted ? " " : null}
             {line.deleted ? <span className="text-err">−{line.deleted}</span> : null}
@@ -132,7 +174,7 @@ export function ToolCall({
           <span className="sr-only">{active ? "Running" : "Done"}</span>
         )}
       </button>
-      {open ? <ToolBody it={it} line={line} own={own} active={active} /> : null}
+      {open ? <ToolBody it={it} line={line} own={false} active={active} /> : null}
     </>
   );
 }
@@ -155,11 +197,11 @@ export const ToolGroup = memo(
     const stats = useMemo(() => groupStats(items), [items]);
     return (
       <>
-        <Tick>{DASH}</Tick>
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className={LINE}>
+          <Tick>{DASH}</Tick>
           <span className="min-w-0 truncate">{summary}</span>
           {stats.added || stats.deleted ? (
-            <span className="shrink-0 font-mono text-xs tabular-nums">
+            <span className="shrink-0 font-code text-xs tabular-nums">
               {stats.added ? <span className="text-ok">+{stats.added}</span> : null}
               {stats.added && stats.deleted ? " " : null}
               {stats.deleted ? <span className="text-err">−{stats.deleted}</span> : null}
@@ -167,13 +209,15 @@ export const ToolGroup = memo(
           ) : null}
           <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
         </button>
-        {open
-          ? items.map((it) => (
+        {open ? (
+          <div className="mt-0.5 mb-1.5 ml-1.5 border-l border-line pl-3">
+            {items.map((it) => (
               <div key={it.id}>
                 <ToolCall it={it} running={false} />
               </div>
-            ))
-          : null}
+            ))}
+          </div>
+        ) : null}
       </>
     );
   },
@@ -182,13 +226,39 @@ export const ToolGroup = memo(
 
 // --- opened ------------------------------------------------------------------------------
 
-const BOX = "mt-1 mb-2 overflow-hidden rounded-xl border border-line bg-surface";
+const BOX = "mt-1 mb-2 overflow-hidden rounded-xl border border-line bg-pane";
+const NOTE_BOX = "mt-1 mb-2 overflow-hidden rounded-xl border border-line-soft bg-pane/75";
 
-function ToolBody({ it, line, own, active }: { it: ItemOf<"tool">; line: ReturnType<typeof describeTool>; own: boolean; active: boolean }) {
+/** Whether generic tool output looks like structured code, JSON, ANSI terminal output, or path listings rather than prose. */
+function looksCodeOutput(text: string): boolean {
+  const s = text.trim();
+  if (!s) return false;
+  if (s.includes("\x1b[")) return true;
+  if ((s.startsWith("{") && s.endsWith("}")) || (s.startsWith("[") && s.endsWith("]"))) {
+    try {
+      JSON.parse(s);
+      return true;
+    } catch {
+      // Not valid JSON; keep checking.
+    }
+  }
+  const lines = s.split("\n");
+  if (lines.length >= 2) {
+    // Grep / path:line / unified diff / stack trace style lines.
+    const structured = lines.filter((l) => /^[\w./~-]+:\d+[:\s]|^[+-]{3}\s|^@@\s|^\s+at\s|^\s*\d+\s*[|│\t]/.test(l)).length;
+    if (structured >= Math.min(2, lines.length)) return true;
+  }
+  return false;
+}
+
+function ToolBody({ it, line, own, active, inCard = false }: { it: ItemOf<"tool">; line: ReturnType<typeof describeTool>; own: boolean; active: boolean; inCard?: boolean }) {
   const raw = it.payload.raw;
   if (own) {
-    const out = (raw as { output?: string }).output;
-    return <Output text={out || ""} empty="Nothing more to say" />;
+    const note = raw as { turnout?: string; output?: string };
+    const out = note.output || "";
+    // Only `setup` holds raw shell command output; every other Turnout note (stopped, branch, merge, …) is human prose.
+    if (note.turnout === "setup") return <Output text={out} empty="Nothing more to say" bare={inCard} divided={inCard} />;
+    return <NoteOutput text={out} empty="Nothing more to say" bare={inCard} />;
   }
   if (line.edits.length) {
     const paths = [...new Set(line.edits.map((e) => e.path))];
@@ -228,11 +298,14 @@ function ToolBody({ it, line, own, active }: { it: ItemOf<"tool">; line: ReturnT
     );
   }
   const text = toolOutput(raw);
-  if (text) return <Output text={text} />;
+  if (text) {
+    return line.sort === "think" || !looksCodeOutput(text) ? <NoteOutput text={text} /> : <Output text={text} />;
+  }
   // Nothing readable: what the agent sent, as it sent it.
   const input = (raw as { rawInput?: unknown } | null)?.rawInput;
   const json = input === undefined ? "" : JSON.stringify(input, null, 2);
-  return <Output text={json && json !== "{}" ? json : ""} empty={active ? "Still running" : "The agent reported no output"} />;
+  if (json && json !== "{}") return <Output text={json} />;
+  return <NoteOutput text="" empty={active ? "Still running" : "The agent reported no output"} />;
 }
 
 function Command({ text }: { text: string }) {
@@ -300,6 +373,28 @@ function Spans({ spans }: { spans: AnsiSpan[] }) {
 /** Most of what is printed that matters is at its end: long output shows that, with the beginning a press away. */
 const TAIL = 24;
 
+/** Proportional prose output for Turnout notes and non-code tool text: soft, readable, never monospace. */
+function NoteOutput({ text, empty, bare = false }: { text: string; empty?: string; bare?: boolean }) {
+  const [all, setAll] = useState(false);
+  const lines = useMemo(() => text.split("\n"), [text]);
+  const cut = !all && lines.length > TAIL + 6;
+  const shown = cut ? lines.slice(0, TAIL).join("\n") : text;
+  const inner = (
+    <>
+      <div className="max-h-[32rem] overflow-auto px-3.5 py-2.5 text-[12.5px] leading-[1.58] wrap-anywhere whitespace-pre-wrap text-muted">
+        {text ? shown : <span className="text-faint">{empty}</span>}
+      </div>
+      {cut ? (
+        <button type="button" data-expand="" onClick={() => setAll(true)} className="block w-full border-t border-line-soft px-3.5 py-1.5 text-left text-xs text-faint hover:text-fg pointer-coarse:min-h-11">
+          Show all {lines.length} lines
+        </button>
+      ) : null}
+    </>
+  );
+  if (bare) return <div className="border-t border-line-soft">{inner}</div>;
+  return <div className={NOTE_BOX}>{inner}</div>;
+}
+
 function Output({
   text,
   empty,
@@ -330,7 +425,7 @@ function Output({
   const body = (
     <>
       {tail ? more : null}
-      <pre className="max-h-[32rem] overflow-auto px-3 py-2 font-mono text-xs leading-[1.6] wrap-anywhere whitespace-pre-wrap text-muted">
+      <pre className="max-h-[32rem] overflow-auto px-3 py-2 font-code text-xs leading-[1.55] wrap-anywhere whitespace-pre-wrap text-muted">
         {text ? <Spans spans={spans} /> : <span className="font-sans text-faint">{empty}</span>}
       </pre>
       {tail ? null : more}

@@ -131,6 +131,8 @@ impl TestHub {
                     join_token: Some(jt.token),
                     name: name.into(),
                     capabilities: caps,
+                    git_name: None,
+                    git_email: None,
                 },
                 format!("ep-{name}"),
             )

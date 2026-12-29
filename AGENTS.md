@@ -495,10 +495,15 @@ probe each live with `initialize` + `session/new` before adding it. Rejected: Cl
 
 Antigravity (`agy acp`) keeps its files under `~/.gemini/`. Kimi, Copilot, Grok and Qwen were never driven with a real account.
 
-**Agent setup** (`hub/src/api/access.rs`, `daemon/src/agent_config.rs`, shared `protocol/src/agent_setup.rs`): `GET /agent-access`,
+**Agent setup** (`hub/src/api/access.rs`, `daemon/src/agent_config.rs`, shared `protocol/src/agent_setup.rs`): `GET|PATCH /agent-access/shared`
+(shared all-agents layer, merged before per-agent overrides in `Scheduler::agent_profile`), `GET /agent-access`,
 `PATCH /agent-access/{harness}` edit encrypted profiles and only return names; `…/sync` and `…/entry` compare and read nodes' files
 (hashed with a nonce, masked on the node); `GET /nodes/{id}/agent-config` + `…/import` copy allow-listed files. Env goes to every node,
-files only to sandboxes. Instructions go with the session on computers, into the agent's file in sandboxes (`runner/profile.rs`).
+files only to sandboxes via agent-specific config vars (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, …; never hijacking
+`XDG_CONFIG_HOME`). Instructions go with the session on computers, into the agent's file in sandboxes (`runner/profile.rs`).
+Per-user sandbox Git identity (`git_name`, `git_email`) and optional `dotfiles_repo` live on `users` (`0057_user_git_and_dotfiles.sql`,
+`PATCH /auth/me`); `Hello` from a `Host` node auto-populates unset `git_name`/`git_email`, and sandboxes receive them both at provision and
+live via `ChatSetup` (`GIT_AUTHOR_*`/`GIT_COMMITTER_*`).
 
 ### 5.10 Credentials
 

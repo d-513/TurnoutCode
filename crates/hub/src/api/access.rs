@@ -22,7 +22,7 @@ use turnout_protocol::{
     api::{
         AgentAccess, AgentConfigItem, AgentEntryContent, AgentEntryKind, AgentNodeSync,
         AgentSyncEntry, AgentSyncReport, AgentSyncState, ImportAgentConfigRequest,
-        UpdateAgentAccessRequest, UpsertHarnessProfileRequest,
+        SharedAgentAccess, UpdateAgentAccessRequest, UpsertHarnessProfileRequest,
     },
     credentials,
     ids::{HarnessProfileId, NodeId, UserId},
@@ -31,6 +31,50 @@ use turnout_protocol::{
 };
 
 type Bound = Option<(HarnessProfileMeta, HarnessProfileSecret)>;
+
+/// Reserved profile name holding the user's shared all-agents setup layer.
+pub const SHARED_PROFILE_NAME: &str = "__shared__";
+
+/// Load the user's shared all-agents setup, if any.
+pub async fn load_shared(state: &AppState, owner: UserId) -> ApiResult<Bound> {
+    let Some(meta) = db::harness::get_meta_by_name(&state.db, owner, SHARED_PROFILE_NAME).await?
+    else {
+        return Ok(None);
+    };
+    load(state, owner, meta.id).await
+}
+
+/// Merge the shared all-agents setup (`base`) with an agent-specific override (`over`).
+/// Agent-specific entries win on key collisions; instructions concatenate shared then override.
+pub fn merge_profiles(
+    base: Option<HarnessProfileSecret>,
+    over: Option<HarnessProfileSecret>,
+) -> Option<HarnessProfileSecret> {
+    match (base, over) {
+        (None, None) => None,
+        (Some(b), None) => Some(b),
+        (None, Some(o)) => Some(o),
+        (Some(mut b), Some(o)) => {
+            b.env.extend(o.env);
+            b.files.extend(o.files);
+            let mut servers = mcp_map(&b.mcp_servers);
+            for (k, v) in mcp_map(&o.mcp_servers) {
+                servers.insert(k, v);
+            }
+            if !servers.is_empty() {
+                b.mcp_servers = json!({ "mcpServers": servers });
+            }
+            b.global_instructions = match (
+                b.global_instructions.filter(|s| !s.trim().is_empty()),
+                o.global_instructions.filter(|s| !s.trim().is_empty()),
+            ) {
+                (Some(a), Some(c)) => Some(format!("{a}\n\n{c}")),
+                (a, c) => a.or(c),
+            };
+            Some(b)
+        }
+    }
+}
 
 async fn load(state: &AppState, owner: UserId, id: HarnessProfileId) -> ApiResult<Bound> {
     let Some(meta) = db::harness::get_meta(&state.db, owner, id).await? else {
@@ -198,6 +242,102 @@ async fn apply(
     )
     .await?;
     view(state, owner, harness).await
+}
+
+/// `GET /api/v1/agent-access/shared`: shared setup applied to every agent before per-agent overrides.
+pub async fn get_shared(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> ApiResult<Json<SharedAgentAccess>> {
+    Ok(Json(view_shared(&state, auth.user_id).await?))
+}
+
+async fn view_shared(state: &AppState, owner: UserId) -> ApiResult<SharedAgentAccess> {
+    let (meta, secret) = load_shared(state, owner)
+        .await?
+        .map_or((None, HarnessProfileSecret::default()), |(m, s)| {
+            (Some(m), s)
+        });
+    Ok(SharedAgentAccess {
+        env: secret.env.into_keys().collect(),
+        files: secret.files.into_keys().collect(),
+        mcp_servers: mcp_map(&secret.mcp_servers).keys().cloned().collect(),
+        instructions: secret.global_instructions.filter(|s| !s.trim().is_empty()),
+        updated_at: meta.map(|m| m.updated_at),
+    })
+}
+
+/// `PATCH /api/v1/agent-access/shared`: edit the shared all-agents setup layer.
+pub async fn update_shared(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    req: Result<Json<UpdateAgentAccessRequest>, JsonRejection>,
+) -> ApiResult<Json<SharedAgentAccess>> {
+    let req = body(req)?;
+    for (k, v) in &req.env {
+        check_env_name(k)?;
+        if v.is_some()
+            && let Some(p) = turnout_protocol::credentials::login_variable(k)
+        {
+            return Err(ApiErr::BadRequest(format!(
+                "{k} is a login: add it as a credential (Settings → Credentials, {}).",
+                p.label
+            )));
+        }
+    }
+    for p in req.files.keys() {
+        check_path(p)?;
+    }
+    for (name, v) in &req.mcp_servers {
+        if name.trim().is_empty() || !(v.is_null() || v.is_object()) {
+            return Err(ApiErr::BadRequest(format!(
+                "MCP server {name:?} must be a JSON object"
+            )));
+        }
+    }
+    static SHARED_EDITING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _g = SHARED_EDITING.lock().await;
+
+    let mut secret = load_shared(&state, auth.user_id)
+        .await?
+        .map_or_else(HarnessProfileSecret::default, |(_, s)| s);
+    for (k, v) in req.env {
+        match v {
+            Some(v) => secret.env.insert(k, v),
+            None => secret.env.remove(&k),
+        };
+    }
+    for (k, v) in req.files {
+        match v {
+            Some(v) => secret.files.insert(k, v),
+            None => secret.files.remove(&k),
+        };
+    }
+    if !req.mcp_servers.is_empty() {
+        let mut servers = mcp_map(&secret.mcp_servers);
+        for (k, v) in req.mcp_servers {
+            if v.is_null() {
+                servers.remove(&k);
+            } else {
+                servers.insert(k, v);
+            }
+        }
+        secret.mcp_servers = json!({ "mcpServers": servers });
+    }
+    if let Some(text) = req.instructions {
+        secret.global_instructions = Some(text).filter(|t| !t.trim().is_empty());
+    }
+    upsert_profile(
+        &state,
+        auth.user_id,
+        UpsertHarnessProfileRequest {
+            name: SHARED_PROFILE_NAME.to_owned(),
+            secret,
+            bind_harnesses: Vec::new(),
+        },
+    )
+    .await?;
+    Ok(Json(view_shared(&state, auth.user_id).await?))
 }
 
 pub async fn update(

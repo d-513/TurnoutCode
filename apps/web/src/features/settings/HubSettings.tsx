@@ -100,8 +100,6 @@ type Draft = {
   helper_model: string;
   helper_effort: Effort | "";
   hub_guest_url: string;
-  sandbox_git_name: string;
-  sandbox_git_email: string;
   sandbox_idle_stop_mins: number | null;
   sandbox_default_oci_image: string;
   sandbox_default_incus_vm_image: string;
@@ -125,8 +123,6 @@ const draftOf = (h: HubSettings): Draft => ({
   helper_model: isDefaultModelId(h.helper_agent.model) ? "" : h.helper_agent.model!.trim(),
   helper_effort: h.helper_agent.effort ?? "",
   hub_guest_url: h.hub_guest_url ?? "",
-  sandbox_git_name: h.sandbox_git_name ?? "",
-  sandbox_git_email: h.sandbox_git_email ?? "",
   sandbox_idle_stop_mins: h.sandbox_idle_stop_mins ?? 0,
   sandbox_default_oci_image: h.sandbox_default_oci_image ?? "",
   sandbox_default_incus_vm_image: h.sandbox_default_incus_vm_image ?? "",
@@ -187,8 +183,6 @@ function HubGlobalSettings() {
     helper_model: "",
     helper_effort: "",
     hub_guest_url: "",
-    sandbox_git_name: "",
-    sandbox_git_email: "",
     sandbox_idle_stop_mins: 0,
     sandbox_default_oci_image: "",
     sandbox_default_incus_vm_image: "",
@@ -252,10 +246,6 @@ function HubGlobalSettings() {
   const guestUrl = draft.hub_guest_url.trim();
   const guestUrlBad = guestUrl !== "" && !/^https?:\/\/[^/\s]+/i.test(guestUrl);
   const guestUrlChanged = guestUrl !== (hub.hub_guest_url ?? "");
-  const gitName = draft.sandbox_git_name.trim();
-  const gitNameChanged = gitName !== (hub.sandbox_git_name ?? "");
-  const gitEmail = draft.sandbox_git_email.trim();
-  const gitEmailChanged = gitEmail !== (hub.sandbox_git_email ?? "");
   const idleStop = draft.sandbox_idle_stop_mins;
   const idleStopBad = idleStop === null || !Number.isInteger(idleStop) || idleStop < 0 || idleStop > 10_080;
   const idleStopChanged = !idleStopBad && idleStop !== (hub.sandbox_idle_stop_mins ?? 0);
@@ -277,8 +267,6 @@ function HubGlobalSettings() {
     agent_limits: limits && LIMITS.some((l) => limits[l.key] !== hub.agent_limits[l.key]) ? limits : null,
     helper_agent: helperChanged ? helper : null,
     ...(guestUrlChanged && !guestUrlBad ? { hub_guest_url: guestUrl || null } : {}),
-    ...(gitNameChanged ? { sandbox_git_name: gitName || null } : {}),
-    ...(gitEmailChanged ? { sandbox_git_email: gitEmail || null } : {}),
     ...(idleStopChanged ? { sandbox_idle_stop_mins: idleStop } : {}),
     ...(defaultOciImageChanged ? { sandbox_default_oci_image: defaultOciImage || null } : {}),
     ...(defaultIncusVmImageChanged ? { sandbox_default_incus_vm_image: defaultIncusVmImage || null } : {}),
@@ -289,8 +277,6 @@ function HubGlobalSettings() {
   const dirty =
     poll !== hub.origin_poll_secs ||
     guestUrlChanged ||
-    gitNameChanged ||
-    gitEmailChanged ||
     idleStop !== (hub.sandbox_idle_stop_mins ?? 0) ||
     defaultOciImageChanged ||
     defaultIncusVmImageChanged ||
@@ -465,41 +451,6 @@ function HubGlobalSettings() {
                 placeholder="http://10.169.184.1:7878"
                 value={draft.hub_guest_url}
                 onValue={(hub_guest_url) => setDraft((d) => ({ ...d, hub_guest_url }))}
-              />
-            </FieldRow>
-          </Setting>
-          <Setting id="hub.sandbox_git_name">
-            <FieldRow
-              label="Sandbox Git name"
-              hint={envHint(
-                "sandbox_git_name",
-                "Author name configured for commits made inside newly created sandboxes. Leave blank to use the Hub host's Git config.",
-              )}
-            >
-              <TextField
-                disabled={fieldDisabled("sandbox_git_name")}
-                placeholder="Turnout"
-                maxLength={200}
-                value={draft.sandbox_git_name}
-                onValue={(sandbox_git_name) => setDraft((d) => ({ ...d, sandbox_git_name }))}
-              />
-            </FieldRow>
-          </Setting>
-          <Setting id="hub.sandbox_git_email">
-            <FieldRow
-              label="Sandbox Git email"
-              hint={envHint(
-                "sandbox_git_email",
-                "Author email configured for commits made inside newly created sandboxes.",
-              )}
-            >
-              <TextField
-                mono
-                disabled={fieldDisabled("sandbox_git_email")}
-                placeholder="you@example.com"
-                maxLength={200}
-                value={draft.sandbox_git_email}
-                onValue={(sandbox_git_email) => setDraft((d) => ({ ...d, sandbox_git_email }))}
               />
             </FieldRow>
           </Setting>

@@ -3,12 +3,12 @@
 // first file icon and every SVG on its own; folders render inline with no fetch.
 import { useSyncExternalStore } from "react";
 import { cx } from "../../components/ui";
+import { isDark, subscribeTheme } from "../../lib/theme";
 import { expandTheme, iconFor, iconUrl, type IconKind, type IconTheme } from "./iconTheme";
 
 let theme: IconTheme | null = null;
 let loading: Promise<void> | null = null;
 const listeners = new Set<() => void>();
-const dark = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
 function subscribe(l: () => void) {
   listeners.add(l);
@@ -21,10 +21,10 @@ function subscribe(l: () => void) {
       loading = null;
     },
   );
-  dark?.addEventListener("change", l);
+  const unsubTheme = subscribeTheme(l);
   return () => {
     listeners.delete(l);
-    dark?.removeEventListener("change", l);
+    unsubTheme();
   };
 }
 
@@ -32,7 +32,7 @@ function subscribe(l: () => void) {
 function useFileIcon(path: string, enabled: boolean): string | null {
   return useSyncExternalStore(
     (l) => (enabled ? subscribe(l) : () => {}),
-    () => (enabled && theme ? iconUrl(theme, iconFor(theme, path), !dark?.matches) : null),
+    () => (enabled && theme ? iconUrl(theme, iconFor(theme, path), !isDark()) : null),
   );
 }
 

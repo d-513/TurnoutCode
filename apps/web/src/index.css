@@ -94,9 +94,11 @@
   --radius-xl: 14px;
   --radius-2xl: 18px;
 
-  /* Elevation: soft ambient depth for the inset canvas, sheets, composer, and floating layers. */
+  /* Elevation: soft ambient depth for the inset canvas, sheets, bubbles, composer, and floating layers. */
   --shadow-canvas: 0 0 0 1px oklch(0.22 0.008 70 / 0.07), 0 1px 3px oklch(0.22 0.008 70 / 0.04);
   --shadow-sheet: 0 1px 3px oklch(0.22 0.008 70 / 0.06), 0 1px 1px oklch(0.22 0.008 70 / 0.03);
+  --shadow-bubble: 0 1px 2px oklch(0.22 0.008 70 / 0.045), 0 2px 6px -2px oklch(0.22 0.008 70 / 0.04);
+  --shadow-card: 0 1px 2px oklch(0.22 0.008 70 / 0.035);
   --shadow-composer: 0 0 0 1px oklch(0.22 0.008 70 / 0.09), 0 4px 16px -4px oklch(0.22 0.008 70 / 0.08), 0 1px 2px oklch(0.22 0.008 70 / 0.04);
   --shadow-composer-focus: 0 0 0 1px oklch(0.22 0.008 70 / 0.22), 0 8px 24px -6px oklch(0.22 0.008 70 / 0.12);
   --shadow-pop: 0 0 0 1px oklch(0.22 0.008 70 / 0.08), 0 10px 28px -6px oklch(0.22 0.008 70 / 0.14), 0 2px 6px -1px oklch(0.22 0.008 70 / 0.06);
@@ -209,34 +211,99 @@
   --focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-accent);
 }
 
+:root[data-theme="dark"] {
+  --color-bg: oklch(0.168 0.004 70);
+  --color-pane: oklch(0.186 0.0045 70);
+  --color-surface: oklch(0.204 0.005 70);
+  --color-raised: oklch(0.214 0.0055 70);
+  --color-composer: oklch(0.212 0.0055 70);
+  --color-overlay: oklch(0.252 0.006 70);
+  --color-hover: oklch(0.278 0.006 70);
+  --color-active: oklch(0.32 0.007 70);
+  --color-scrim: oklch(0.08 0.004 70 / 0.58);
+
+  --color-line: oklch(0.94 0.005 80 / 0.08);
+  --color-line-strong: oklch(0.94 0.005 80 / 0.145);
+  --color-line-soft: oklch(0.94 0.005 80 / 0.045);
+
+  --color-fg: oklch(0.915 0.005 80);
+  --color-muted: oklch(0.735 0.006 75);
+  --color-faint: oklch(0.615 0.007 75);
+  --color-ghost: oklch(0.44 0.007 75);
+  --color-placeholder: oklch(0.58 0.007 75);
+
+  --color-field: oklch(0.19 0.005 70);
+  --color-field-focus: oklch(0.178 0.005 70);
+  --color-field-line: oklch(0.94 0.005 80 / 0.14);
+  --color-field-line-hover: oklch(0.94 0.005 80 / 0.26);
+
+  --color-primary-hover: oklch(0.84 0.006 80);
+
+  --color-ok: oklch(0.78 0.11 155);
+  --color-warn: oklch(0.82 0.14 75);
+  --color-err: oklch(0.72 0.16 26);
+
+  --shadow-canvas: 0 0 0 1px oklch(0.94 0.005 80 / 0.065), inset 0 1px 0 oklch(0.94 0.005 80 / 0.03);
+  --shadow-sheet: 0 1px 3px oklch(0.04 0 0 / 0.32), 0 1px 1px oklch(0.04 0 0 / 0.2);
+  --shadow-bubble: inset 0 1px 0 oklch(1 0 0 / 0.045), 0 4px 16px -4px oklch(0 0 0 / 0.48), 0 1px 2px oklch(0 0 0 / 0.24);
+  --shadow-card: inset 0 1px 0 oklch(1 0 0 / 0.03), 0 2px 10px -4px oklch(0 0 0 / 0.34);
+  --shadow-composer: 0 0 0 1px oklch(0.94 0.005 80 / 0.09), inset 0 1px 0 oklch(0.94 0.005 80 / 0.05), 0 8px 28px -8px oklch(0.05 0 0 / 0.65);
+  --shadow-composer-focus: 0 0 0 1px oklch(0.94 0.005 80 / 0.18), inset 0 1px 0 oklch(0.94 0.005 80 / 0.07), 0 12px 32px -8px oklch(0.05 0 0 / 0.78);
+  --shadow-pop: 0 0 0 1px oklch(0.94 0.005 80 / 0.1), inset 0 1px 0 oklch(0.94 0.005 80 / 0.04), 0 12px 32px -6px oklch(0.04 0 0 / 0.68);
+  --shadow-modal: 0 0 0 1px oklch(0.94 0.005 80 / 0.1), inset 0 1px 0 oklch(0.94 0.005 80 / 0.05), 0 28px 64px -12px oklch(0.04 0 0 / 0.82);
+
+  --rail-1: oklch(0.76 0.1 245);
+  --rail-2: oklch(0.76 0.12 335);
+  --rail-3: oklch(0.76 0.08 195);
+  --rail-4: oklch(0.76 0.1 118);
+  --rail-5: oklch(0.76 0.11 292);
+
+  --syntax-comment: #6a9955;
+  --syntax-keyword: #569cd6;
+  --syntax-control: #c586c0;
+  --syntax-string: #ce9178;
+  --syntax-regexp: #d16969;
+  --syntax-escape: #d7ba7d;
+  --syntax-number: #b5cea8;
+  --syntax-type: #4ec9b0;
+  --syntax-function: #dcdcaa;
+  --syntax-variable: #9cdcfe;
+  --syntax-constant: #4fc1ff;
+  --syntax-tag: #569cd6;
+  --syntax-attribute: #9cdcfe;
+  --symbol-function: #b180d7;
+  --symbol-value: #75beff;
+  --symbol-type: #ee9d28;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: oklch(0.172 0.004 70);
-    --color-pane: oklch(0.188 0.0045 70);
-    --color-surface: oklch(0.208 0.005 70);
-    --color-raised: oklch(0.232 0.006 70);
-    --color-composer: oklch(0.228 0.006 70);
-    --color-overlay: oklch(0.258 0.006 70);
-    --color-hover: oklch(0.282 0.006 70);
-    --color-active: oklch(0.325 0.007 70);
+  :root:not([data-theme="light"]) {
+    --color-bg: oklch(0.168 0.004 70);
+    --color-pane: oklch(0.186 0.0045 70);
+    --color-surface: oklch(0.204 0.005 70);
+    --color-raised: oklch(0.214 0.0055 70);
+    --color-composer: oklch(0.212 0.0055 70);
+    --color-overlay: oklch(0.252 0.006 70);
+    --color-hover: oklch(0.278 0.006 70);
+    --color-active: oklch(0.32 0.007 70);
     --color-scrim: oklch(0.08 0.004 70 / 0.58);
 
-    --color-line: oklch(0.94 0.005 80 / 0.075);
-    --color-line-strong: oklch(0.94 0.005 80 / 0.135);
-    --color-line-soft: oklch(0.94 0.005 80 / 0.04);
+    --color-line: oklch(0.94 0.005 80 / 0.08);
+    --color-line-strong: oklch(0.94 0.005 80 / 0.145);
+    --color-line-soft: oklch(0.94 0.005 80 / 0.045);
 
-    --color-fg: oklch(0.935 0.005 80);
-    --color-muted: oklch(0.755 0.006 75);
-    --color-faint: oklch(0.64 0.007 75);
-    --color-ghost: oklch(0.45 0.007 75);
-    --color-placeholder: oklch(0.6 0.007 75);
+    --color-fg: oklch(0.915 0.005 80);
+    --color-muted: oklch(0.735 0.006 75);
+    --color-faint: oklch(0.615 0.007 75);
+    --color-ghost: oklch(0.44 0.007 75);
+    --color-placeholder: oklch(0.58 0.007 75);
 
-    --color-field: oklch(0.192 0.005 70);
-    --color-field-focus: oklch(0.18 0.005 70);
+    --color-field: oklch(0.19 0.005 70);
+    --color-field-focus: oklch(0.178 0.005 70);
     --color-field-line: oklch(0.94 0.005 80 / 0.14);
     --color-field-line-hover: oklch(0.94 0.005 80 / 0.26);
 
-    --color-primary-hover: oklch(0.85 0.006 80);
+    --color-primary-hover: oklch(0.84 0.006 80);
 
     --color-ok: oklch(0.78 0.11 155);
     --color-warn: oklch(0.82 0.14 75);
@@ -244,6 +311,8 @@
 
     --shadow-canvas: 0 0 0 1px oklch(0.94 0.005 80 / 0.065), inset 0 1px 0 oklch(0.94 0.005 80 / 0.03);
     --shadow-sheet: 0 1px 3px oklch(0.04 0 0 / 0.32), 0 1px 1px oklch(0.04 0 0 / 0.2);
+    --shadow-bubble: inset 0 1px 0 oklch(1 0 0 / 0.045), 0 4px 16px -4px oklch(0 0 0 / 0.48), 0 1px 2px oklch(0 0 0 / 0.24);
+    --shadow-card: inset 0 1px 0 oklch(1 0 0 / 0.03), 0 2px 10px -4px oklch(0 0 0 / 0.34);
     --shadow-composer: 0 0 0 1px oklch(0.94 0.005 80 / 0.09), inset 0 1px 0 oklch(0.94 0.005 80 / 0.05), 0 8px 28px -8px oklch(0.05 0 0 / 0.65);
     --shadow-composer-focus: 0 0 0 1px oklch(0.94 0.005 80 / 0.18), inset 0 1px 0 oklch(0.94 0.005 80 / 0.07), 0 12px 32px -8px oklch(0.05 0 0 / 0.78);
     --shadow-pop: 0 0 0 1px oklch(0.94 0.005 80 / 0.1), inset 0 1px 0 oklch(0.94 0.005 80 / 0.04), 0 12px 32px -6px oklch(0.04 0 0 / 0.68);
@@ -313,13 +382,20 @@
   body {
     @apply bg-bg font-sans text-sm text-fg;
     font-variant-numeric: tabular-nums;
-    text-rendering: optimizeLegibility;
     -webkit-tap-highlight-color: transparent;
   }
   /* macOS only: its smoothing thickens stems. Fine screens and light text on dark don't need it; dark text on
      a 1x screen would turn thin and grey without it. */
-  @media (min-resolution: 2dppx), (prefers-color-scheme: dark) {
+  @media (min-resolution: 2dppx) {
     body {
+      @apply antialiased;
+    }
+  }
+  :root[data-theme="dark"] body {
+    @apply antialiased;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) body {
       @apply antialiased;
     }
   }
@@ -822,68 +898,29 @@ input:-webkit-autofill:is(:hover, :focus) {
   }
 }
 
-/* ── Chat track ──────────────────────────────────────────────────────────────────────────
-   The conversation runs down one line: prompts are stops, tool calls are ticks, and the line
-   stays open at the end while the agent works. Each <li> sets `--gap`, the space above it.
+/* ── Chat conversation flow ──────────────────────────────────────────────────────────────
+   Clean, rail-free editorial column: user prompts sit right-aligned in soft cushioned cards,
+   agent prose flows naturally on the left, and activity / system notes sit in subtle inline
+   rows or unified cards. Each <li> sets `--gap`, the vertical space above it.
    ──────────────────────────────────────────────────────────────────────────────────────── */
 @layer components {
   .track > li {
     position: relative;
     display: flow-root;
-    padding-top: var(--gap, 1rem);
-    padding-left: 2rem;
+    padding-top: var(--gap, 0.75rem);
+    contain: layout style;
   }
-  .track > li::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 7px;
-    border-left: 1px solid var(--color-line);
+  /* A step (plan / build / review) gets a quiet hairline on the left so its turns read as one unit. */
+  .track > li[data-step] {
+    padding-left: 0.875rem;
+    border-left: 2px solid color-mix(in oklab, var(--color-fg) 18%, transparent);
   }
-  .track > li:first-child::before {
-    top: 0.75rem;
+  .track-sub > li {
+    padding-left: 0;
   }
-  /* A step is a stretch of the track drawn in ink, from its message to the next one. */
-  .track > li[data-step]::before {
-    left: 6px;
-    width: 3px;
-    background: var(--color-fg);
-  }
-  .track > li:last-child::before {
-    bottom: auto;
-    height: calc(var(--gap, 1rem) + 0.75rem);
-  }
-  .track > li:has(.track-end)::before {
-    height: 100%;
-  }
-  .track > li:only-child:not(:has(.track-end))::before {
-    display: none;
-  }
-  /* 15px column centred on the line, as tall as the item's first line of text. */
-  .track-mark {
-    position: absolute;
-    left: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 15px;
-    height: 1.5rem;
-  }
+  /* Subtle running pulse indicator kept minimal without drawing a wire across the whole chat. */
   .track-end {
-    position: absolute;
-    top: 0;
-    left: 7px;
-    width: 1px;
-    height: 100%;
-    overflow: hidden;
-  }
-  .track-end::after {
-    content: "";
-    display: block;
-    height: 33.3%;
-    background: var(--color-fg);
-    animation: var(--animate-run-down);
+    display: none;
   }
   /* What runs now (a tool call, "Working"): a band of ink passes along the words, like the carriage of the busy mark.
      Children must not set their own colour. */
@@ -907,21 +944,15 @@ input:-webkit-autofill:is(:hover, :focus) {
 }
 
 /* ── Messages ─────────────────────────────────────────────────────────────────────────────
-   Their actions sit in the margin to the right (features/blocks/MessageActions.tsx) and stay in
-   view beside a long message. From 64rem the margin holds a row of icons; from 101rem the one on
-   the left holds the pinned messages (Pins.tsx), which are a line on top otherwise.
+   Centered editorial column (48rem max): user bubbles, agent prose, activity cards, diffs,
+   tables, and the floating composer all share one balanced width. Actions sit in the right
+   margin on hover; pinned messages sit in the left margin on wide screens.
    ──────────────────────────────────────────────────────────────────────────────────────── */
 @layer components {
-  /* The chat's column: the track, the message bar, the subagents line, the task list and the pinned line share it
-     (`.chat-col`), so their edges line up. It grows with the window: the margins keep room for a message's actions
-     (9rem from 62rem on), then the column stops at 72rem. Prose keeps its measure (`--chat-measure`: 70ch is
-     about 680px at the chat's 15px, some 95 of Atkinson's narrow letters); code, tables, diffs and tool output use
-     the whole column. */
   .chat {
     container: chat / inline-size;
     --chat-pad: 1rem;
-    --chat-measure: 70ch;
-    --chat-w: min(100cqw - 2 * var(--chat-pad), max(44rem, 100cqw - 18rem), 72rem);
+    --chat-w: min(100cqw - 2 * var(--chat-pad), 48rem);
   }
   @media (width >= 48rem) {
     .chat {
@@ -932,24 +963,24 @@ input:-webkit-autofill:is(:hover, :focus) {
     width: var(--chat-w);
     margin-inline: auto;
   }
-  .chat .prose-chat > :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, hr),
-  .chat .msg-sent {
-    max-width: var(--chat-measure);
-  }
   .track > .msg {
     scroll-margin-top: 1rem;
   }
   .msg-side {
     position: absolute;
-    top: var(--gap, 1rem);
+    top: var(--gap, 0.75rem);
     bottom: 0;
     left: 100%;
     width: 1.5rem;
   }
   .msg-sticky {
+    display: flow-root;
+  }
+  .msg:hover .msg-sticky,
+  [data-pinned] .msg-sticky,
+  .msg-sticky:has(:focus-visible, [aria-expanded="true"]) {
     position: sticky;
     top: 0.75rem;
-    display: flow-root;
   }
   .msg-more {
     display: block;
@@ -966,11 +997,11 @@ input:-webkit-autofill:is(:hover, :focus) {
   .msg-row {
     position: absolute;
     top: -2px;
-    left: 0.25rem;
+    left: 0.375rem;
     display: none;
     gap: 1px;
   }
-  @container chat (width >= 64rem) {
+  @container chat (width >= 60rem) {
     .msg-row {
       display: flex;
       animation: var(--animate-fade-in);
@@ -987,6 +1018,10 @@ input:-webkit-autofill:is(:hover, :focus) {
   }
   /* The narrow margin of a phone, with a target that reaches into the text. */
   @media (pointer: coarse) {
+    .msg-sticky {
+      position: sticky;
+      top: 0.75rem;
+    }
     .msg-more {
       opacity: 1;
     }
@@ -1012,9 +1047,9 @@ input:-webkit-autofill:is(:hover, :focus) {
   .track > .msg::after {
     content: "";
     position: absolute;
-    inset: calc(var(--gap, 1rem) - 0.375rem) -0.5rem -0.375rem 1.5rem;
-    border-radius: var(--radius-md);
-    background: color-mix(in oklab, var(--color-fg) 9%, transparent);
+    inset: calc(var(--gap, 0.75rem) - 0.375rem) -0.625rem -0.375rem -0.625rem;
+    border-radius: var(--radius-xl);
+    background: color-mix(in oklab, var(--color-fg) 8%, transparent);
     opacity: 0;
     pointer-events: none;
     transition: opacity 900ms;
@@ -1034,20 +1069,19 @@ input:-webkit-autofill:is(:hover, :focus) {
   .pins-aside {
     display: none;
   }
-  /* From here the left margin holds 12rem (see `.chat`). */
-  @container chat (width >= 101rem) {
+  @container chat (width >= 78rem) {
     .pins-line {
       display: none;
     }
     .pins-aside {
       position: absolute;
       z-index: 1;
-      top: 2rem;
+      top: 1.5rem;
       left: 1.5rem;
       display: block;
       width: calc((100cqw - var(--chat-w)) / 2 - 2.5rem);
-      max-width: 17rem;
-      max-height: calc(100% - 4rem);
+      max-width: 15rem;
+      max-height: calc(100% - 3rem);
       overflow-y: auto;
     }
   }
@@ -1090,16 +1124,26 @@ input:-webkit-autofill:is(:hover, :focus) {
   .prose-chat {
     display: flex;
     flex-direction: column;
-    gap: 0.875rem;
+    gap: 0.625rem;
     overflow-wrap: anywhere;
+    letter-spacing: -0.004em;
     font-variant-numeric: normal;
   }
   .prose-chat :is(h1, h2, h3, h4, h5, h6) {
-    margin-top: 0.5rem;
+    margin-top: 0.375rem;
     font-weight: 600;
   }
-  .prose-chat :is(h1, h2) {
-    font-size: 1.0625rem;
+  .prose-chat h1 {
+    font-size: 0.9375rem;
+    line-height: 1.4;
+  }
+  .prose-chat h2 {
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+  .prose-chat h3 {
+    font-size: 0.8125rem;
+    line-height: 1.45;
   }
   .prose-chat > :first-child {
     margin-top: 0;
@@ -1172,7 +1216,7 @@ input:-webkit-autofill:is(:hover, :focus) {
   }
   .prose-chat th,
   .prose-chat td {
-    padding: 0.4375rem 1.5rem 0.4375rem 0;
+    padding: 0.375rem 1.25rem 0.375rem 0;
     border-bottom: 1px solid var(--color-line-soft);
     text-align: left;
     vertical-align: top;
@@ -1225,11 +1269,12 @@ input:-webkit-autofill:is(:hover, :focus) {
   }
   .inline-code,
   .prose-chat :not(pre) > code {
-    padding: 0.0625rem 0.375rem;
+    padding: 0.0625rem 0.3125rem;
     border-radius: var(--radius-sm);
     background: color-mix(in oklab, var(--color-fg) 6.5%, transparent);
-    font-family: var(--font-mono);
-    font-size: 0.91em;
+    font-family: var(--font-code);
+    font-size: 0.9em;
+    letter-spacing: -0.01em;
   }
 }
 

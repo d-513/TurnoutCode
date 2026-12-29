@@ -31,16 +31,16 @@ export function StepResult({ projectId, blockId, outcome: o }: { projectId: Proj
   const points = !total ? null : o.kind === "plan" ? (total === 1 ? "1 point" : `${total} points`) : `${done} of ${total} points done`;
   const head = o.kind === "plan" ? `Plan: ${name}` : `${o.kind === "fix" ? "Fixed" : "Built"}${name ? `: ${name}` : ""}`;
   return (
-    <div className="text-sm leading-6" aria-label="Step result">
-      <Mark>
-        <span className="bg-bg py-1 text-fg">
+    <div className="rounded-[14px] border border-line bg-pane/75 px-3.5 py-2.5 text-[12.5px] leading-[1.55] shadow-card" aria-label="Step result">
+      <p className="flex items-center gap-2 font-medium wrap-anywhere text-fg">
+        <Mark className="text-faint">
           <IconMilestone size={13} />
-        </span>
-      </Mark>
-      <p className="font-medium wrap-anywhere text-fg">{head}</p>
-      {points ? <p className="text-muted">{points}</p> : null}
+        </Mark>
+        <span>{head}</span>
+      </p>
+      {points ? <p className="mt-0.5 pl-5 text-muted">{points}</p> : null}
       {o.plan || next ? (
-        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+        <div className="mt-2 flex flex-wrap items-center gap-2 pl-5">
           {o.plan ? (
             <Button size="sm" variant="ghost" className="-ml-2.5" onClick={() => openArtifact(blockId, o.plan!)}>
               Open the plan

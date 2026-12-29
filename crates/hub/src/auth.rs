@@ -36,7 +36,7 @@ use turnout_protocol::{
     now_ms,
     users::{
         AuthMethods, ChangePasswordRequest, CreateUserTokenRequest, CreateUserTokenResponse,
-        OidcMethod, User, UserRole, UserToken,
+        OidcMethod, UpdateProfileRequest, User, UserRole, UserToken,
     },
 };
 
@@ -145,6 +145,9 @@ pub async fn ensure_bootstrap_admin(
         username: username.to_owned(),
         display_name: Some("Administrator".into()),
         email: None,
+        git_name: None,
+        git_email: None,
+        dotfiles_repo: None,
         password_hash,
         role: UserRole::Admin,
         disabled_at: None,
@@ -459,6 +462,78 @@ pub async fn me(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json
     if row.is_disabled() {
         return Err(ApiErr::Unauthorized);
     }
+    Ok(Json(db::users::to_public(&state.db, row).await?))
+}
+
+fn validate_git_identity_field(field: &str, v: &str) -> ApiResult<()> {
+    if v.len() > 256 || v.chars().any(|c| c.is_control()) {
+        return Err(ApiErr::BadRequest(format!(
+            "{field} must be 256 characters or fewer with no control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_dotfiles_repo(url: &str) -> ApiResult<()> {
+    if url.len() > 512 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(ApiErr::BadRequest(
+            "dotfiles_repo must be a valid Git URL without whitespace".into(),
+        ));
+    }
+    let ok = url.starts_with("https://")
+        || url.starts_with("http://")
+        || url.starts_with("ssh://")
+        || url.starts_with("git@");
+    if !ok {
+        return Err(ApiErr::BadRequest(
+            "dotfiles_repo must start with https://, http://, ssh://, or git@".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `PATCH /api/v1/auth/me`: update the signed-in user's sandbox Git identity and dotfiles repo.
+pub async fn update_me(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    req: Result<Json<UpdateProfileRequest>, JsonRejection>,
+) -> ApiResult<Json<User>> {
+    let req = crate::api::body(req)?;
+    let mut row = db::users::get(&state.db, auth.user_id)
+        .await?
+        .ok_or(ApiErr::Unauthorized)?;
+    if row.is_disabled() {
+        return Err(ApiErr::Unauthorized);
+    }
+    if let Some(name) = req.git_name {
+        row.git_name = match name.map(|s| s.trim().to_owned()) {
+            Some(s) if !s.is_empty() => {
+                validate_git_identity_field("git_name", &s)?;
+                Some(s)
+            }
+            _ => None,
+        };
+    }
+    if let Some(email) = req.git_email {
+        row.git_email = match email.map(|s| s.trim().to_owned()) {
+            Some(s) if !s.is_empty() => {
+                validate_git_identity_field("git_email", &s)?;
+                Some(s)
+            }
+            _ => None,
+        };
+    }
+    if let Some(repo) = req.dotfiles_repo {
+        row.dotfiles_repo = match repo.map(|s| s.trim().to_owned()) {
+            Some(s) if !s.is_empty() => {
+                validate_dotfiles_repo(&s)?;
+                Some(s)
+            }
+            _ => None,
+        };
+    }
+    row.updated_at = now_ms();
+    db::users::update(&state.db, &row).await?;
     Ok(Json(db::users::to_public(&state.db, row).await?))
 }
 

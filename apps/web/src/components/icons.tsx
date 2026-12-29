@@ -541,6 +541,19 @@ export const IconSettle = (p: P) => (
     <path d="m8.5 12 2.5 2.5 4.5-5" />
   </Svg>
 );
+/** Light theme. */
+export const IconSun = (p: P) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="4" />
+    <path d="M12 2.5v2M12 19.5v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2.5 12h2M19.5 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+  </Svg>
+);
+/** Dark theme. */
+export const IconMoon = (p: P) => (
+  <Svg {...p}>
+    <path d="M20.2 14.2A8 8 0 0 1 9.8 3.8a8.5 8.5 0 1 0 10.4 10.4z" />
+  </Svg>
+);
 
 /** Turnout brand mark: a rail diverging at a switch (a "turnout"). Monochrome; inherits color. */
 export function TurnoutMark({ size = 20, className, title }: { size?: number; className?: string; title?: string }) {

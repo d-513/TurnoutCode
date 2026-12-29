@@ -35,13 +35,11 @@ export function AgentMessage({ projectId, blockId, it }: { projectId: ProjectId;
 
   if (p.kind === "notice") {
     return (
-      <>
+      <p className="flex items-baseline gap-2 px-1 text-[12.5px] leading-6 text-muted">
         <Tick>{DASH}</Tick>
-        <p className="text-[13px] leading-6 text-muted">
-          <span className="sr-only">Turnout: </span>
-          {p.text}
-        </p>
-      </>
+        <span className="sr-only">Turnout: </span>
+        <span>{p.text}</span>
+      </p>
     );
   }
 
@@ -67,8 +65,8 @@ export function AgentMessage({ projectId, blockId, it }: { projectId: ProjectId;
     const open = toggled ?? !long;
     return (
       <div {...data}>
-        <Tick>{logo ? <span className="bg-bg py-1">{logo}</span> : DASH}</Tick>
-        <div className="flex min-h-7 min-w-0 items-center gap-2 text-[13px] text-muted">
+        <div className="flex min-h-[26px] min-w-0 items-center gap-2 text-[12.5px] text-muted">
+          <Tick>{logo ?? DASH}</Tick>
           <span className="min-w-0 truncate">
             From {who}
             {quiet}
@@ -80,11 +78,11 @@ export function AgentMessage({ projectId, blockId, it }: { projectId: ProjectId;
           ) : null}
         </div>
         {open ? (
-          <div className="text-muted [&_p]:text-muted">
+          <div className="mt-0.5 pl-5.5 text-muted [&_p]:text-muted">
             <Markdown text={p.text} />
           </div>
         ) : (
-          <p className="truncate text-[13px] text-faint">{preview(p.text)}</p>
+          <p className="truncate pl-5.5 text-[12.5px] text-faint">{preview(p.text)}</p>
         )}
       </div>
     );
@@ -95,9 +93,9 @@ export function AgentMessage({ projectId, blockId, it }: { projectId: ProjectId;
   const words = sent ? (p.kind === "report" ? <>Reported to {who}</> : <>Wrote to {who}</>) : <>{who} reported back</>;
   return (
     <div {...data}>
-      <Tick>{sent || !logo ? DASH : <span className="bg-bg py-1">{logo}</span>}</Tick>
       {/* The name opens the other chat; the rest of the line opens the text. */}
       <div className={cx(LINE, "cursor-pointer")} onClick={() => setOpen(!open)}>
+        <Tick>{sent || !logo ? DASH : logo}</Tick>
         <span className="shrink-0">
           {words}
           {quiet}

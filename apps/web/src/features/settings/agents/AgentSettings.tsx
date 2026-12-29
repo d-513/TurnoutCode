@@ -1,9 +1,10 @@
 // Settings → Agents (`#/settings/agents/<agent>[/compare]`): a list of agents with one honest line
 // each, and next to it what the chosen agent brings into every chat and whether the nodes agree.
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentAccess, AgentSyncReport, HarnessKind, HarnessProfileMeta } from "../../../bindings";
+import type { AgentAccess, AgentSyncReport, HarnessKind, HarnessProfileMeta, SharedAgentAccess, UpdateAgentAccessRequest } from "../../../bindings";
 import { api, errorMessage } from "../../../api/client";
-import { onHubBack } from "../../../api/hub";
+import { NEEDS_HUB, onHubBack, useHubLink } from "../../../api/hub";
+import { TextArea } from "../../../components/form";
 import { AgentLogo } from "../../../components/AgentLogo";
 import { Button, cx, ErrorLine, Segmented, Skeleton, toneText } from "../../../components/ui";
 import { IconBack } from "../../../components/icons";
@@ -23,6 +24,7 @@ export function AgentSettings() {
   const route = useRoute();
   const narrow = useNarrow();
   const [access, setAccess] = useState<AgentAccess[] | null>(null);
+  const [shared, setShared] = useState<SharedAgentAccess | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reports, setReports] = useState<Reports>({});
   const [checking, setChecking] = useState<Set<HarnessKind>>(new Set());
@@ -39,6 +41,7 @@ export function AgentSettings() {
       },
       (e) => setError(errorMessage(e)),
     );
+    api.getSharedAgentAccess().then(setShared, () => {});
   }, []);
   useEffect(() => {
     load();
@@ -91,20 +94,116 @@ export function AgentSettings() {
   };
 
   return (
-    <div className="grid gap-x-8 md:grid-cols-[14rem_minmax(0,1fr)]">
-      <nav aria-label="Agents" className={cx("md:sticky md:top-[calc(var(--settings-bar)+1rem)] md:self-start", asked && "max-md:hidden")}>
-        <AgentList agents={access} reports={reports} current={a?.harness} asked={asked} />
-      </nav>
-      {a && (asked || !narrow) ? (
-        <div className="min-w-0">
-          <a href={href({ name: "settings", tab: "agents" })} className="-ml-1 mb-4 inline-flex h-9 items-center gap-1.5 px-1 text-xs text-muted hover:text-fg md:hidden">
-            <IconBack size={14} />
-            All agents
-          </a>
-          <Detail key={a.harness} access={a} agents={access} report={reports[a.harness]} checking={checking.has(a.harness)} compare={compare} onRefresh={() => void check(a.harness)} onChanged={changed} />
+    <div className="space-y-8">
+      <SharedSetupBar shared={shared} onSaved={setShared} />
+      <div className="grid gap-x-8 md:grid-cols-[14rem_minmax(0,1fr)]">
+        <nav aria-label="Agents" className={cx("md:sticky md:top-[calc(var(--settings-bar)+1rem)] md:self-start", asked && "max-md:hidden")}>
+          <AgentList agents={access} reports={reports} current={a?.harness} asked={asked} />
+        </nav>
+        {a && (asked || !narrow) ? (
+          <div className="min-w-0">
+            <a href={href({ name: "settings", tab: "agents" })} className="-ml-1 mb-4 inline-flex h-9 items-center gap-1.5 px-1 text-xs text-muted hover:text-fg md:hidden">
+              <IconBack size={14} />
+              All agents
+            </a>
+            <Detail key={a.harness} access={a} agents={access} report={reports[a.harness]} checking={checking.has(a.harness)} compare={compare} onRefresh={() => void check(a.harness)} onChanged={changed} />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** Shared all-agents setup layer: instructions applied to every agent before per-agent overrides. */
+function SharedSetupBar({
+  shared,
+  onSaved,
+}: {
+  shared: SharedAgentAccess | null;
+  onSaved: (s: SharedAgentAccess) => void;
+}) {
+  const offline = useHubLink().state === "offline";
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState(shared?.instructions ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const prev = useRef(shared?.instructions ?? "");
+  useEffect(() => {
+    const next = shared?.instructions ?? "";
+    if (next !== prev.current) {
+      if (text === prev.current) setText(next);
+      prev.current = next;
+    }
+  }, [shared?.instructions, text]);
+
+  const dirty = text !== (shared?.instructions ?? "");
+  const count =
+    (shared?.instructions ? 1 : 0) +
+    (shared?.mcp_servers.length ?? 0) +
+    (shared?.files.length ?? 0) +
+    (shared?.env.length ?? 0);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const req: UpdateAgentAccessRequest = { instructions: text };
+      const updated = await api.updateSharedAgentAccess(req);
+      onSaved(updated);
+      notify("info", "Shared instructions saved");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      aria-label="All agents (Shared)"
+      data-setting="agents.shared"
+      className="rounded-lg border border-line bg-pane px-4 py-3"
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm font-medium text-fg">All agents (Shared)</h2>
+          <p className="text-xs text-muted">
+            Applied to every agent before per-agent overrides. On normal computers, instructions travel over ACP without touching your <code>$HOME</code> files; in sandboxes, files materialize into each agent's own config directory.
+          </p>
+        </div>
+        <span className="text-xs text-faint">
+          {count > 0 ? `${count} shared item${count === 1 ? "" : "s"}` : "None yet"}
+        </span>
+        <Button size="sm" variant="ghost" onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide" : "Edit shared instructions"}
+        </Button>
+      </div>
+      {open ? (
+        <div className="mt-3 space-y-2 border-t border-line pt-3">
+          <ErrorLine error={error} />
+          <TextArea
+            aria-label="Shared instructions for all agents"
+            rows={4}
+            disabled={offline}
+            placeholder="Rules every agent receives in every chat (e.g. coding style, repo conventions)…"
+            value={text}
+            onValue={setText}
+          />
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              busy={busy}
+              disabled={!dirty || offline}
+              title={offline ? NEEDS_HUB : undefined}
+              onClick={() => void save()}
+            >
+              Save shared instructions
+            </Button>
+          </div>
         </div>
       ) : null}
-    </div>
+    </section>
   );
 }
 

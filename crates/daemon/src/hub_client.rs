@@ -636,6 +636,12 @@ pub async fn run(
                      join-token create <name>`), or set TURNOUT_HUB_URL + TURNOUT_API_TOKEN to auto-enroll"
                 );
             }
+            let (git_name, git_email) =
+                if params.cfg.isolation_tier == turnout_protocol::model::IsolationTier::Host {
+                    local_git_identity().await
+                } else {
+                    (None, None)
+                };
             let (send, recv) = conn.open_bi().await?;
             let hello = Hello {
                 protocol_version: PROTOCOL_VERSION,
@@ -645,6 +651,8 @@ pub async fn run(
                 name: params.name.clone(),
                 isolation_tier: params.cfg.isolation_tier,
                 capabilities: params.capabilities.clone(),
+                git_name,
+                git_email,
             };
             let end = run_session(
                 &link,
@@ -790,6 +798,26 @@ async fn sleep_or_shutdown(d: Duration, shutdown: &CancellationToken) {
     }
 }
 
+/// Best-effort read of the host computer's global `git config user.name` and `user.email`.
+/// Sent in `Hello` so the Hub can auto-populate the user's sandbox Git identity when unset.
+pub(crate) async fn local_git_identity() -> (Option<String>, Option<String>) {
+    let read = |key: &'static str| async move {
+        let out = tokio::process::Command::new("git")
+            .args(["config", "--global", key])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        (!s.is_empty()).then_some(s)
+    };
+    tokio::join!(read("user.name"), read("user.email"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,6 +854,8 @@ mod tests {
             name: "n".into(),
             isolation_tier: IsolationTier::Host,
             capabilities: NodeCapabilities::default(),
+            git_name: None,
+            git_email: None,
         }
     }
 

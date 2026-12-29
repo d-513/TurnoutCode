@@ -824,6 +824,9 @@ async fn resolve_or_provision_user(
         username,
         display_name: display,
         email: verified_email.map(str::to_owned),
+        git_name: None,
+        git_email: None,
+        dotfiles_repo: None,
         password_hash: None,
         role: if is_admin {
             UserRole::Admin

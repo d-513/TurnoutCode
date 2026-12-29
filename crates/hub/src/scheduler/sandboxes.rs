@@ -617,7 +617,8 @@ impl Scheduler {
             .guest_url_for(kind, is_direct_or_local, &settings)
             .await?;
         let jt = self.mint_join_token_for(owner, &name, host).await?;
-        let (git_name, git_email) = sb::guest::git_identity(&self.state).await;
+        let (git_name, git_email, dotfiles_repo) =
+            sb::guest::user_sandbox_profile(&self.state, owner).await;
         let guest = GuestBootstrap {
             hub_url,
             hub_endpoint_id: jt.hub_endpoint_id.clone(),
@@ -625,6 +626,7 @@ impl Scheduler {
             name: name.clone(),
             git_name,
             git_email,
+            dotfiles_repo,
         };
         guest.env_vars().map_err(ApiErr::BadRequest)?;
 

@@ -24,10 +24,6 @@ pub const SYNC_MODE: &str = "sync_mode";
 pub const HELPER_AGENT: &str = "helper_agent";
 /// HTTP(S) URL sandboxes use to reach the Hub; missing = `HubConfig::hub_guest_url`.
 pub const HUB_GUEST_URL: &str = "hub_guest_url";
-/// Git author name for commits inside sandboxes.
-pub const SANDBOX_GIT_NAME: &str = "sandbox_git_name";
-/// Git author email for commits inside sandboxes.
-pub const SANDBOX_GIT_EMAIL: &str = "sandbox_git_email";
 /// Auto-stop idle sandboxes after this many minutes (`0` = disabled).
 pub const SANDBOX_IDLE_STOP_MINS: &str = "sandbox_idle_stop_mins";
 /// Global default OCI image (Docker / Podman / krun / kata).
@@ -199,18 +195,6 @@ fn resolve_all(cfg: &HubConfig, endpoint_id: String, o: &BTreeMap<String, String
             cfg.hub_guest_url.as_deref(),
             o.get(HUB_GUEST_URL).map(String::as_str),
         ),
-        sandbox_git_name: resolve_opt_str(
-            cfg,
-            SANDBOX_GIT_NAME,
-            cfg.sandbox_git_name.as_deref(),
-            o.get(SANDBOX_GIT_NAME).map(String::as_str),
-        ),
-        sandbox_git_email: resolve_opt_str(
-            cfg,
-            SANDBOX_GIT_EMAIL,
-            cfg.sandbox_git_email.as_deref(),
-            o.get(SANDBOX_GIT_EMAIL).map(String::as_str),
-        ),
         sandbox_idle_stop_mins,
         sandbox_default_oci_image: resolve_opt_str(
             cfg,
@@ -336,32 +320,6 @@ pub async fn hub_guest_url(state: &AppState) -> Option<String> {
         HUB_GUEST_URL,
         state.config.hub_guest_url.as_deref(),
         db_val.as_deref(),
-    )
-}
-
-/// Configured Git author identity for sandboxes (falls back to Hub git config if unset).
-pub async fn sandbox_git_identity(state: &AppState) -> (Option<String>, Option<String>) {
-    let name_db = db::settings::get(&state.db, SANDBOX_GIT_NAME)
-        .await
-        .ok()
-        .flatten();
-    let email_db = db::settings::get(&state.db, SANDBOX_GIT_EMAIL)
-        .await
-        .ok()
-        .flatten();
-    (
-        resolve_opt_str(
-            &state.config,
-            SANDBOX_GIT_NAME,
-            state.config.sandbox_git_name.as_deref(),
-            name_db.as_deref(),
-        ),
-        resolve_opt_str(
-            &state.config,
-            SANDBOX_GIT_EMAIL,
-            state.config.sandbox_git_email.as_deref(),
-            email_db.as_deref(),
-        ),
     )
 }
 

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import { App } from "./App";
 import { setPageBackdrop } from "./lib/tauri";
+import { subscribeTheme } from "./lib/theme";
 import { suppressNativeContextMenu } from "./components/WindowChrome";
 import { followViewport } from "./lib/viewport";
 import { reloadOnNewBuild } from "./lib/freshness";
@@ -14,7 +15,7 @@ followViewport();
 setPageBackdrop();
 startHistory();
 historyKeys();
-window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", setPageBackdrop);
+subscribeTheme(setPageBackdrop);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

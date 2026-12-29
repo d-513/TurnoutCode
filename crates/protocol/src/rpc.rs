@@ -179,6 +179,14 @@ pub struct Hello {
     pub name: String,
     pub isolation_tier: IsolationTier,
     pub capabilities: NodeCapabilities,
+    /// Host node's local `git config --global user.name`, used by the Hub to auto-populate
+    /// the user's sandbox Git identity when still undefined. Ignored for sandboxes.
+    #[serde(default)]
+    pub git_name: Option<String>,
+    /// Host node's local `git config --global user.email`, used by the Hub to auto-populate
+    /// the user's sandbox Git identity when still undefined. Ignored for sandboxes.
+    #[serde(default)]
+    pub git_email: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

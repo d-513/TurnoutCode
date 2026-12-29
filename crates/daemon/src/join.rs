@@ -314,6 +314,12 @@ async fn handshake(
         .transport_config(crate::link::transport_config())
         .bind()
         .await?;
+    let (git_name, git_email) =
+        if cfg.isolation_tier == turnout_protocol::model::IsolationTier::Host {
+            crate::hub_client::local_git_identity().await
+        } else {
+            (None, None)
+        };
     let outcome = connect(
         &endpoint,
         cache,
@@ -328,6 +334,8 @@ async fn handshake(
             name: name.to_owned(),
             isolation_tier: cfg.isolation_tier,
             capabilities,
+            git_name,
+            git_email,
         },
     )
     .await;

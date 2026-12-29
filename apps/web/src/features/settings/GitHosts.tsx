@@ -95,11 +95,12 @@ export function GitHosts() {
         title="Git hosts"
         description={
           <>
-            Lets the Hub show pull requests and CI, and push over https. Agents don't get these tokens: give them a login under{" "}
+            Lets the Hub show pull requests and CI, and push to origin. Sandboxes sync through the Hub and never receive these tokens — only add a Git
+            credential under{" "}
             <a className="underline" href="#/settings/credentials">
               Credentials
-            </a>
-            .
+            </a>{" "}
+            if you want agents to run <code>gh</code> or push directly.
           </>
         }
         actions={

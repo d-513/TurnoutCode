@@ -173,13 +173,13 @@ export function Composer({
 
   return (
     <>
-      <form onSubmit={submit} data-message-bar className="chat shrink-0 pt-1.5 pb-3.5 md:pb-5">
+      <form onSubmit={submit} data-message-bar className="chat shrink-0 pt-1 pb-3 md:pb-4">
         {waiting ? <Waiting detail={detail} /> : null}
         <div
           {...attach.drop}
           data-bar
           className={cx(
-            "chat-col relative rounded-[20px] bg-composer shadow-composer",
+            "chat-col relative rounded-2xl bg-composer shadow-composer",
             "has-[textarea:focus]:shadow-composer-focus",
           )}
         >
@@ -237,10 +237,10 @@ export function Composer({
             }}
             onPaste={attach.onPaste}
             placeholder={placeholder}
-            className="min-h-12 px-4 pt-3.5 pb-1.5 text-[15px]"
+            className="min-h-10 px-3.5 pt-2.5 pb-1 text-[13px] leading-[1.58]"
           />
           <DraftAttachments projectId={b.project_id} draftKey={b.id} onOpen={(p) => openArtifact(b.id, p)} className="px-3.5 pt-1 pb-1.5" />
-          <div className="flex items-center gap-1 px-2.5 pt-0.5 pb-2.5">
+          <div className="flex items-center gap-1 px-2 pt-0.5 pb-2">
             {attach.menu}
             <StepPicker draftKey={b.id} fix={next?.kind === "fix" ? next : null} />
             {/* Where it runs and how it works, together on the right; narrow, the node keeps only its icon. */}

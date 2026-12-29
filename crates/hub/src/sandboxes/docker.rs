@@ -717,6 +717,7 @@ mod tests {
                 name: "my-project".into(),
                 git_name: "Turnout".into(),
                 git_email: "t@x".into(),
+                dotfiles_repo: None,
             },
             cpus: None,
             mem_mib: None,

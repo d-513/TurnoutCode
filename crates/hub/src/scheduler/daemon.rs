@@ -136,6 +136,21 @@ impl Scheduler {
         let mut tx = db::begin_write(db).await?;
         db::nodes::clear_endpoint_except(&mut *tx, &endpoint_id, node_id).await?;
         db::nodes::upsert(&mut *tx, token_owner, &node).await?;
+        // Party trick: when a normal host node connects with a local Git identity,
+        // auto-populate the owning user's sandbox Git identity if still undefined.
+        if node.isolation_tier == IsolationTier::Host
+            && let Some(u) = token_owner
+            && (hello.git_name.is_some() || hello.git_email.is_some())
+        {
+            let _ = db::users::fill_git_identity_if_unset(
+                &mut *tx,
+                u,
+                hello.git_name.as_deref(),
+                hello.git_email.as_deref(),
+                now,
+            )
+            .await;
+        }
         tx.commit().await?;
         if let Some(u) = token_owner {
             self.state.remember_node_owner(node_id, u);

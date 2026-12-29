@@ -14,9 +14,8 @@ import {
   terminalTheme,
   TERMINAL_FONT_SIZE,
 } from "../../lib/terminal";
+import { isDark, subscribeTheme } from "../../lib/theme";
 import "./terminal.css";
-
-const DARK = "(prefers-color-scheme: dark)";
 
 export interface OpenTerminal {
   term: Terminal;
@@ -39,10 +38,9 @@ async function fontsReady() {
 }
 
 export async function openTerminal(host: HTMLElement, { gpu: wantGpu = true } = {}): Promise<OpenTerminal> {
-  const scheme = window.matchMedia(DARK);
   const [, webgl] = await Promise.all([fontsReady(), wantGpu ? import("@xterm/addon-webgl").catch(() => null) : null]);
 
-  const term = new Terminal(terminalOptions(scheme.matches));
+  const term = new Terminal(terminalOptions(isDark()));
   const fitter = new FitAddon();
   term.loadAddon(fitter);
   term.loadAddon(new UnicodeGraphemesAddon());
@@ -116,8 +114,9 @@ export async function openTerminal(host: HTMLElement, { gpu: wantGpu = true } = 
   };
   host.addEventListener("contextmenu", onContext);
 
-  const recolour = () => (term.options.theme = terminalTheme(scheme.matches));
-  scheme.addEventListener("change", recolour);
+  const unsubTheme = subscribeTheme(() => {
+    term.options.theme = terminalTheme(isDark());
+  });
   // Cell size follows the (possibly fractional) device pixel ratio: measure again when the window moves between screens.
   let frame = 0;
   const ro = new ResizeObserver(() => {
@@ -133,7 +132,7 @@ export async function openTerminal(host: HTMLElement, { gpu: wantGpu = true } = 
     dispose() {
       cancelAnimationFrame(frame);
       ro.disconnect();
-      scheme.removeEventListener("change", recolour);
+      unsubTheme();
       host.removeEventListener("contextmenu", onContext);
       term.dispose();
     },

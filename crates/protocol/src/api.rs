@@ -315,6 +315,7 @@ pub mod routes {
     pub const NODE_AGENT_CONFIG_IMPORT: &str = "/nodes/{node_id}/agent-config/import";
     /// What each agent gets injected (keys, files, MCP servers), by name.
     pub const AGENT_ACCESS: &str = "/agent-access";
+    pub const AGENT_ACCESS_SHARED: &str = "/agent-access/shared";
     pub const CREDENTIALS: &str = "/credentials";
     pub const CREDENTIAL: &str = "/credentials/{credential_id}";
     pub const CREDENTIAL_PRESETS: &str = "/credentials/presets";
@@ -1267,6 +1268,19 @@ pub struct ResolveRewriteResponse {
     pub replaced: u32,
 }
 
+/// Shared setup applied to every agent before per-agent overrides. Values are never returned.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SharedAgentAccess {
+    /// Environment variables injected for every agent on every node.
+    pub env: Vec<String>,
+    /// Config files, relative to the home directory. Written on sandboxed nodes only.
+    pub files: Vec<String>,
+    pub mcp_servers: Vec<String>,
+    pub instructions: Option<String>,
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub updated_at: Option<i64>,
+}
+
 /// What one agent gets in every chat. Values are never returned, only names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct AgentAccess {
@@ -1461,14 +1475,6 @@ pub struct HubSettings {
     /// still wins).
     #[serde(default)]
     pub hub_guest_url: Option<String>,
-    /// Git `user.name` configured in newly provisioned sandboxes (falls back to the Hub's git
-    /// config, then `"Turnout"`).
-    #[serde(default)]
-    pub sandbox_git_name: Option<String>,
-    /// Git `user.email` configured in newly provisioned sandboxes (falls back to the Hub's git
-    /// config, then `"turnout@localhost"`).
-    #[serde(default)]
-    pub sandbox_git_email: Option<String>,
     /// Auto-stop online sandboxes after this many idle minutes (`0` = never auto-stop).
     #[serde(default)]
     pub sandbox_idle_stop_mins: u32,
@@ -1599,22 +1605,6 @@ pub struct UpdateHubSettingsRequest {
     )]
     #[specta(optional, type = Option<String>)]
     pub hub_guest_url: Option<Option<String>>,
-    /// Outer `None` = unchanged, `Some(None)` / empty = clear override.
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[specta(optional, type = Option<String>)]
-    pub sandbox_git_name: Option<Option<String>>,
-    /// Outer `None` = unchanged, `Some(None)` / empty = clear override.
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[specta(optional, type = Option<String>)]
-    pub sandbox_git_email: Option<Option<String>>,
     /// `0` = never auto-stop idle sandboxes.
     #[serde(default)]
     pub sandbox_idle_stop_mins: Option<u32>,

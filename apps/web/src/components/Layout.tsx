@@ -58,7 +58,8 @@ import { PaletteButton } from "./Palette";
 import { useMedia } from "../lib/media";
 import { isMac } from "../lib/tauri";
 import { PlaceIcon } from "./PlaceIcon";
-import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconFilter, IconLogout, IconMonitor, IconNodes, IconPin, IconPlus, IconProjects, IconSandbox, IconServer, IconSettings, IconSettle, IconSidebar, IconUsage, IconUser, IconX, TurnoutLogo } from "./icons";
+import { IconBack, IconCheck, IconChevron, IconChevronUpDown, IconFilter, IconLogout, IconMonitor, IconMoon, IconNodes, IconPin, IconPlus, IconProjects, IconSandbox, IconServer, IconSettings, IconSettle, IconSidebar, IconSun, IconUsage, IconUser, IconX, TurnoutLogo } from "./icons";
+import { useTheme, type ThemePreference } from "../lib/theme";
 import { AgentLogo } from "./AgentLogo";
 import { BranchName } from "./BranchName";
 import { goBack, goForward, useHistorySteps } from "../lib/history";
@@ -473,6 +474,7 @@ function SidebarContent({ route, project, branch, collapsed, onToggle, onClose }
           <NavItem to="#/settings" active={route.name === "settings"} collapsed={collapsed} icon={<IconSettings size={16} />} onClick={onClose}>
             Settings
           </NavItem>
+          <SidebarThemeToggle collapsed={collapsed} />
           <SidebarAccount
             collapsed={collapsed}
             active={route.name === "settings" && route.tab === "account"}
@@ -1501,6 +1503,61 @@ function NavItem({
         </span>
       ) : null}
     </a>
+  );
+}
+
+const THEME_CHOICES: { value: ThemePreference; label: string; icon: (size: number) => ReactNode }[] = [
+  { value: "system", label: "System", icon: (s) => <IconMonitor size={s} /> },
+  { value: "light", label: "Light", icon: (s) => <IconSun size={s} /> },
+  { value: "dark", label: "Dark", icon: (s) => <IconMoon size={s} /> },
+];
+
+/** Quiet theme toggle in the sidebar footer: segmented System / Light / Dark when expanded, cycle button when collapsed. */
+function SidebarThemeToggle({ collapsed }: { collapsed: boolean }) {
+  const { preference, dark, set, cycle } = useTheme();
+  const current = THEME_CHOICES.find((c) => c.value === preference) ?? THEME_CHOICES[0];
+  if (collapsed) {
+    return (
+      <Tooltip content={`Theme: ${current.label} (click to switch)`} side="right">
+        <button
+          type="button"
+          aria-label={`Theme: ${current.label}`}
+          onClick={() => cycle()}
+          className="flex h-9 w-full items-center justify-center rounded-lg text-faint hover:bg-fg/[0.045] hover:text-fg pointer-coarse:h-11"
+        >
+          {preference === "system" ? <IconMonitor size={15} /> : dark ? <IconMoon size={15} /> : <IconSun size={15} />}
+        </button>
+      </Tooltip>
+    );
+  }
+  return (
+    <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+      <span className="text-xs font-medium text-faint select-none">Theme</span>
+      <div role="radiogroup" aria-label="Color theme" className="inline-flex items-center gap-0.5 rounded-lg bg-fg/[0.045] p-0.5">
+        {THEME_CHOICES.map((c) => {
+          const active = preference === c.value;
+          return (
+            <Tooltip key={c.value} content={`${c.label} theme`} side="top">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-label={`${c.label} theme`}
+                onClick={() => set(c.value)}
+                className={cx(
+                  "inline-flex h-6 w-7 items-center justify-center rounded-md select-none pointer-coarse:h-9 pointer-coarse:w-9",
+                  active
+                    ? "bg-overlay text-fg shadow-sheet outline -outline-offset-1 outline-line-soft"
+                    : "text-faint hover:text-fg",
+                )}
+              >
+                {c.icon(13)}
+              </button>
+            </Tooltip>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

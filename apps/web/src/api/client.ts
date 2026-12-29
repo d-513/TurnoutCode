@@ -13,6 +13,7 @@ import type {
   RewindPreview,
   UndoPoint,
   AgentAccess,
+  SharedAgentAccess,
   AppOutput,
   AppRun,
   ProjectApps,
@@ -131,6 +132,7 @@ import type {
   UpdateHubSettingsRequest,
   UpdateProjectRequest,
   UpdateUserRequest,
+  UpdateProfileRequest,
   UpsertGitHostRequest,
   SetGitSshKeyRequest,
   UpsertHarnessProfileRequest,
@@ -334,6 +336,7 @@ export const api = {
   login: (req: LoginRequest) => request<LoginResponse>("POST", "/auth/login", req),
   logout: () => request<void>("POST", "/auth/logout"),
   authMe: () => request<User>("GET", "/auth/me"),
+  updateMe: (req: UpdateProfileRequest) => request<User>("PATCH", "/auth/me", req),
   changePassword: (req: ChangePasswordRequest) => request<void>("PUT", "/auth/password", req),
   listAuthTokens: () => request<UserToken[]>("GET", "/auth/tokens"),
   createAuthToken: (req: CreateUserTokenRequest) => request<CreateUserTokenResponse>("POST", "/auth/tokens", req),
@@ -512,6 +515,9 @@ export const api = {
     request<AgentAccess>("POST", `/nodes/${enc(id)}/agent-config/import`, req),
 
   listAgentAccess: () => request<AgentAccess[]>("GET", "/agent-access"),
+  getSharedAgentAccess: () => request<SharedAgentAccess>("GET", "/agent-access/shared"),
+  updateSharedAgentAccess: (req: UpdateAgentAccessRequest) =>
+    request<SharedAgentAccess>("PATCH", "/agent-access/shared", req),
   updateAgentAccess: (harness: HarnessKind, req: UpdateAgentAccessRequest) =>
     request<AgentAccess>("PATCH", `/agent-access/${enc(harness)}`, req),
   /** What every node has of this agent's setup, compared to Turnout. */

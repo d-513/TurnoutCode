@@ -558,6 +558,8 @@ fi"##;
 pub fn guest_bootstrap_script(guest: &GuestBootstrap) -> String {
     let git_name = shell_quote(&guest.git_name);
     let git_email = shell_quote(&guest.git_email);
+    let dotfiles =
+        turnout_protocol::sandboxes::dotfiles_snippet(guest.dotfiles_repo.as_deref(), "$HOME");
     format!(
         r#"#!/bin/sh
 set -e
@@ -588,6 +590,7 @@ if command -v git >/dev/null 2>&1; then
   git config --global user.email {git_email}
   git config --global init.defaultBranch main
 fi
+{dotfiles}
 
 {RESOLVE_BAKED_DAEMON_SNIPPET}
 
@@ -658,6 +661,7 @@ mod tests {
             name: "my-mac-vm".into(),
             git_name: "Ada O'Neil".into(),
             git_email: "ada@example.com".into(),
+            dotfiles_repo: None,
         }
     }
 

@@ -106,7 +106,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang }: { code: string;
     return l ? highlight(`code.${LANGS[l] ?? l}`, code) : [{ text: code }];
   }, [code, lang]);
   return (
-    <div className={cx("flex min-w-0 rounded-xl border border-line bg-surface", !short && "flex-col")}>
+    <div className={cx("flex min-w-0 rounded-xl border border-line bg-pane", !short && "flex-col")}>
       <div
         className={cx(
           "flex shrink-0 items-center text-xs text-faint select-none",
@@ -118,7 +118,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang }: { code: string;
           Copy
         </CopyButton>
       </div>
-      <pre className={cx("min-w-0 flex-1 overflow-x-auto overscroll-x-contain px-3.5 font-mono text-[13px] leading-[1.55]", short ? "py-2 pointer-coarse:py-3.5" : "py-3")}>
+      <pre className={cx("min-w-0 flex-1 overflow-x-auto overscroll-x-contain px-3.5 font-code text-xs leading-[1.58]", short ? "py-2 pointer-coarse:py-3.5" : "py-2.5")}>
         {tokens.map((t, i) => (t.kind ? <span key={i} className={TOKEN[t.kind]}>{t.text}</span> : t.text))}
       </pre>
     </div>

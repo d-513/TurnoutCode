@@ -3,6 +3,8 @@
 // every field is checked; the page can ask for a call and for a chat to be opened, nothing else. Pure of React and of the
 // Hub (`DashboardFrame.tsx` brings both), tested in `bridge.test.ts`.
 
+import { isDark } from "../../lib/theme";
+
 /** As many calls at once; the Hub runs one dashboard's one after the other anyway. */
 const AT_ONCE = 4;
 /** More than this waiting is a page that went wrong. */
@@ -153,7 +155,7 @@ const VARS: Record<string, string> = {
 export function readTheme(): Theme {
   const css = getComputedStyle(document.documentElement);
   return {
-    theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light",
+    theme: isDark() ? "dark" : "light",
     vars: Object.fromEntries(Object.entries(VARS).map(([name, token]) => [name, css.getPropertyValue(token).trim()])),
   };
 }

@@ -7,7 +7,7 @@
 //! * Outside `/api/v1`: W3's host-based preview routes, then the PWA from
 //!   `config.web_dist` as the router fallback (SPA: unknown paths serve `index.html`).
 
-mod access;
+pub(crate) mod access;
 mod apps;
 mod artifacts;
 mod blocks;
@@ -66,7 +66,7 @@ pub fn router(state: AppState) -> Router {
 pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
     let protected = Router::new()
         .route(routes::AUTH_LOGOUT, post(auth::logout))
-        .route(routes::AUTH_ME, get(auth::me))
+        .route(routes::AUTH_ME, get(auth::me).patch(auth::update_me))
         .route(routes::AUTH_PASSWORD, put(auth::change_password))
         .route(
             routes::AUTH_TOKENS,
@@ -246,6 +246,10 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::NODE_AGENT_CONFIG, get(access::scan))
         .route(routes::NODE_AGENT_CONFIG_IMPORT, post(access::import))
         .route(routes::AGENT_ACCESS, get(access::list))
+        .route(
+            routes::AGENT_ACCESS_SHARED,
+            get(access::get_shared).patch(access::update_shared),
+        )
         .route(
             routes::CREDENTIALS,
             get(credentials::list).post(credentials::create),

@@ -622,6 +622,13 @@ impl Runner {
         };
         let (home, _) = self.credentials.open(block_id)?;
         self.credentials.give(block_id, setup.credentials.clone())?;
+        if self.sandboxed() {
+            self.credentials.set_git_identity(
+                block_id,
+                setup.git_name.clone(),
+                setup.git_email.clone(),
+            )?;
+        }
         self.agent_profile(setup, harness, home, artifacts, codegraph_enabled)
             .await
     }

@@ -219,14 +219,6 @@ pub struct HubConfig {
     #[arg(long, env = "TURNOUT_HELPER_AGENT_EFFORT", value_parser = parse_effort)]
     pub helper_agent_effort: Option<Effort>,
 
-    /// Git `user.name` configured in newly provisioned sandboxes.
-    #[arg(long, env = "TURNOUT_SANDBOX_GIT_NAME")]
-    pub sandbox_git_name: Option<String>,
-
-    /// Git `user.email` configured in newly provisioned sandboxes.
-    #[arg(long, env = "TURNOUT_SANDBOX_GIT_EMAIL")]
-    pub sandbox_git_email: Option<String>,
-
     /// Auto-stop idle sandboxes after this many minutes (`0` = disabled).
     #[arg(long, env = "TURNOUT_SANDBOX_IDLE_STOP_MINS", default_value_t = 0)]
     pub sandbox_idle_stop_mins: u32,
@@ -293,8 +285,6 @@ pub const UI_SETTING_KEYS: &[&str] = &[
     "helper_agent_model",
     "helper_agent_effort",
     "hub_guest_url",
-    "sandbox_git_name",
-    "sandbox_git_email",
     "sandbox_idle_stop_mins",
     "sandbox_default_oci_image",
     "sandbox_default_incus_vm_image",
@@ -486,8 +476,6 @@ impl HubConfig {
             helper_agent_harness: None,
             helper_agent_model: None,
             helper_agent_effort: None,
-            sandbox_git_name: None,
-            sandbox_git_email: None,
             sandbox_idle_stop_mins: 0,
             sandbox_default_oci_image: None,
             sandbox_default_incus_vm_image: None,

@@ -301,6 +301,7 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<api::DeleteBranchesRequest>()
         .register_mut::<api::DeleteBranchesResponse>()
         .register_mut::<api::AgentAccess>()
+        .register_mut::<api::SharedAgentAccess>()
         .register_mut::<api::UpdateAgentAccessRequest>()
         .register_mut::<api::AgentConfigItem>()
         .register_mut::<api::ImportAgentConfigRequest>()
@@ -334,7 +335,8 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<users::CreateUserTokenResponse>()
         .register_mut::<users::ChangePasswordRequest>()
         .register_mut::<users::CreateUserRequest>()
-        .register_mut::<users::UpdateUserRequest>();
+        .register_mut::<users::UpdateUserRequest>()
+        .register_mut::<users::UpdateProfileRequest>();
     // oauth / mcp
     t.register_mut::<oauth::OAuthConsentScope>()
         .register_mut::<oauth::OAuthConsentInfo>()

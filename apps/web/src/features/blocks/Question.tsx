@@ -221,15 +221,17 @@ function Answered({ it }: { it: ItemOf<"question"> }) {
         ? "You didn't answer."
         : "Closed without an answer.";
   return (
-    <div className="text-sm leading-6">
-      <Mark>
-        <span className="ml-[7px] h-px w-[7px] bg-faint" />
+    <div className="flex items-start gap-2 px-1 text-[12.5px] leading-5">
+      <Mark className="mt-2">
+        <span className="size-1 rounded-full bg-ghost" />
       </Mark>
-      <p className="truncate text-muted" title={q.message}>
-        {q.message || "The agent asked"}
-      </p>
-      <p className="text-pretty text-fg">{outcome}</p>
-      {a.note ? <p className="text-xs text-faint">{a.note}</p> : null}
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-muted" title={q.message}>
+          {q.message || "The agent asked"}
+        </p>
+        <p className="text-pretty text-fg">{outcome}</p>
+        {a.note ? <p className="text-xs text-faint">{a.note}</p> : null}
+      </div>
     </div>
   );
 }

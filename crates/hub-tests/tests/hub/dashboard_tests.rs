@@ -432,6 +432,8 @@ impl H {
                     name: name.into(),
                     isolation_tier: IsolationTier::Host,
                     capabilities: caps(),
+                    git_name: None,
+                    git_email: None,
                 },
                 format!("ep-{name}"),
             )

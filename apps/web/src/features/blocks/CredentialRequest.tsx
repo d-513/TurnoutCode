@@ -26,9 +26,9 @@ export function CredentialRequest({ blockId, it }: { blockId: BlockId; it: ItemO
   if (it.resolution || it.replaced) {
     const allowed = it.resolution?.allowed ?? null;
     return (
-      <div className="flex items-baseline gap-4 text-sm leading-6">
+      <div className="flex items-center gap-2 px-1 text-[12.5px] leading-6">
         <Mark>
-          <span className="ml-[7px] h-px w-[7px] bg-faint" />
+          <span className="size-1 rounded-full bg-ghost" />
         </Mark>
         <span className="min-w-0 truncate text-muted">
           Credential <span className="text-fg">{p.name}</span>
@@ -42,9 +42,9 @@ export function CredentialRequest({ blockId, it }: { blockId: BlockId; it: ItemO
 
   if (it.stopped) {
     return (
-      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm leading-6">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[12.5px] leading-6">
         <Mark>
-          <span className="ml-[7px] h-px w-[7px] bg-faint" />
+          <span className="size-1 rounded-full bg-ghost" />
         </Mark>
         <span className="min-w-0 truncate text-muted">
           Credential <span className="text-fg">{p.name}</span>: the agent stopped waiting

@@ -13,6 +13,9 @@ pub struct UserRow {
     pub username: String,
     pub display_name: Option<String>,
     pub email: Option<String>,
+    pub git_name: Option<String>,
+    pub git_email: Option<String>,
+    pub dotfiles_repo: Option<String>,
     pub password_hash: Option<String>,
     pub role: UserRole,
     pub disabled_at: Option<i64>,
@@ -31,6 +34,9 @@ impl UserRow {
             username: self.username,
             display_name: self.display_name,
             email: self.email,
+            git_name: self.git_name,
+            git_email: self.git_email,
+            dotfiles_repo: self.dotfiles_repo,
             role: self.role,
             has_password: self.password_hash.is_some(),
             oidc_providers,
@@ -41,8 +47,8 @@ impl UserRow {
     }
 }
 
-const COLS: &str =
-    "id, username, display_name, email, password_hash, role, disabled_at, created_at, updated_at";
+const COLS: &str = "id, username, display_name, email, git_name, git_email, dotfiles_repo, \
+    password_hash, role, disabled_at, created_at, updated_at";
 
 fn from_row(r: &SqliteRow) -> Result<UserRow, sqlx::Error> {
     Ok(UserRow {
@@ -50,6 +56,9 @@ fn from_row(r: &SqliteRow) -> Result<UserRow, sqlx::Error> {
         username: r.try_get("username")?,
         display_name: r.try_get("display_name")?,
         email: r.try_get("email")?,
+        git_name: r.try_get("git_name")?,
+        git_email: r.try_get("git_email")?,
+        dotfiles_repo: r.try_get("dotfiles_repo")?,
         password_hash: r.try_get("password_hash")?,
         role: parse_col("role", &r.try_get::<String, _>("role")?)?,
         disabled_at: r.try_get("disabled_at")?,
@@ -60,13 +69,17 @@ fn from_row(r: &SqliteRow) -> Result<UserRow, sqlx::Error> {
 
 pub async fn insert(e: impl SqliteExecutor<'_>, u: &UserRow) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO users (id, username, display_name, email, password_hash, role, disabled_at, \
-         created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO users (id, username, display_name, email, git_name, git_email, dotfiles_repo, \
+         password_hash, role, disabled_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(u.id.to_string())
     .bind(&u.username)
     .bind(&u.display_name)
     .bind(&u.email)
+    .bind(&u.git_name)
+    .bind(&u.git_email)
+    .bind(&u.dotfiles_repo)
     .bind(&u.password_hash)
     .bind(u.role.as_str())
     .bind(u.disabled_at)
@@ -146,16 +159,56 @@ pub async fn list(e: impl SqliteExecutor<'_>) -> Result<Vec<UserRow>, sqlx::Erro
 
 pub async fn update(e: impl SqliteExecutor<'_>, u: &UserRow) -> Result<bool, sqlx::Error> {
     Ok(sqlx::query(
-        "UPDATE users SET display_name = ?, email = ?, password_hash = ?, role = ?, \
-         disabled_at = ?, updated_at = ? WHERE id = ?",
+        "UPDATE users SET display_name = ?, email = ?, git_name = ?, git_email = ?, \
+         dotfiles_repo = ?, password_hash = ?, role = ?, disabled_at = ?, updated_at = ? \
+         WHERE id = ?",
     )
     .bind(&u.display_name)
     .bind(&u.email)
+    .bind(&u.git_name)
+    .bind(&u.git_email)
+    .bind(&u.dotfiles_repo)
     .bind(&u.password_hash)
     .bind(u.role.as_str())
     .bind(u.disabled_at)
     .bind(u.updated_at)
     .bind(u.id.to_string())
+    .execute(e)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+/// Auto-populate a user's `git_name` and/or `git_email` from a connecting host node when
+/// currently unset (`NULL` or empty). Never overwrites values already configured by the user.
+pub async fn fill_git_identity_if_unset(
+    e: impl SqliteExecutor<'_>,
+    id: UserId,
+    git_name: Option<&str>,
+    git_email: Option<&str>,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    let name = git_name.map(str::trim).filter(|s| !s.is_empty());
+    let email = git_email.map(str::trim).filter(|s| !s.is_empty());
+    if name.is_none() && email.is_none() {
+        return Ok(false);
+    }
+    Ok(sqlx::query(
+        "UPDATE users SET \
+         git_name = CASE WHEN git_name IS NULL OR TRIM(git_name) = '' THEN COALESCE(?, git_name) ELSE git_name END, \
+         git_email = CASE WHEN git_email IS NULL OR TRIM(git_email) = '' THEN COALESCE(?, git_email) ELSE git_email END, \
+         updated_at = ? \
+         WHERE id = ? AND (\
+           (? IS NOT NULL AND (git_name IS NULL OR TRIM(git_name) = '')) OR \
+           (? IS NOT NULL AND (git_email IS NULL OR TRIM(git_email) = ''))\
+         )",
+    )
+    .bind(name)
+    .bind(email)
+    .bind(now)
+    .bind(id.to_string())
+    .bind(name)
+    .bind(email)
     .execute(e)
     .await?
     .rows_affected()
@@ -199,8 +252,8 @@ pub async fn find_by_identity(
     subject: &str,
 ) -> Result<Option<UserRow>, sqlx::Error> {
     sqlx::query(
-        "SELECT u.id, u.username, u.display_name, u.email, u.password_hash, u.role, \
-         u.disabled_at, u.created_at, u.updated_at \
+        "SELECT u.id, u.username, u.display_name, u.email, u.git_name, u.git_email, \
+         u.dotfiles_repo, u.password_hash, u.role, u.disabled_at, u.created_at, u.updated_at \
          FROM users u JOIN user_identities i ON i.user_id = u.id \
          WHERE i.provider = ? AND i.subject = ?",
     )
@@ -331,8 +384,9 @@ pub async fn resolve_token(
     now: i64,
 ) -> Result<Option<(UserTokenId, UserRow)>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT t.id AS token_id, u.id, u.username, u.display_name, u.email, u.password_hash, \
-         u.role, u.disabled_at, u.created_at, u.updated_at \
+        "SELECT t.id AS token_id, u.id, u.username, u.display_name, u.email, u.git_name, \
+         u.git_email, u.dotfiles_repo, u.password_hash, u.role, u.disabled_at, u.created_at, \
+         u.updated_at \
          FROM user_tokens t JOIN users u ON u.id = t.user_id \
          WHERE t.token_hash = ? AND (t.expires_at IS NULL OR t.expires_at > ?)",
     )

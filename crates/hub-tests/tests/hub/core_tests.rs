@@ -456,6 +456,8 @@ fn hello(
         name: name.into(),
         isolation_tier: IsolationTier::Host,
         capabilities: caps,
+        git_name: None,
+        git_email: None,
     }
 }
 
@@ -891,8 +893,6 @@ async fn settings_get_and_patch() {
             "sync_mode": "automatic",
             "helper_agent": {"harness": null, "model": null, "effort": null},
             "hub_guest_url": "http://10.0.0.1:7878",
-            "sandbox_git_name": null,
-            "sandbox_git_email": null,
             "sandbox_idle_stop_mins": 0,
             "sandbox_default_oci_image": null,
             "sandbox_default_incus_vm_image": null,

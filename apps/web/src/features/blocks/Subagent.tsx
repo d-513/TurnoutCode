@@ -32,31 +32,19 @@ function look(p: Payload): { mark: ReactNode; word: string | null; tone: string 
   switch (p.state) {
     case "running":
       return {
-        mark: (
-          <span className="bg-bg py-1 text-fg">
-            <Spinner size={11} />
-          </span>
-        ),
+        mark: <Spinner size={11} className="text-fg" />,
         word: null,
         tone: "",
       };
     case "requires_action":
       return {
-        mark: (
-          <span className="bg-bg py-1 text-warn">
-            <IconAttention size={14} />
-          </span>
-        ),
+        mark: <IconAttention size={13} className="text-warn" />,
         word: "Needs you",
         tone: "text-warn",
       };
     case "unknown":
       return {
-        mark: (
-          <span className="bg-bg py-1 text-faint">
-            <IconClock size={13} />
-          </span>
-        ),
+        mark: <IconClock size={12} className="text-faint" />,
         word: "State unknown",
         tone: "text-faint",
       };
@@ -64,14 +52,14 @@ function look(p: Payload): { mark: ReactNode; word: string | null; tone: string 
       if (p.stop_reason === "error")
         return {
           mark: (
-            <span className="bg-bg py-1 text-err">
+            <span className="text-err">
               <EndMark kind="cross" />
             </span>
           ),
           word: "Failed",
           tone: "text-err",
         };
-      // Done or cut short: the track's own tick, like a finished tool call; the word says why it was cut short.
+      // Done or cut short: a quiet inline dot; the word says why it was cut short.
       return { mark: DASH, word: STOPPED[p.stop_reason ?? ""] ?? null, tone: "text-faint" };
   }
 }
@@ -91,9 +79,9 @@ export function Subagent({ blockId, it }: { blockId: BlockId; it: ItemOf<"subage
 
   return (
     <>
-      <Tick>{mark}</Tick>
       <div className="flex items-center gap-2">
         <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} title={p.description || undefined} className={LINE}>
+          <Tick>{mark}</Tick>
           <AgentLogo agent={p.harness} size={13} mono className="shrink-0 text-muted" />
           <span className={cx("min-w-0 truncate text-fg/85", p.state === "running" && "shimmer")}>{title}</span>
           {p.title && p.description ? <span className="hidden min-w-0 shrink-[2] truncate text-xs text-faint sm:block">{p.description}</span> : null}
@@ -158,12 +146,12 @@ const Inside = memo(function Inside({ blockId, it }: { blockId: BlockId; it: Ite
 
   return (
     // Smaller and quieter than the chat's own track: this is the work of a helper, its result is what counts.
-    <div className="mt-0.5 mb-2 min-w-0 text-[13px] leading-[1.375rem] text-muted">
+    <div className="mt-1 mb-2 ml-1.5 min-w-0 border-l border-line pl-3 text-[12.5px] leading-[1.5] text-muted">
       {p.prompt ? <Quoted text={p.prompt} /> : null}
       {empty ? (
-        <p className="text-[13px] leading-6 text-faint">{active ? "Just started" : "It left nothing to show"}</p>
+        <p className="text-xs leading-6 text-faint">{active ? "Just started" : "It left nothing to show"}</p>
       ) : (
-        <ol className="track mt-1">
+        <ol className="track track-sub mt-1">
           {units.map(({ it: item, group }, i) => (
             <li key={item.id} className={gap(item, units[i - 1]?.it)}>
               {group ? <ToolGroup items={group} /> : <Part blockId={blockId} it={item} first={i === 0} active={active} />}
@@ -209,11 +197,9 @@ function Said({ harness, text, logo }: { harness: HarnessKind; text: string; log
   return (
     <>
       {logo ? (
-        <span aria-hidden className="track-mark">
-          <span className="bg-bg py-1">
-            <AgentLogo agent={harness} size={12} mono className="text-faint" />
-          </span>
-        </span>
+        <div className="mb-1 flex items-center gap-1.5 text-xs text-faint">
+          <AgentLogo agent={harness} size={12} mono className="text-faint" />
+        </div>
       ) : null}
       <Markdown text={text} />
     </>

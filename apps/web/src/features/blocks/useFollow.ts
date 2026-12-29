@@ -18,7 +18,9 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
   const anchor = useRef<Anchor | null>(null);
   const pendingExpand = useRef<PendingExpand | null>(null);
   const height = useRef(0);
+  const scrolling = useRef(false);
   const [jumpShown, setJump] = useState(false);
+  const jumpRef = useRef(false);
 
   /** Clamp `top` to `[0, bottom]` so macOS rubber-band overscroll never poisons `s.top` or looks like an upward scroll. */
   const metrics = (el: HTMLElement): Metrics => {
@@ -47,9 +49,13 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     }
     anchor.current = found ? { el: found, at: found.getBoundingClientRect().top - edge } : null;
   };
-  const update = (el: HTMLElement, next: Follow) => {
+  const update = (el: HTMLElement, next: Follow, m?: Metrics) => {
     s.current = next;
-    setJump(showJump(next, metrics(el)));
+    const show = showJump(next, m ?? metrics(el));
+    if (show !== jumpRef.current) {
+      jumpRef.current = show;
+      setJump(show);
+    }
   };
 
   // A new chat starts at its end. Also re-snap on the first animation frame in case container queries,
@@ -121,42 +127,81 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
 
       if (s.current.following) {
         const r = resized(s.current, m, grew);
-        update(el, apply(el, r));
+        update(el, apply(el, r), r.to === null ? m : undefined);
+        return;
+      }
+      // Never write `scrollTop` or read layout geometry while the user is actively scrolling:
+      // any programmatic `scrollTop` write immediately cancels Chromium/WebKit's compositor
+      // smooth-scroll animation. Anchor compensation resumes once scrolling settles.
+      if (scrolling.current) {
+        const r = resized(s.current, m, grew);
+        update(el, apply(el, r), r.to === null ? m : undefined);
         return;
       }
       const a = anchor.current;
       const after = a && a.el.isConnected ? a.el.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
       const k = keep(s.current, m, a?.at ?? null, after);
       const afterKeep = apply(el, k);
-      const r = resized(afterKeep, metrics(el), grew);
-      update(el, apply(el, r));
+      const mAfter = k.to === null ? m : metrics(el);
+      const r = resized(afterKeep, mAfter, grew);
+      update(el, apply(el, r), r.to === null ? mAfter : undefined);
       mark(el);
     };
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
     ro?.observe(el);
     ro?.observe(inner);
 
+    let scrollIdle: ReturnType<typeof setTimeout> | undefined;
+    const settleScroll = () => {
+      if (scrollIdle !== undefined) {
+        clearTimeout(scrollIdle);
+        scrollIdle = undefined;
+      }
+      if (!scrolling.current) return;
+      scrolling.current = false;
+      if (!s.current.following) mark(el);
+    };
+    const bumpScrolling = () => {
+      scrolling.current = true;
+      anchor.current = null;
+      if (scrollIdle !== undefined) clearTimeout(scrollIdle);
+      scrollIdle = setTimeout(settleScroll, 120);
+    };
+
     const onScroll = () => {
-      update(el, scrolled(s.current, metrics(el)));
-      mark(el);
+      const m = metrics(el);
+      const own = s.current.wrote !== null && m.top >= s.current.wrote[0] - 1 && m.top <= s.current.wrote[1] + 1;
+      const next = scrolled(s.current, m);
+      update(el, next, m);
+      if (!own) bumpScrolling();
     };
     const up = () => {
+      if (!s.current.following && !s.current.held && !pendingExpand.current) return;
       release();
       pendingExpand.current = null;
-      update(el, intendUp(s.current, metrics(el)));
-      mark(el);
+      const m = metrics(el);
+      const wasFollowing = s.current.following;
+      const next = intendUp(s.current, m);
+      update(el, next, m);
+      if (wasFollowing && !next.following) mark(el);
     };
     const down = () => {
+      if (s.current.following && !s.current.held) return;
       release();
-      const next = intendDown(s.current, metrics(el));
+      const m = metrics(el);
+      const next = intendDown(s.current, m);
       if (next !== s.current) {
-        update(el, next);
-        mark(el);
+        update(el, next, m);
+        if (!next.following) mark(el);
+        else anchor.current = null;
       }
     };
     const onWheel = (e: WheelEvent) => {
-      if (e.deltaY <= -0.5 && !innerScroll(e.target, el, -1)) up();
-      else if (e.deltaY >= 0.5 && !innerScroll(e.target, el, 1)) down();
+      if (e.deltaY <= -0.5) {
+        if ((s.current.following || s.current.held || pendingExpand.current) && !innerScroll(e.target, el, -1)) up();
+      } else if (e.deltaY >= 0.5) {
+        if ((!s.current.following || s.current.held) && !innerScroll(e.target, el, 1)) down();
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
@@ -172,8 +217,11 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
       const y = e.touches[0]?.clientY;
       if (y === undefined || touchY === null) return;
       // The finger pulls the page down: the view goes up.
-      if (y > touchY + 2 && !innerScroll(e.target, el, -1)) up();
-      else if (y < touchY - 2 && !innerScroll(e.target, el, 1)) down();
+      if (y > touchY + 2) {
+        if ((s.current.following || s.current.held || pendingExpand.current) && !innerScroll(e.target, el, -1)) up();
+      } else if (y < touchY - 2) {
+        if ((!s.current.following || s.current.held) && !innerScroll(e.target, el, 1)) down();
+      }
       touchY = y;
     };
     // The scrollbar is part of the scroller and outside its client box. Native scrollbars often swallow `pointerup`
@@ -227,6 +275,7 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     };
 
     el.addEventListener("scroll", onScroll, { passive: true });
+    el.addEventListener("scrollend", settleScroll, { passive: true });
     el.addEventListener("wheel", onWheel, { passive: true });
     el.addEventListener("keydown", onKey);
     el.addEventListener("touchstart", onTouchStart, { passive: true });
@@ -240,9 +289,11 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     window.addEventListener("blur", release);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      if (scrollIdle !== undefined) clearTimeout(scrollIdle);
       if (visRaf) cancelAnimationFrame(visRaf);
       ro?.disconnect();
       el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("scrollend", settleScroll);
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("keydown", onKey);
       el.removeEventListener("touchstart", onTouchStart);
@@ -284,7 +335,7 @@ export function useFollow(view: RefObject<HTMLDivElement | null>, content: RefOb
     mark(el);
   }, []);
 
-  return { jumpShown, toEnd, toElement };
+  return { jumpShown, toEnd, toElement, scrolling };
 }
 
 /** The first child of `parent` whose bottom is below `edge` (children are in order, top to bottom). */

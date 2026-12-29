@@ -1,8 +1,9 @@
 // A Mermaid diagram as SVG in Turnout's look, light or dark like the page. Loaded by `Markdown.tsx` for ```mermaid
 // fences. Code that doesn't parse (also while an agent is still writing it) shows as code, with the reason.
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState } from "react";
 import mermaid from "mermaid";
 import { Button, CopyButton } from "../../../components/ui";
+import { useDark } from "../../../lib/theme";
 import { CodeBlock } from "../../blocks/Markdown";
 import { mermaidConfig } from "./theme";
 
@@ -11,13 +12,6 @@ export interface MermaidProps {
   /** Offered as "Open as whiteboard" when given. */
   onOpenWhiteboard?(code: string): void;
 }
-
-const DARK = "(prefers-color-scheme: dark)";
-const subscribe = (on: () => void) => {
-  const mq = window.matchMedia(DARK);
-  mq.addEventListener("change", on);
-  return () => mq.removeEventListener("change", on);
-};
 
 let renders = 0;
 /** Mermaid has one global configuration; set it for every render, since the whiteboard's converter changes it too. */
@@ -36,7 +30,7 @@ async function render(code: string, dark: boolean, id: string): Promise<string> 
 }
 
 export function Mermaid({ code, onOpenWhiteboard }: MermaidProps) {
-  const dark = useSyncExternalStore(subscribe, () => window.matchMedia(DARK).matches);
+  const dark = useDark();
   const id = useId().replace(/[^a-zA-Z0-9]/g, "");
   const [result, setResult] = useState<{ code: string; svg: string } | { code: string; error: string } | null>(null);
   const [source, setSource] = useState(false);

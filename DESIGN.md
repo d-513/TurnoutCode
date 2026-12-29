@@ -61,10 +61,10 @@ typography:
     letterSpacing: "-0.01em"
   chat:
     fontFamily: "Atkinson Hyperlegible Next Variable, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "0.9375rem"
+    fontSize: "0.8125rem"
     fontWeight: 400
-    lineHeight: "1.5rem"
-    letterSpacing: "0em"
+    lineHeight: "1.3rem"
+    letterSpacing: "-0.004em"
   body:
     fontFamily: "Atkinson Hyperlegible Next Variable, ui-sans-serif, system-ui, sans-serif"
     fontSize: "0.8125rem"
@@ -124,8 +124,8 @@ components:
     backgroundColor: "{colors.raised}"
     textColor: "{colors.fg}"
     typography: "{typography.chat}"
-    rounded: "{rounded.lg}"
-    padding: "10px 14px"
+    rounded: "{rounded.xl}"
+    padding: "8px 14px"
 ---
 
 # Design System: Turnout Code
@@ -141,7 +141,7 @@ Because the interface is quiet, the few things that do have a colour are seen at
 It is used all day next to an editor and, for a minute at a time, on a phone. So it is dense, it reads left to right, and the state of a thing comes before its details.
 
 **Key Characteristics:**
-- Light and dark follow the system; neither is the afterthought
+- Light and dark follow the system by default, with an explicit System / Light / Dark switcher in the sidebar footer and command palette (`lib/theme.ts`); neither is the afterthought
 - Colour is information, never decoration
 - A state is a word or a shape, never a coloured dot
 - Lists divided by lines instead of boxes
@@ -188,10 +188,10 @@ Warm near-neutral stone and charcoal greys (hue 70–85), and colour only where 
 - **Display** (600, 24px/32px): the sign-in page.
 - **Headline** (600, 20px/28px): rare, one per page.
 - **Title** (600, 16px/24px): sections, such as a project or "Runners".
-- **Chat** (400, 15px/24px): the conversation; prose at most 70ch, the column up to 72rem (The Chat Column Rule).
+- **Chat** (400, 13px/21px): the conversation; centered editorial column up to 48rem (`--chat-w`).
 - **Body** (400, 13px/20px): everything else. Names in a list are weight 500.
 - **Label** (500, 12px/16px): secondary lines and times.
-- **Mono** (400, 12 to 13px): branches, paths, commands, hashes. Never product or agent names. A branch name always has the branch glyph before it (`BranchName`).
+- **Mono / Code** (400, 12px): JetBrains Mono (`font-code`) for code blocks, inline code, diffs, commands, and terminal output; Atkinson Mono (`font-mono`) for branch names and hashes. Never prose, Turnout notes, handoff briefings, or product/agent names. A branch name always has the branch glyph before it (`BranchName`).
 
 **The Twelve Pixel Rule.** No text is smaller than 12px.
 
@@ -220,7 +220,7 @@ Calm and layered. Depth comes from warm neutral tonal steps, the inset canvas fr
 
 ## Shapes
 
-Edges are soft and cushioned without becoming pill-heavy: 8px on standard controls and inputs, 10px on sidebar rows, segments and cards, 14px on code blocks, popovers and panels, 16px on the inset desktop canvas, 18px on user messages and dialogs, and 20px on the floating message bar (with a pill send button). Marks remain crisp; lines are subtle 1px hairlines, rails 2px.
+Edges are soft and cushioned without becoming pill-heavy: 8px on standard controls and inputs, 10px on sidebar rows, segments and cards, 14px on user messages, code blocks, popovers and panels, 16px on the inset desktop canvas, and 18px on the floating message bar and dialogs (with a pill send button). Marks remain crisp; lines are subtle 1px hairlines, rails 2px.
 
 **The Pixel Rule.** A line covers whole screen pixels, at every scale (1, 1.25, 1.5, 2, and the desktop app's zoom). A CSS pixel is often 1.25 or 1.5 screen pixels; a line that falls between them turns into a grey smear two pixels wide.
 - Hairlines are a `border`, or an `outline` when they must not take room (inset: `outline -outline-offset-1`). Never `ring-*`, an inset `box-shadow` or a box 1px high: browsers snap borders and outlines to screen pixels, nothing else. Box shadows are for shadows and the focus ring.
@@ -285,11 +285,9 @@ Branches are lines through time that leave their parent and come back on a merge
 Two lists: **Computers** (every computer running turnoutd, once, whatever it does) and **Connected** (Incus and Docker/Podman servers the Hub drives through their APIs). Sandboxes stand under where they come from: **built-in** ones (Firecracker microVMs, containers: what Turnout runs itself on a computer) under that computer and its type, connected ones under their server. A row is an icon for its kind, the name, then its state as a word on the right ("Online", "Offline for 3 h", "Starting" with the shunting bar; amber only for draining, another build or a sandbox that never connected) and a ⋯ menu; under it one quiet line of facts (OS, screen, "Direct, 2 ms", build), the agents as ink logos, and the chats working there. Drain, remove and destroy are in the menu and say what they will do before they do it. Adding is a button at each list's head; an empty list says what it is for and offers the same. The UI says "built-in" and "connected", never "executor" or "backend".
 
 ### Chat
-One vertical track: minimal stroke glyphs for what you wrote (`IconUser` / `TurnoutMark` / `IconClock` when queued), the agent's logo for its answer, ticks for tool calls, and `IconAttention` / `IconCheckCircle` / `IconXCircle` / `IconMilestone` for gates, verdicts, and step results.
+A calm, rail-free centered conversation column (`48rem` max, `.chat-col`): user prompts sit right-aligned in soft cushioned cards (`rounded-[14px]`, subtle border + `--shadow-bubble`, up to 84% width, no stick-figure user icon); agent replies flow naturally on the left in crisp `13px` prose with a quiet agent badge only when the agent starts or changes; Turnout's own notes (like "The agent stopped") and verdicts live inside unified soft rounded cards (`rounded-[14px]`, `--shadow-card`) in proportional sans-serif; routine tool calls are whisper-quiet collapsible lines that unfold diffs, reads, or JetBrains Mono terminal output cleanly underneath. Steps (plan, build, review) keep a quiet `2px` left rule grouping their turns.
 
-A tool call is one quiet line, closed until pressed, also while it runs or is being written: a verb in the past and what it was done to ("Read src/a.rs lines 1–40", "Ran `cargo test` exit 1", "Edited a.ts +12 −3"). A run of finished calls folds into one line ("Read 5 files, ran 2 commands"); file changes, failures and Turnout's own notes keep lines of their own, and a failure that ended the turn is open; while the agent works a failure is a closed red line with its exit code like the rest. The call that runs now has the busy mark on the track and ink passing along its words (`.shimmer`, still for reduced motion); what it prints so far is a press away. Nothing opens by itself while the agent works: the check after a turn and what the agent thinks ("Thinking" at the end of the track) are closed lines too. Opened, a change is a real diff (numbered, coloured as code, removed above added, long unchanged stretches folded), a new file is its numbered lines without a green page, a read is the file with its line numbers, a command's output keeps its red, green, yellow and bold; anything long is cut short with a way to see all. A question from the agent stops the track with an amber square, shows the command in full and offers the agent's own answers once, the least far-reaching first.
-
-**The Chat Column Rule.** The track, the message bar, the subagents line, the task list and the pinned line share one column (`.chat-col`, `--chat-w` in index.css), so their edges line up. It grows with the window and stops at 72rem: up to 44rem it fills the width less 1rem (phone) or 1.5rem a side; wider, it leaves 9rem a side for a message's actions; past 90rem only the margins grow. Prose (paragraphs, lists, headings, quotes, what you wrote) keeps a reading measure of 70ch, about 95 of Atkinson's narrow letters at 15px; code, tables, diffs, tool output and the message bar use the whole column. So a wide window gives the wide things room instead of margins, and lines of text never get long (the user's call, 2026-12-20: "the margins are kinda wide, esp if you make the window wider it's all condensed").
+**The Chat Column Rule.** Messages, activity cards, code blocks, tables, diffs, the message bar, the subagents line, the task list and the pinned line share one centered `48rem` column (`.chat-col`, `--chat-w` in index.css), so their edges align and neither side feels lopsided on wide displays. Message actions sit cleanly in the right margin on hover, and pinned messages sit in the left margin on wide displays.
 
 **The conversation follows its end, and lets go at once.** At the end it follows new output in the same frame, without a jump or a smooth slide. Any move up, even one notch of a wheel, a touchpad's first pixels, a finger, a key or the scrollbar held, stops following, and what you read stays put while text grows below and while things above change size (Turnout keeps its own anchor: WebKit has none). "Jump to latest" appears while you are away and something new came in, or the end is more than a screen away; back at the end, by the button or by scrolling, it follows again (`lib/follow.ts`).
 

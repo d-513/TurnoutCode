@@ -14,6 +14,7 @@ import { href, type Route } from "../lib/router";
 import { isArchived } from "../lib/graph/branches";
 import { highlight, KIND_WORD, rankPalette, recentIndex, type PaletteItem, type Range } from "../lib/palette";
 import { isMac } from "../lib/tauri";
+import { getThemePreference, setThemePreference } from "../lib/theme";
 import { cx } from "../lib/cx";
 import { useDashboards } from "../features/dashboards/data";
 import { titleOf } from "../features/dashboards/words";
@@ -456,6 +457,33 @@ export function usePaletteItems(route: Route): PaletteItem[] {
         },
       });
     }
+    const themePref = getThemePreference();
+    out.push(
+      {
+        id: "action:theme-light",
+        kind: "action",
+        title: "Theme: Light",
+        detail: themePref === "light" ? "Current" : undefined,
+        keywords: "appearance mode paper bright",
+        run: () => setThemePreference("light"),
+      },
+      {
+        id: "action:theme-dark",
+        kind: "action",
+        title: "Theme: Dark",
+        detail: themePref === "dark" ? "Current" : undefined,
+        keywords: "appearance mode night",
+        run: () => setThemePreference("dark"),
+      },
+      {
+        id: "action:theme-system",
+        kind: "action",
+        title: "Theme: System",
+        detail: themePref === "system" ? "Current" : undefined,
+        keywords: "appearance mode auto os",
+        run: () => setThemePreference("system"),
+      },
+    );
     return out;
   }, [projects, graphs, settled, projectId, branch, files, dashboards, here, blockId]);
 }

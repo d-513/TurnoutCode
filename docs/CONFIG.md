@@ -63,8 +63,6 @@ All options accept `hub.toml`, `TURNOUT_<NAME>`, and `--<flag>` unless noted (`â
 | `helper_agent_model` | none (quickest) | yes | model ID for helper agent (applies when `helper_agent_harness` is set) |
 | `helper_agent_effort` | none (lowest) | yes | effort level for helper agent (`low`, `medium`, `high`, `xhigh`, `max`) |
 | `hub_guest_url` | `http://<hub_http_addr>` unless loopback | yes | HTTP(S) address sandboxes use to reach the Hub |
-| `sandbox_git_name` | none | yes | Git `user.name` configured inside newly provisioned sandboxes |
-| `sandbox_git_email` | none | yes | Git `user.email` configured inside newly provisioned sandboxes |
 | `sandbox_idle_stop_mins` | `0` (disabled) | yes | auto-stop idle sandboxes after N minutes (`0..=10080`) |
 | `sandbox_default_oci_image` | `registry.fedoraproject.org/fedora:45` | yes | default OCI image for Podman/Docker containers and `krun`/`kata` microVMs |
 | `sandbox_default_incus_vm_image` | `images:fedora/45/cloud` | yes | default Incus VM image |

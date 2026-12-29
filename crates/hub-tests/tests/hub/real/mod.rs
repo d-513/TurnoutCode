@@ -306,6 +306,8 @@ async fn node_with(
         name: name.into(),
         isolation_tier: IsolationTier::Host,
         capabilities: capabilities.clone(),
+        git_name: None,
+        git_email: None,
     };
     let daemon = Arc::new(Daemon {
         link: link.clone(),

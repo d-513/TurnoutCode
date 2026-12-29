@@ -47,15 +47,15 @@ export const PlanLine = memo(function PlanLine({ it, inside = false }: { it: Ite
   const name = inside ? "Plan" : planName({ session: p.session_id ?? null, planId: p.plan_id });
   return (
     <>
-      <Tick>{DASH}</Tick>
       <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className={LINE}>
+        <Tick>{DASH}</Tick>
         <span className="min-w-0 shrink-0 truncate">
           {name}: <span className="tabular-nums">{fraction(sum)}</span>
         </span>
         {sum.current && !open ? <span className="min-w-0 truncate text-xs text-faint">{sum.current}</span> : null}
         <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
       </button>
-      {open ? <PlanEntries entries={p.entries} running={false} className="mt-0.5 mb-1.5" /> : null}
+      {open ? <PlanEntries entries={p.entries} running={false} className="mt-0.5 mb-1.5 pl-5.5" /> : null}
     </>
   );
 });

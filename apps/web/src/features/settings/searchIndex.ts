@@ -45,6 +45,7 @@ const agentEntries: SettingEntry[] = AGENTS.map((h) => ({
 }));
 
 export const SETTINGS: SettingEntry[] = [
+  { id: "agents.shared", tab: "agents", section: "Agents", label: "All agents (Shared)", text: "shared instructions mcp servers files skills variables applied to every agent" },
   ...agentEntries,
   { id: "agents.instructions", tab: "agents", section: "Agents", label: "Instructions", text: "rules every chat of an agent starts with CLAUDE.md AGENTS.md global prompt" },
   { id: "agents.mcp", tab: "agents", section: "Agents", label: "MCP servers", text: "tools model context protocol servers an agent can use" },
@@ -88,8 +89,6 @@ export const SETTINGS: SettingEntry[] = [
   { id: "hub.limits.max_agent_turns", tab: "hub", section: "Subagent limits", label: "Turns before it asks you", text: "subagents limit continue pause runaway loop stop cost" },
   { id: "hub.sync", tab: "hub", section: "Sync", label: "Sync", text: "automatic manual when I press sync nodes folders Hub uncommitted" },
   { id: "hub.guest_url", tab: "hub", section: "Sandboxes", label: "Hub URL for sandboxes", text: "sandbox guest url address incus docker podman vm container connect turnoutd" },
-  { id: "hub.sandbox_git_name", tab: "hub", section: "Sandboxes", label: "Sandbox Git name", text: "git author user.name identity sandbox vm container" },
-  { id: "hub.sandbox_git_email", tab: "hub", section: "Sandboxes", label: "Sandbox Git email", text: "git author user.email identity sandbox vm container" },
   { id: "hub.sandbox_idle_stop", tab: "hub", section: "Sandboxes", label: "Stop idle sandboxes", text: "auto stop idle timeout sleep memory vm container minutes" },
   { id: "hub.sandbox_default_oci_image", tab: "hub", section: "Sandbox defaults", label: "Default OCI image", text: "sandbox default image docker podman container microvm krun kata fedora registry" },
   { id: "hub.sandbox_default_incus_vm_image", tab: "hub", section: "Sandbox defaults", label: "Default Incus VM image", text: "sandbox default image incus virtual machine fedora cloud" },
@@ -103,6 +102,8 @@ export const SETTINGS: SettingEntry[] = [
   { id: "hub.sign_out", tab: "hub", section: "Sign out", label: "Sign out", text: "log out logout token session this device" },
 
   { id: "account.profile", tab: "account", section: "Account", label: "Profile and sign-in methods", text: "account user username email role oidc sso" },
+  { id: "account.git_identity", tab: "account", section: "Sandbox identity & dotfiles", label: "Sandbox Git name and email", text: "git author user.name user.email identity sandbox vm container auto populate" },
+  { id: "account.dotfiles_repo", tab: "account", section: "Sandbox identity & dotfiles", label: "Sandbox dotfiles repo", text: "dotfiles repository git url install.sh bootstrap.sh setup.sh sandbox shell config" },
   { id: "account.password", tab: "account", section: "Account", label: "Change password", text: "password update credentials login security" },
   { id: "account.tokens", tab: "account", section: "Account", label: "Personal API tokens", text: "api token bearer cli turnoutd join automation revoke key" },
   { id: "account.mcp", tab: "account", section: "Account", label: "MCP server & connected apps", text: "mcp oauth endpoint url claude cursor codex antigravity external agents connected apps revoke" },

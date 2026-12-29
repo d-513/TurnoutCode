@@ -78,6 +78,8 @@ fn a_push_whose_answer_never_arrives_still_counts() {
             name: "laptop".into(),
             isolation_tier: IsolationTier::Host,
             capabilities: NodeCapabilities::default(),
+            git_name: None,
+            git_email: None,
         };
         write_frame(&mut control, &StreamHeader::Control)
             .await

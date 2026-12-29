@@ -789,22 +789,35 @@ fn sandbox_git_author_and_idle_auto_stop() {
         let hub = real::hub().await;
         let f = start_fake(fake_docker, "podman.sock").await;
 
-        // Configure sandbox Git author and a 15-minute idle auto-stop policy.
+        // Configure per-user sandbox Git author + dotfiles repo on `/auth/me`, and 15-minute idle
+        // auto-stop on `/settings`.
+        let (st, me) = hub
+            .call(
+                "PATCH",
+                "/auth/me",
+                Some(json!({
+                    "git_name": "Ada Lovelace",
+                    "git_email": "ada@example.com",
+                    "dotfiles_repo": "https://github.com/ada/dotfiles.git",
+                })),
+            )
+            .await;
+        assert_eq!(st, 200, "{me}");
+        assert_eq!(me["git_name"], "Ada Lovelace");
+        assert_eq!(me["git_email"], "ada@example.com");
+        assert_eq!(me["dotfiles_repo"], "https://github.com/ada/dotfiles.git");
+
         let (st, s) = hub
             .call(
                 "PATCH",
                 "/settings",
                 Some(json!({
                     "hub_guest_url": "http://10.0.0.1:7878",
-                    "sandbox_git_name": "Ada Lovelace",
-                    "sandbox_git_email": "ada@example.com",
                     "sandbox_idle_stop_mins": 15,
                 })),
             )
             .await;
         assert_eq!(st, 200, "{s}");
-        assert_eq!(s["sandbox_git_name"], "Ada Lovelace");
-        assert_eq!(s["sandbox_git_email"], "ada@example.com");
         assert_eq!(s["sandbox_idle_stop_mins"], 15);
 
         let b = backend(
@@ -1182,5 +1195,101 @@ fn incus_baked_daemon_skips_download_and_push() {
                 .any(|(l, _)| l.contains("turnoutd.tar") || l.contains("bootstrap.sh")),
             "baked guest must skip tar upload and bootstrap download: {reqs:?}"
         );
+    });
+}
+
+#[test]
+fn host_node_auto_populates_user_git_identity_when_unset() {
+    run(None, async {
+        let hub = real::hub().await;
+
+        // Starts unset.
+        let (st, me) = hub.call("GET", "/auth/me", None).await;
+        assert_eq!(st, 200, "{me}");
+        assert!(me["git_name"].is_null());
+        assert!(me["git_email"].is_null());
+
+        // Mint a join token and simulate a host node Hello with a local Git identity.
+        let (st, jt) = hub
+            .call(
+                "POST",
+                "/nodes/join-tokens",
+                Some(json!({"name": "laptop"})),
+            )
+            .await;
+        assert_eq!(st, 200, "{jt}");
+        let tok = jt["token"].as_str().unwrap().to_owned();
+        let hello = turnout_protocol::rpc::Hello {
+            protocol_version: turnout_protocol::PROTOCOL_VERSION,
+            daemon_version: "test".into(),
+            node_id: None,
+            join_token: Some(tok),
+            name: "laptop".into(),
+            isolation_tier: turnout_protocol::model::IsolationTier::Host,
+            capabilities: Default::default(),
+            git_name: Some("Grace Hopper".into()),
+            git_email: Some("grace@navy.mil".into()),
+        };
+        use turnout_hub::state::DaemonHandler;
+        hub.sched
+            .node_connected(hello, "ep-host-1".into())
+            .await
+            .expect("host hello");
+
+        let (st, me) = hub.call("GET", "/auth/me", None).await;
+        assert_eq!(st, 200, "{me}");
+        assert_eq!(me["git_name"], "Grace Hopper");
+        assert_eq!(me["git_email"], "grace@navy.mil");
+
+        // A second host node with different Git identity must NOT overwrite the existing one.
+        let (st, jt2) = hub
+            .call("POST", "/nodes/join-tokens", Some(json!({"name": "desk"})))
+            .await;
+        assert_eq!(st, 200, "{jt2}");
+        let hello2 = turnout_protocol::rpc::Hello {
+            protocol_version: turnout_protocol::PROTOCOL_VERSION,
+            daemon_version: "test".into(),
+            node_id: None,
+            join_token: Some(jt2["token"].as_str().unwrap().to_owned()),
+            name: "desk".into(),
+            isolation_tier: turnout_protocol::model::IsolationTier::Host,
+            capabilities: Default::default(),
+            git_name: Some("Someone Else".into()),
+            git_email: Some("other@example.com".into()),
+        };
+        hub.sched
+            .node_connected(hello2, "ep-host-2".into())
+            .await
+            .expect("second host hello");
+
+        let (st, me) = hub.call("GET", "/auth/me", None).await;
+        assert_eq!(st, 200, "{me}");
+        assert_eq!(me["git_name"], "Grace Hopper");
+        assert_eq!(me["git_email"], "grace@navy.mil");
+    });
+}
+
+#[test]
+fn shared_agent_access_round_trip() {
+    run(None, async {
+        let hub = real::hub().await;
+
+        let (st, s) = hub.call("GET", "/agent-access/shared", None).await;
+        assert_eq!(st, 200, "{s}");
+        assert!(s["instructions"].is_null());
+
+        let (st, s) = hub
+            .call(
+                "PATCH",
+                "/agent-access/shared",
+                Some(json!({
+                    "instructions": "Always run tests before finishing.",
+                    "env": { "FOO_STYLE": "concise" },
+                })),
+            )
+            .await;
+        assert_eq!(st, 200, "{s}");
+        assert_eq!(s["instructions"], "Always run tests before finishing.");
+        assert_eq!(s["env"], json!(["FOO_STYLE"]));
     });
 }

@@ -2,9 +2,10 @@
 //! `$TURNOUT_CREDENTIALS` (RAM-backed where possible, `0700`, gone when the chat leaves the node):
 //!
 //! * `home/`: files of the credentials it was given, by their path in a home directory. In
-//!   sandboxes also the agent's own setup ([`super::profile`]), and the tools' path variables
-//!   (`XDG_CONFIG_HOME`, `DOCKER_CONFIG`, ...) point there from the start, so a file that arrives
-//!   later is found at once. On computers nothing is ever written into the user's home.
+//!   sandboxes also the agent's own setup ([`super::profile`]), and tool-specific path variables
+//!   (`GH_CONFIG_DIR`, `DOCKER_CONFIG`, …) point there from the start without overriding
+//!   `XDG_CONFIG_HOME`, so sandbox `$HOME/.config` dotfiles stay visible. On computers nothing is
+//!   ever written into the user's home.
 //! * `env`: an `export` per variable, for commands of processes that started before
 //!   (`. "$TURNOUT_CREDENTIALS/env"`); Claude Code reads it before each command (`CLAUDE_ENV_FILE`).
 //! * `git-credentials`, `ssh-key`: what Git uses in sandboxes ([`use_chat_logins`]).
@@ -41,6 +42,8 @@ pub struct ChatFolder {
     dir: PathBuf,
     sandbox: bool,
     given: BTreeMap<CredentialId, Delivered>,
+    git_name: Option<String>,
+    git_email: Option<String>,
 }
 
 impl Drop for ChatFolder {
@@ -97,6 +100,8 @@ impl ChatFolder {
             dir,
             sandbox,
             given: BTreeMap::new(),
+            git_name: None,
+            git_email: None,
         };
         f.rewrite()?;
         Ok(f)
@@ -137,6 +142,14 @@ impl ChatFolder {
             let cmd = format!("ssh -i {} -o IdentitiesOnly=yes", quoted(&key));
             out.push(("GIT_SSH_COMMAND".to_owned(), cmd));
         }
+        // Only point XDG_CONFIG_HOME at the chat folder if a delivered credential actually has a
+        // `.config/` file not covered by any tool-specific PATH_VARS entry (e.g. `tea`).
+        let needs_xdg = files
+            .iter()
+            .any(|f| f.starts_with(".config/") && !PATH_VARS.iter().any(|pv| pv.covers(f)));
+        if needs_xdg {
+            out.push(("XDG_CONFIG_HOME".to_owned(), format!("{home}/.config")));
+        }
         out
     }
 
@@ -148,6 +161,37 @@ impl ChatFolder {
             .flat_map(|d| d.env.iter().map(|(k, v)| (k.clone(), v.clone())))
             .collect();
         out.extend(self.file_vars());
+        out
+    }
+
+    /// Sandbox-only Git author/committer identity from the owning user's account.
+    /// Never applied on normal computers (`!self.sandbox`).
+    pub fn set_git_identity(
+        &mut self,
+        name: Option<String>,
+        email: Option<String>,
+    ) -> std::io::Result<()> {
+        if !self.sandbox {
+            return Ok(());
+        }
+        self.git_name = name.filter(|s| !s.trim().is_empty());
+        self.git_email = email.filter(|s| !s.trim().is_empty());
+        self.rewrite()
+    }
+
+    fn git_identity_vars(&self) -> Vec<(String, String)> {
+        if !self.sandbox {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Some(ref name) = self.git_name {
+            out.push(("GIT_AUTHOR_NAME".to_owned(), name.clone()));
+            out.push(("GIT_COMMITTER_NAME".to_owned(), name.clone()));
+        }
+        if let Some(ref email) = self.git_email {
+            out.push(("GIT_AUTHOR_EMAIL".to_owned(), email.clone()));
+            out.push(("GIT_COMMITTER_EMAIL".to_owned(), email.clone()));
+        }
         out
     }
 
@@ -163,10 +207,10 @@ impl ChatFolder {
         ];
         if self.sandbox {
             let home = self.home().display().to_string();
-            out.push(("XDG_CONFIG_HOME".to_owned(), format!("{home}/.config")));
             for pv in PATH_VARS.iter().filter(|p| p.always) {
                 out.push((pv.var.to_owned(), pv.value(&home)));
             }
+            out.extend(self.git_identity_vars());
         }
         out.extend(self.given_vars());
         out
@@ -256,10 +300,8 @@ impl ChatFolder {
                 out.push(')');
             }
         }
-        let started_with = |k: &str| {
-            self.sandbox
-                && (k == "XDG_CONFIG_HOME" || PATH_VARS.iter().any(|p| p.always && p.var == k))
-        };
+        let started_with =
+            |k: &str| self.sandbox && PATH_VARS.iter().any(|p| p.always && p.var == k);
         let mut vars: Vec<String> = d.env.keys().cloned().collect();
         let fv = self.file_vars();
         vars.extend(
@@ -409,6 +451,20 @@ impl Credentials {
             f.give(d)?;
         }
         Ok(true)
+    }
+
+    /// Set sandbox Git identity on the chat's folder (no-op on normal computers).
+    pub fn set_git_identity(
+        &self,
+        id: BlockId,
+        name: Option<String>,
+        email: Option<String>,
+    ) -> anyhow::Result<()> {
+        let mut chats = self.chats.lock().unwrap();
+        if let Some(f) = chats.get_mut(&id) {
+            f.set_git_identity(name, email)?;
+        }
+        Ok(())
     }
 
     pub fn take(&self, id: BlockId, list: &[CredentialId]) -> anyhow::Result<bool> {
@@ -737,9 +793,11 @@ mod tests {
         let mut f = ChatFolder::create(tmp.path(), "b", true).unwrap();
         let home = f.home().display().to_string();
         let v = vars(&f);
-        // Tools look into the folder from the start.
+        // Tool-specific vars point into the folder from the start, without hijacking
+        // XDG_CONFIG_HOME (so sandbox $HOME/.config dotfiles remain visible).
         assert_eq!(v["DOCKER_CONFIG"], format!("{home}/.docker"));
-        assert_eq!(v["XDG_CONFIG_HOME"], format!("{home}/.config"));
+        assert_eq!(v["GH_CONFIG_DIR"], format!("{home}/.config/gh"));
+        assert!(!v.contains_key("XDG_CONFIG_HOME"));
         assert!(!v.contains_key("GOOGLE_APPLICATION_CREDENTIALS"));
         let adc = cred(
             &[],

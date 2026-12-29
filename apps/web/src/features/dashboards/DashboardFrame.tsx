@@ -9,7 +9,7 @@ import type { Dashboard, ProjectId } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { hubUrl, onThisComputer, useHubLink } from "../../api/hub";
 import { Button, EmptyState, ErrorLine } from "../../components/ui";
-import { useMedia } from "../../lib/media";
+import { useDark } from "../../lib/theme";
 import { navigate } from "../../lib/router";
 import { dashboardFrameUrl } from "../../lib/tauri";
 import { appStore, useApp } from "../../store/app";
@@ -118,7 +118,7 @@ export function DashboardFrame({ dashboard: d, reload, onKept }: { dashboard: Da
   useLayoutEffect(() => bridge.reset(), [bridge, at?.n]);
 
   useEffect(() => bridge.link(), [bridge, offline]);
-  const dark = useMedia("(prefers-color-scheme: dark)");
+  const dark = useDark();
   useEffect(() => bridge.theme(), [bridge, dark]);
   const rev = useApp((s) => s.dashboardDataRevs[`${projectId}/${d.name}`] ?? 0);
   // What was announced while the stream was down was missed.
