@@ -228,6 +228,16 @@ export type AppCommand = {
 	node?: string | null,
 	/**  One line for the page. */
 	description?: string | null,
+	/**
+	 *  Launch this command inside an isolated headless Sway virtual screen so GUI applications
+	 *  (Electron, Tauri, GTK, Qt, browsers, games, SDL, …) can be viewed and tested interactively
+	 *  from the Application page.
+	 */
+	gui?: boolean,
+	/**  Virtual screen width in pixels when `gui = true` (default 1280, range 320–3840). */
+	width?: number | null,
+	/**  Virtual screen height in pixels when `gui = true` (default 800, range 240–2160). */
+	height?: number | null,
 };
 
 /**
@@ -267,6 +277,13 @@ export type AppRun = {
 	ports?: ChatPorts | null,
 	/**  UTF-16 units of output so far (`GET /apps/runs/{id}/output` has the end of it). The Hub's. */
 	output_len: number,
+	/**  Launched inside an isolated headless Sway virtual screen (`gui = true` in `.turnout.toml`). */
+	gui?: boolean,
+	/**
+	 *  Live virtual screen state while this GUI run's Sway session is active (filled in by the Hub
+	 *  from `DaemonEvent::Desktop` of [`RunId::owner`], just like `ports`).
+	 */
+	desktop?: DesktopState | null,
 };
 
 /**  What an answer to an agent's request means, whatever the agent calls it (ACP `PermissionOptionKind`). */

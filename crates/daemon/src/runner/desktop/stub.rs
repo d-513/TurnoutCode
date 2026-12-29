@@ -56,6 +56,11 @@ impl Desktops {
         false
     }
 
+    pub fn unavailable_reason(&self) -> Option<String> {
+        let info = desktop_status();
+        Some(info.detail)
+    }
+
     pub fn describe(&self, _chat: BlockId) -> String {
         "Screen: only available on Linux, so there are no desktop_* tools.".into()
     }
@@ -64,11 +69,26 @@ impl Desktops {
         vec![]
     }
 
+    pub fn gui_app_env(&self, _owner: BlockId) -> Vec<(String, String)> {
+        vec![]
+    }
+
+    pub async fn get_or_start_app(
+        &self,
+        _owner: BlockId,
+        _env: Vec<(String, String)>,
+        _size: (u32, u32),
+    ) -> anyhow::Result<Arc<Desktop>> {
+        anyhow::bail!("{}", desktop_status().detail)
+    }
+
     pub fn get(&self, _chat: BlockId) -> Option<Arc<Desktop>> {
         None
     }
 
     pub fn close(&self, _chat: BlockId) {}
+
+    pub async fn close_now(&self, _chat: BlockId) {}
 
     pub async fn report_all(&self) {}
 

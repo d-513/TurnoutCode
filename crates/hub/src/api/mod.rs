@@ -192,6 +192,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::APP_RUN_RESTART, post(apps::restart))
         .route(routes::APP_RUN_OUTPUT, get(apps::output))
         .route(routes::APP_RUN_PORT_STOP, post(apps::stop_port))
+        .route(routes::APP_RUN_DESKTOP_TAKE, post(apps::take_desktop))
         .route(
             routes::PROJECT_TERMINALS,
             get(terminals::of_branch).post(terminals::open),

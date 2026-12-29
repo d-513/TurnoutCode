@@ -155,6 +155,21 @@ impl Desktops {
         !self.off && self.programs.is_ok()
     }
 
+    /// Why this node cannot start a headless Sway screen, if it cannot.
+    pub fn unavailable_reason(&self) -> Option<String> {
+        if self.off {
+            return Some(
+                "virtual screens are turned off on this node (TURNOUT_DESKTOP=off)".into(),
+            );
+        }
+        if let Err(missing) = &self.programs {
+            return Some(format!(
+                "this node is missing {missing} (install them or set TURNOUT_DESKTOP_TOOLS)"
+            ));
+        }
+        None
+    }
+
     /// One line for `status`.
     pub fn describe(&self, chat: BlockId) -> String {
         if self.off {
@@ -201,6 +216,16 @@ impl Desktops {
         env
     }
 
+    /// Variables for a standalone GUI app run (`gui = true` in `.turnout.toml`), once its screen
+    /// is running: includes `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, and
+    /// `DISPLAY` so GTK/Qt/Electron/Tauri/SDL apps open inside this Sway screen.
+    pub fn gui_app_env(&self, owner: BlockId) -> Vec<(String, String)> {
+        let Some(d) = self.get(owner) else {
+            return vec![];
+        };
+        session::gui_app_env(&d.paths, d.display.as_deref())
+    }
+
     pub fn get(&self, chat: BlockId) -> Option<Arc<Desktop>> {
         let d = self.open.lock().unwrap().get(&chat).cloned()?;
         if d.is_closed() {
@@ -218,6 +243,15 @@ impl Desktops {
         }
     }
 
+    /// Close a screen and wait until its processes and directories are gone.
+    pub async fn close_now(&self, chat: BlockId) {
+        self.starting.lock().unwrap().remove(&chat);
+        let d = self.open.lock().unwrap().remove(&chat);
+        if let Some(d) = d {
+            d.shutdown().await;
+        }
+    }
+
     /// Close idle screens without windows, and forget closed ones.
     fn tidy(&self) {
         let idle: Vec<BlockId> = self
@@ -226,7 +260,8 @@ impl Desktops {
             .unwrap()
             .iter()
             .filter(|(_, d)| {
-                d.is_closed() || (d.idle_for() >= IDLE && d.state().windows.is_empty())
+                d.is_closed()
+                    || (d.close_when_idle && d.idle_for() >= IDLE && d.state().windows.is_empty())
             })
             .map(|(id, _)| *id)
             .collect();
@@ -249,6 +284,27 @@ impl Desktops {
         &self,
         chat: BlockId,
         env: Vec<(String, String)>,
+    ) -> anyhow::Result<Arc<Desktop>> {
+        self.get_or_start_with(chat, env, SIZE, true).await
+    }
+
+    /// An isolated headless Sway screen for a GUI app run (`gui = true` in `.turnout.toml`),
+    /// sized to `size` and kept alive for the lifetime of the run (closed when the run stops).
+    pub async fn get_or_start_app(
+        &self,
+        owner: BlockId,
+        env: Vec<(String, String)>,
+        size: (u32, u32),
+    ) -> anyhow::Result<Arc<Desktop>> {
+        self.get_or_start_with(owner, env, size, false).await
+    }
+
+    async fn get_or_start_with(
+        &self,
+        chat: BlockId,
+        env: Vec<(String, String)>,
+        size: (u32, u32),
+        close_when_idle: bool,
     ) -> anyhow::Result<Arc<Desktop>> {
         let one = self
             .starting
@@ -273,13 +329,23 @@ impl Desktops {
                 .map_err(|_| {
                     let holders = self.open.lock().unwrap().len();
                     anyhow::anyhow!(
-                        "{CAP} screens are already open on this node ({holders} of chats here), \
+                        "{CAP} screens are already open on this node ({holders} active), \
                          the most it runs at once, and none closed within a minute. Try again later."
                     )
                 })??,
         };
         let paths = self.paths(chat);
-        let d = Desktop::start(chat, programs, paths, env, self.link.clone(), slot).await?;
+        let d = Desktop::start(
+            chat,
+            programs,
+            paths,
+            env,
+            size,
+            close_when_idle,
+            self.link.clone(),
+            slot,
+        )
+        .await?;
         if let Some(p) = self.groups.upgrade() {
             p.groups.add(chat, d.pgid);
         }
@@ -344,6 +410,9 @@ pub struct Desktop {
     /// The factor from the last whole-screen screenshot's pixels to the screen's.
     pub shot_scale: Mutex<f64>,
     last_used: Mutex<Instant>,
+    /// Close automatically after [`IDLE`] with no windows (true for chats; false for GUI app runs
+    /// whose lifecycle is tied to the run itself).
+    close_when_idle: bool,
     taken: watch::Sender<bool>,
     closed: AtomicBool,
     stop: CancellationToken,
@@ -351,12 +420,26 @@ pub struct Desktop {
     _slot: OwnedSemaphorePermit,
 }
 
+/// Kills the screen's process group if [`Desktop::start`] is dropped/cancelled mid-startup.
+struct StartupGroupGuard(i32);
+
+impl Drop for StartupGroupGuard {
+    fn drop(&mut self) {
+        if self.0 > 1 {
+            kill_group(self.0);
+        }
+    }
+}
+
 impl Desktop {
+    #[allow(clippy::too_many_arguments)]
     async fn start(
         chat: BlockId,
         programs: Programs,
         paths: Paths,
         env: Vec<(String, String)>,
+        size: (u32, u32),
+        close_when_idle: bool,
         link: HubLink,
         slot: OwnedSemaphorePermit,
     ) -> anyhow::Result<Arc<Self>> {
@@ -366,7 +449,7 @@ impl Desktop {
         std::fs::set_permissions(&paths.rt, std::fs::Permissions::from_mode(0o700))?;
         std::fs::create_dir_all(&paths.home)?;
         let state_dir = paths.home.parent().unwrap_or(&paths.home).to_owned();
-        let (w, h) = SIZE;
+        let (w, h) = size;
         let initial_state = DesktopState {
             width: w,
             height: h,
@@ -450,6 +533,7 @@ impl Desktop {
         )
         .map_err(|e| anyhow::anyhow!("starting dbus-daemon failed: {e}"))?;
         let pgid = bus.id().map(|p| p as i32).unwrap_or(0);
+        let mut pgid_guard = StartupGroupGuard(pgid);
         std::fs::write(state_dir.join("group"), pgid.to_string())?;
         children.push(bus);
         let alive = |cs: &mut Vec<tokio::process::Child>| {
@@ -511,7 +595,7 @@ impl Desktop {
 
         // 3. Our own devices, before any app can start.
         let socket = paths.wayland();
-        let wl = match tokio::task::spawn_blocking(move || wl::Wl::connect(&socket, SIZE)).await? {
+        let wl = match tokio::task::spawn_blocking(move || wl::Wl::connect(&socket, size)).await? {
             Ok(w) => w,
             Err(e) => {
                 return Err(fail(
@@ -570,12 +654,14 @@ impl Desktop {
             refs: Default::default(),
             shot_scale: Mutex::new(1.0),
             last_used: Mutex::new(Instant::now()),
+            close_when_idle,
             taken: watch::channel(false).0,
             closed: AtomicBool::new(false),
             stop: CancellationToken::new(),
             link,
             _slot: slot,
         });
+        pgid_guard.0 = 0;
         if a11y {
             // Be the bus's `org.a11y.Bus`, saying a screen reader runs: Chromium and Qt build
             // their trees only then. Before any app starts.

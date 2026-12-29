@@ -165,6 +165,17 @@ pub struct AppCommand {
     /// One line for the page.
     #[serde(default)]
     pub description: Option<String>,
+    /// Launch this command inside an isolated headless Sway virtual screen so GUI applications
+    /// (Electron, Tauri, GTK, Qt, browsers, games, SDL, …) can be viewed and tested interactively
+    /// from the Application page.
+    #[serde(default)]
+    pub gui: bool,
+    /// Virtual screen width in pixels when `gui = true` (default 1280, range 320–3840).
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Virtual screen height in pixels when `gui = true` (default 800, range 240–2160).
+    #[serde(default)]
+    pub height: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -180,6 +191,16 @@ pub enum CommandKind {
 impl AppCommand {
     /// Longest name.
     pub const NAME_MAX: usize = 40;
+    /// Default virtual screen size when `gui = true`.
+    pub const DEFAULT_GUI_SIZE: (u32, u32) = (1280, 800);
+
+    /// Virtual screen dimensions for a `gui = true` command.
+    pub fn screen_size(&self) -> (u32, u32) {
+        (
+            self.width.unwrap_or(Self::DEFAULT_GUI_SIZE.0),
+            self.height.unwrap_or(Self::DEFAULT_GUI_SIZE.1),
+        )
+    }
 
     /// What is wrong with this entry, if anything.
     pub fn problem(&self) -> Option<String> {
@@ -217,7 +238,25 @@ impl AppCommand {
                 ));
             }
         }
-        (self.port == Some(0)).then(|| format!("command \"{n}\": `port` is 1-65535"))
+        if self.port == Some(0) {
+            return Some(format!("command \"{n}\": `port` is 1-65535"));
+        }
+        if !self.gui && (self.width.is_some() || self.height.is_some()) {
+            return Some(format!(
+                "command \"{n}\": `width` and `height` require `gui = true`"
+            ));
+        }
+        if let Some(w) = self.width
+            && !(320..=3840).contains(&w)
+        {
+            return Some(format!("command \"{n}\": `width` must be 320-3840"));
+        }
+        if let Some(h) = self.height
+            && !(240..=2160).contains(&h)
+        {
+            return Some(format!("command \"{n}\": `height` must be 240-2160"));
+        }
+        None
     }
 }
 
@@ -409,7 +448,43 @@ kind = "task"
             (Some(5173), Some("laptop"))
         );
         assert_eq!(c.command("seed").unwrap().kind, CommandKind::Task);
+        assert!(!c.command("dev").unwrap().gui);
         assert!(c.command("nope").is_none());
+    }
+
+    #[test]
+    fn parses_and_validates_gui_commands() {
+        let c = RepoConfig::from_toml_str(
+            r#"
+[[commands]]
+name = "desktop"
+run = "cargo run --bin app"
+gui = true
+width = 1600
+height = 900
+
+[[commands]]
+name = "default_gui"
+run = "./demo"
+gui = true
+"#,
+        )
+        .unwrap();
+        let desktop = c.command("desktop").unwrap();
+        assert!(desktop.gui);
+        assert_eq!(desktop.screen_size(), (1600, 900));
+        let def = c.command("default_gui").unwrap();
+        assert!(def.gui);
+        assert_eq!(def.screen_size(), AppCommand::DEFAULT_GUI_SIZE);
+
+        let bad = |t: &str| RepoConfig::from_toml_str(t).unwrap_err();
+        let one = |extra: &str| format!("[[commands]]\nname = \"a\"\nrun = \"x\"\n{extra}");
+        assert!(bad(&one("width = 1280")).contains("gui = true"));
+        assert!(bad(&one("height = 800")).contains("gui = true"));
+        assert!(bad(&one("gui = true\nwidth = 100")).contains("width"));
+        assert!(bad(&one("gui = true\nwidth = 5000")).contains("width"));
+        assert!(bad(&one("gui = true\nheight = 100")).contains("height"));
+        assert!(bad(&one("gui = true\nheight = 3000")).contains("height"));
     }
 
     #[test]
