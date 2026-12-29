@@ -326,6 +326,71 @@ fn normalize_scopes(raw: Option<&str>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn resolve_requested_scopes(
+    requested: Option<&str>,
+    client_scope: &str,
+) -> Result<Vec<String>, String> {
+    let allowed = normalize_scopes(Some(client_scope))?;
+    let raw = requested.map(str::trim).unwrap_or("");
+    if raw.is_empty() {
+        return Ok(allowed);
+    }
+    let req = normalize_scopes(Some(raw))?;
+    let has_full = allowed.iter().any(|s| s == SCOPE_FULL);
+    let within_ceiling = req
+        .iter()
+        .all(|s| has_full || allowed.iter().any(|a| a == s));
+    if !within_ceiling {
+        return Err(format!(
+            "requested scope exceeds client's registered scope ({})",
+            allowed.join(" ")
+        ));
+    }
+    Ok(req)
+}
+
+/// Validate an optional RFC 8707 `resource` indicator against this Hub's origin / `/mcp` endpoint.
+fn validate_resource(headers: &HeaderMap, raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if s.len() > 2048 || s.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("invalid resource indicator".into());
+    }
+    let parsed =
+        reqwest::Url::parse(s).map_err(|_| "resource must be a valid absolute URI".to_owned())?;
+    if parsed.fragment().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("resource must not contain a fragment or userinfo".into());
+    }
+    let origin = hub_origin(headers);
+    let expected_origin = reqwest::Url::parse(&origin)
+        .map_err(|_| "failed to derive Hub resource origin".to_owned())?;
+    let expected_mcp = reqwest::Url::parse(&format!("{origin}{}", oauth_routes::MCP))
+        .map_err(|_| "failed to derive Hub MCP resource URI".to_owned())?;
+
+    let same_origin = parsed
+        .scheme()
+        .eq_ignore_ascii_case(expected_origin.scheme())
+        && parsed
+            .host_str()
+            .zip(expected_origin.host_str())
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        && parsed.port_or_known_default() == expected_origin.port_or_known_default();
+    let trimmed_path = parsed.path().trim_end_matches('/');
+    let valid_path = trimmed_path.is_empty() || trimmed_path == oauth_routes::MCP;
+    if !same_origin || !valid_path || parsed.query().is_some() {
+        return Err(format!(
+            "resource {s:?} does not target this Hub's MCP endpoint ({})",
+            expected_mcp.as_str()
+        ));
+    }
+    Ok(Some(format!(
+        "{}{}",
+        origin.trim_end_matches('/'),
+        trimmed_path
+    )))
+}
+
 fn describe_scope(scope: &str) -> OAuthConsentScope {
     let description = match scope {
         SCOPE_FULL => {
@@ -617,10 +682,11 @@ async fn load_and_verify_client_redirect(
 /// to the Web consent screen (`/#/oauth/authorize?...`).
 pub async fn authorize_redirect(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
     // Per OAuth 2.1 §4.1.2.1: NEVER redirect if client_id or redirect_uri is invalid.
-    let _client = match load_and_verify_client_redirect(&state, &q.client_id, &q.redirect_uri).await
+    let client = match load_and_verify_client_redirect(&state, &q.client_id, &q.redirect_uri).await
     {
         Ok(c) => c,
         Err(msg) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", msg),
@@ -654,9 +720,13 @@ pub async fn authorize_redirect(
     if let Err(msg) = validate_pkce_challenge(&q.code_challenge, &q.code_challenge_method) {
         return redirect_err("invalid_request", &msg);
     }
-    let scopes = match normalize_scopes(q.scope.as_deref()) {
+    let scopes = match resolve_requested_scopes(q.scope.as_deref(), &client.scope) {
         Ok(s) => s,
         Err(msg) => return redirect_err("invalid_scope", &msg),
+    };
+    let resource = match validate_resource(&headers, q.resource.as_deref()) {
+        Ok(r) => r,
+        Err(msg) => return redirect_err("invalid_target", &msg),
     };
 
     let mut ser = reqwest::Url::parse("http://turnout.local/").expect("valid base url");
@@ -671,7 +741,7 @@ pub async fn authorize_redirect(
         if let Some(st) = q.state.as_deref().filter(|s| !s.is_empty()) {
             pairs.append_pair("state", st);
         }
-        if let Some(res) = q.resource.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(res) = resource.as_deref() {
             pairs.append_pair("resource", res);
         }
     }
@@ -684,6 +754,7 @@ pub async fn authorize_redirect(
 pub async fn authorize_info(
     State(state): State<AppState>,
     _auth: AuthUser,
+    headers: HeaderMap,
     Query(q): Query<AuthorizeQuery>,
 ) -> ApiResult<Json<OAuthConsentInfo>> {
     let client = load_and_verify_client_redirect(&state, &q.client_id, &q.redirect_uri)
@@ -691,11 +762,13 @@ pub async fn authorize_info(
         .map_err(ApiErr::BadRequest)?;
     validate_pkce_challenge(&q.code_challenge, &q.code_challenge_method)
         .map_err(ApiErr::BadRequest)?;
-    let scopes = normalize_scopes(q.scope.as_deref())
+    let scopes = resolve_requested_scopes(q.scope.as_deref(), &client.scope)
         .map_err(ApiErr::BadRequest)?
         .into_iter()
         .map(|s| describe_scope(&s))
         .collect();
+    let resource =
+        validate_resource(&headers, q.resource.as_deref()).map_err(ApiErr::BadRequest)?;
     Ok(Json(OAuthConsentInfo {
         client_id: client.client_id,
         client_name: client.client_name,
@@ -703,7 +776,7 @@ pub async fn authorize_info(
         redirect_uri: q.redirect_uri,
         scopes,
         state: q.state.filter(|s| !s.is_empty()),
-        resource: q.resource.filter(|s| !s.is_empty()),
+        resource,
     }))
 }
 
@@ -712,6 +785,7 @@ pub async fn authorize_info(
 pub async fn authorize_decision(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     req: Result<Json<OAuthDecisionRequest>, JsonRejection>,
 ) -> ApiResult<Json<OAuthDecisionResponse>> {
     let req = crate::api::body(req)?;
@@ -720,7 +794,10 @@ pub async fn authorize_decision(
         .map_err(ApiErr::BadRequest)?;
     validate_pkce_challenge(&req.code_challenge, &req.code_challenge_method)
         .map_err(ApiErr::BadRequest)?;
-    let scopes = normalize_scopes(req.scope.as_deref()).map_err(ApiErr::BadRequest)?;
+    let scopes = resolve_requested_scopes(req.scope.as_deref(), &client.scope)
+        .map_err(ApiErr::BadRequest)?;
+    let resource =
+        validate_resource(&headers, req.resource.as_deref()).map_err(ApiErr::BadRequest)?;
 
     if !req.approved {
         let mut params = vec![
@@ -750,7 +827,7 @@ pub async fn authorize_decision(
         scope: scopes.join(" "),
         code_challenge: req.code_challenge,
         code_challenge_method: req.code_challenge_method,
-        resource: req.resource.filter(|s| !s.is_empty()),
+        resource,
         created_at: now,
         expires_at: now + AUTH_CODE_TTL_MS,
         used_at: None,
@@ -908,8 +985,8 @@ pub async fn token_endpoint(
 
     let grant_type = params.get("grant_type").map(String::as_str).unwrap_or("");
     match grant_type {
-        "authorization_code" => exchange_auth_code(&state, &client, &params).await,
-        "refresh_token" => exchange_refresh_token(&state, &client, &params).await,
+        "authorization_code" => exchange_auth_code(&state, &headers, &client, &params).await,
+        "refresh_token" => exchange_refresh_token(&state, &headers, &client, &params).await,
         _ => oauth_error(
             StatusCode::BAD_REQUEST,
             "unsupported_grant_type",
@@ -920,6 +997,7 @@ pub async fn token_endpoint(
 
 async fn exchange_auth_code(
     state: &AppState,
+    headers: &HeaderMap,
     client: &OAuthClientRow,
     params: &HashMap<String, String>,
 ) -> Response {
@@ -937,6 +1015,12 @@ async fn exchange_auth_code(
             "code, redirect_uri, and code_verifier are required",
         );
     }
+
+    let req_resource = match validate_resource(headers, params.get("resource").map(String::as_str))
+    {
+        Ok(r) => r,
+        Err(msg) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_target", msg),
+    };
 
     let now = now_ms();
     let code_hash = crypto::hash_token(code);
@@ -1000,6 +1084,16 @@ async fn exchange_auth_code(
             "PKCE code_verifier verification failed",
         );
     }
+    if let (Some(bound), Some(requested)) = (row.resource.as_deref(), req_resource.as_deref())
+        && bound != requested
+    {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "resource does not match the authorization request",
+        );
+    }
+    let bound_resource = row.resource.or(req_resource);
 
     match db::users::get(&mut *tx, row.user_id).await {
         Ok(Some(u)) if !u.is_disabled() => {}
@@ -1040,7 +1134,7 @@ async fn exchange_auth_code(
         access_token_hash: crypto::hash_token(&access_token),
         refresh_token_hash: Some(crypto::hash_token(&refresh_token)),
         scope: row.scope.clone(),
-        resource: row.resource,
+        resource: bound_resource,
         created_at: now,
         access_expires_at: now + ACCESS_TOKEN_TTL_MS,
         refresh_expires_at: Some(now + REFRESH_TOKEN_TTL_MS),
@@ -1070,6 +1164,7 @@ async fn exchange_auth_code(
 
 async fn exchange_refresh_token(
     state: &AppState,
+    headers: &HeaderMap,
     client: &OAuthClientRow,
     params: &HashMap<String, String>,
 ) -> Response {
@@ -1084,6 +1179,12 @@ async fn exchange_refresh_token(
             "refresh_token is required",
         );
     }
+
+    let req_resource = match validate_resource(headers, params.get("resource").map(String::as_str))
+    {
+        Ok(r) => r,
+        Err(msg) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_target", msg),
+    };
 
     let now = now_ms();
     let old_refresh_hash = crypto::hash_token(refresh_token);
@@ -1130,6 +1231,15 @@ async fn exchange_refresh_token(
             StatusCode::BAD_REQUEST,
             "invalid_grant",
             "refresh_token has expired",
+        );
+    }
+    if let (Some(bound), Some(requested)) = (row.resource.as_deref(), req_resource.as_deref())
+        && bound != requested
+    {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "resource does not match the authorized grant",
         );
     }
     match db::users::get(&mut *tx, row.user_id).await {
@@ -1268,7 +1378,34 @@ pub async fn revoke_endpoint(
     }
 
     let hash = crypto::hash_token(token);
-    let _ = db::oauth::revoke_by_hash(&state.db, &hash, client_id.as_deref(), now_ms()).await;
+    // Look up the token's owning client before revoking so confidential clients always require
+    // authentication and cross-client revocation is blocked.
+    if let Ok(Some(tok)) = db::oauth::get_token_by_any_hash(&state.db, &hash).await {
+        if let Some(cid) = client_id.as_deref()
+            && cid != tok.client_id
+        {
+            return oauth_error(
+                StatusCode::UNAUTHORIZED,
+                "invalid_client",
+                "token does not belong to this client",
+            );
+        }
+        if let Ok(Some(owner_client)) = db::oauth::get_client(&state.db, &tok.client_id).await
+            && owner_client.token_endpoint_auth_method != "none"
+        {
+            if client_id.as_deref() != Some(owner_client.client_id.as_str()) {
+                return oauth_error(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_client",
+                    "client authentication is required to revoke this token",
+                );
+            }
+            if let Err(resp) = verify_client_auth(&owner_client, client_secret.as_deref()) {
+                return resp;
+            }
+        }
+        let _ = db::oauth::revoke_by_hash(&state.db, &hash, Some(&tok.client_id), now_ms()).await;
+    }
     // RFC 7009 §2.2: return 200 OK even if the token was unknown or already revoked.
     StatusCode::OK.into_response()
 }

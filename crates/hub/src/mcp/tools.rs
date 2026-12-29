@@ -137,6 +137,14 @@ fn tool(name: &str, description: &str, read_only: bool, schema: Value) -> Value 
 
 /// Complete list of MCP tools served by the Hub.
 pub fn tool_definitions() -> Vec<Value> {
+    let harnesses: Vec<&str> = HarnessKind::ALL.iter().map(HarnessKind::as_str).collect();
+    let permission_modes: Vec<&str> = PermissionMode::ALL
+        .iter()
+        .map(PermissionMode::as_str)
+        .collect();
+    let efforts: Vec<&str> = Effort::ALL.iter().map(Effort::as_str).collect();
+    let steps: Vec<&str> = StepKind::ALL.iter().map(StepKind::as_str).collect();
+
     vec![
         // ---- Projects ----
         tool(
@@ -432,13 +440,13 @@ pub fn tool_definitions() -> Vec<Value> {
                     "prompt": { "type": "string" },
                     "harness": {
                         "type": "string",
-                        "enum": ["claude_code", "codex", "antigravity", "opencode", "kimi_code", "copilot", "grok_build", "qwen_code"],
-                        "default": "claude_code"
+                        "enum": harnesses,
+                        "default": HarnessKind::ClaudeCode.as_str()
                     },
-                    "permission_mode": { "type": "string", "enum": ["ask", "auto", "bypass", "plan"] },
+                    "permission_mode": { "type": "string", "enum": permission_modes },
                     "model": { "type": "string" },
-                    "effort": { "type": "string", "enum": ["low", "medium", "high", "max"] },
-                    "step": { "type": "string", "enum": ["plan", "build", "review", "reconcile"] },
+                    "effort": { "type": "string", "enum": efforts },
+                    "step": { "type": "string", "enum": steps },
                     "step_input": { "type": "object" },
                     "task": {
                         "type": "object",
@@ -480,7 +488,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "chat_id": { "type": "string" },
                     "text": { "type": "string" },
                     "attachments": { "type": "array", "items": { "type": "string" } },
-                    "step": { "type": "string", "enum": ["plan", "build", "review", "reconcile"] },
+                    "step": { "type": "string", "enum": steps },
                     "step_input": { "type": "object" }
                 },
                 "required": ["chat_id", "text"]
@@ -1586,5 +1594,85 @@ pub async fn call_tool(
         }
 
         other => Err(ToolCallError::UnknownTool(other.to_owned())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turnout_protocol::{codegraph::CodeGraphQueryKind, questions::AnswerAction};
+
+    #[test]
+    fn advertised_schema_enums_parse_cleanly() {
+        let defs = tool_definitions();
+        let find_prop = |tool_name: &str, prop: &str| -> Vec<String> {
+            let tool = defs
+                .iter()
+                .find(|t| t["name"].as_str() == Some(tool_name))
+                .unwrap_or_else(|| panic!("missing tool {tool_name}"));
+            tool["inputSchema"]["properties"][prop]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("missing enum for {tool_name}.{prop}"))
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect()
+        };
+
+        let harnesses = find_prop("create_chat", "harness");
+        assert_eq!(harnesses.len(), HarnessKind::ALL.len());
+        for h in &harnesses {
+            let parsed: HarnessKind = serde_json::from_value(json!(h))
+                .unwrap_or_else(|e| panic!("harness {h:?} failed to parse: {e}"));
+            assert_eq!(parsed.as_str(), h);
+        }
+
+        let perms = find_prop("create_chat", "permission_mode");
+        assert_eq!(perms.len(), PermissionMode::ALL.len());
+        for p in &perms {
+            let parsed: PermissionMode = serde_json::from_value(json!(p))
+                .unwrap_or_else(|e| panic!("permission_mode {p:?} failed to parse: {e}"));
+            assert_eq!(parsed.as_str(), p);
+        }
+
+        let efforts = find_prop("create_chat", "effort");
+        assert_eq!(efforts.len(), Effort::ALL.len());
+        for ef in &efforts {
+            let parsed: Effort = serde_json::from_value(json!(ef))
+                .unwrap_or_else(|e| panic!("effort {ef:?} failed to parse: {e}"));
+            assert_eq!(parsed.as_str(), ef);
+        }
+
+        for tool_name in ["create_chat", "send_message"] {
+            let steps = find_prop(tool_name, "step");
+            assert_eq!(steps.len(), StepKind::ALL.len());
+            for s in &steps {
+                let parsed: StepKind = serde_json::from_value(json!(s))
+                    .unwrap_or_else(|e| panic!("step {s:?} in {tool_name} failed to parse: {e}"));
+                assert_eq!(parsed.as_str(), s);
+            }
+        }
+
+        for v in find_prop("get_code_tree", "version") {
+            let _: CodeVersion = serde_json::from_value(json!(v)).unwrap();
+        }
+        for w in find_prop("pull_branch", "way") {
+            let _: BringIn = serde_json::from_value(json!(w)).unwrap();
+        }
+        for w in find_prop("delete_branch", "what") {
+            let _: DeleteWhat = serde_json::from_value(json!(w)).unwrap();
+        }
+        for k in find_prop("codegraph_query", "kind") {
+            let _: CodeGraphQueryKind = serde_json::from_value(json!(k)).unwrap();
+        }
+        let ans_tool = defs
+            .iter()
+            .find(|t| t["name"].as_str() == Some("answer_question"))
+            .unwrap();
+        for a in ans_tool["inputSchema"]["properties"]["answer"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap()
+        {
+            let _: AnswerAction = serde_json::from_value(a.clone()).unwrap();
+        }
     }
 }

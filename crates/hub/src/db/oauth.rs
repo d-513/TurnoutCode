@@ -279,6 +279,26 @@ pub async fn get_by_refresh_hash(
     .transpose()
 }
 
+/// Look up an active (non-revoked) OAuth token row by either its access or refresh token hash.
+pub async fn get_token_by_any_hash(
+    e: impl SqliteExecutor<'_>,
+    token_hash: &str,
+) -> Result<Option<OAuthTokenRow>, sqlx::Error> {
+    sqlx::query(
+        "SELECT id, client_id, user_id, access_token_hash, refresh_token_hash, scope, resource, \
+         created_at, access_expires_at, refresh_expires_at, last_used_at, revoked_at \
+         FROM oauth_tokens \
+         WHERE (access_token_hash = ? OR refresh_token_hash = ?) AND revoked_at IS NULL",
+    )
+    .bind(token_hash)
+    .bind(token_hash)
+    .fetch_optional(e)
+    .await?
+    .as_ref()
+    .map(token_from_row)
+    .transpose()
+}
+
 /// Atomically rotate access + refresh tokens on a grant row.
 #[allow(clippy::too_many_arguments)]
 pub async fn rotate_token(

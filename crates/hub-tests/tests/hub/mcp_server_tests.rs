@@ -1046,3 +1046,320 @@ async fn mcp_protocol_tools_resources_scopes_and_per_user_isolation() {
         .await;
     assert_eq!(after_del, 404);
 }
+
+#[tokio::test]
+async fn oauth_scope_ceiling_rfc8707_resource_and_confidential_revocation() {
+    let hub = TestHub::start().await;
+    let admin_session = hub.login("admin", ADMIN_PW).await;
+    let origin = format!("http://{}", hub.addr);
+    let redirect = "http://127.0.0.1:48888/cb";
+
+    // 1. Register a read-only client (`scope: "mcp:read"`): ceiling enforced at authorize/info/decision.
+    let ro_reg: Value = hub
+        .http
+        .post(hub.api("/oauth/register"))
+        .json(&json!({
+            "client_name": "ReadOnly Client",
+            "redirect_uris": [redirect],
+            "token_endpoint_auth_method": "none",
+            "scope": "mcp:read",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ro_id = ro_reg["client_id"].as_str().unwrap();
+
+    let verifier = "scope-ceiling-pkce-verifier-with-plenty-of-entropy-0123456789";
+    let challenge = pkce_s256(verifier);
+
+    // Requesting mcp:full on a mcp:read client redirects with error=invalid_scope.
+    let escalate_redir = hub
+        .no_redirect
+        .get(hub.api("/oauth/authorize"))
+        .query(&[
+            ("response_type", "code"),
+            ("client_id", ro_id),
+            ("redirect_uri", redirect),
+            ("scope", "mcp:full"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(escalate_redir.status().as_u16(), 302);
+    assert!(
+        escalate_redir
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("error=invalid_scope")
+    );
+
+    // Decision endpoint also rejects scope escalation with 400.
+    let escalate_dec = hub
+        .http
+        .post(hub.api("/oauth/authorize/decision"))
+        .bearer_auth(&admin_session)
+        .json(&json!({
+            "approved": true,
+            "client_id": ro_id,
+            "redirect_uri": redirect,
+            "scope": "mcp:full",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(escalate_dec.status().as_u16(), 400);
+
+    // Omitting `scope` defaults to client's registered ceiling (`mcp:read`), NOT `mcp:full`.
+    let info_default: Value = hub
+        .http
+        .get(hub.api("/oauth/authorize/info"))
+        .bearer_auth(&admin_session)
+        .query(&[
+            ("response_type", "code"),
+            ("client_id", ro_id),
+            ("redirect_uri", redirect),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info_default["scopes"].as_array().unwrap().len(), 1);
+    assert_eq!(info_default["scopes"][0]["name"], "mcp:read");
+
+    // 2. RFC 8707 `resource` indicator validation & binding.
+    let foreign_res = hub
+        .no_redirect
+        .get(hub.api("/oauth/authorize"))
+        .query(&[
+            ("response_type", "code"),
+            ("client_id", ro_id),
+            ("redirect_uri", redirect),
+            ("resource", "https://evil.example.com/mcp"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign_res.status().as_u16(), 302);
+    assert!(
+        foreign_res
+            .headers()
+            .get("location")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("error=invalid_target")
+    );
+
+    let foreign_dec = hub
+        .http
+        .post(hub.api("/oauth/authorize/decision"))
+        .bearer_auth(&admin_session)
+        .json(&json!({
+            "approved": true,
+            "client_id": ro_id,
+            "redirect_uri": redirect,
+            "resource": "https://evil.example.com/mcp",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign_dec.status().as_u16(), 400);
+
+    // Valid Hub MCP resource binds to the code; mismatched resource at token exchange fails.
+    let mcp_resource = format!("{origin}/mcp");
+    let res_dec: Value = hub
+        .http
+        .post(hub.api("/oauth/authorize/decision"))
+        .bearer_auth(&admin_session)
+        .json(&json!({
+            "approved": true,
+            "client_id": ro_id,
+            "redirect_uri": redirect,
+            "resource": mcp_resource,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let res_code = reqwest::Url::parse(res_dec["redirect_to"].as_str().unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+
+    let wrong_res_tok = hub
+        .http
+        .post(hub.api("/oauth/token"))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", res_code.as_str()),
+            ("redirect_uri", redirect),
+            ("client_id", ro_id),
+            ("code_verifier", verifier),
+            ("resource", origin.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_res_tok.status().as_u16(), 400);
+    assert_eq!(
+        wrong_res_tok.json::<Value>().await.unwrap()["error"],
+        "invalid_target"
+    );
+
+    // Matching resource succeeds and carries the client's `mcp:read` scope.
+    let ok_res_tok = hub
+        .http
+        .post(hub.api("/oauth/token"))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", res_code.as_str()),
+            ("redirect_uri", redirect),
+            ("client_id", ro_id),
+            ("code_verifier", verifier),
+            ("resource", format!("{mcp_resource}/").as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_res_tok.status().as_u16(), 200);
+    let ok_tok_body: Value = ok_res_tok.json().await.unwrap();
+    assert_eq!(ok_tok_body["scope"], "mcp:read");
+
+    // 3. Confidential client revocation cannot be bypassed by omitting client_id or spoofing another client.
+    let conf_reg: Value = hub
+        .http
+        .post(hub.api("/oauth/register"))
+        .json(&json!({
+            "client_name": "Confidential Server",
+            "redirect_uris": [redirect],
+            "token_endpoint_auth_method": "client_secret_post",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conf_id = conf_reg["client_id"].as_str().unwrap();
+    let conf_secret = conf_reg["client_secret"].as_str().unwrap();
+
+    let conf_dec: Value = hub
+        .http
+        .post(hub.api("/oauth/authorize/decision"))
+        .bearer_auth(&admin_session)
+        .json(&json!({
+            "approved": true,
+            "client_id": conf_id,
+            "redirect_uri": redirect,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conf_code = reqwest::Url::parse(conf_dec["redirect_to"].as_str().unwrap())
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let conf_tok: Value = hub
+        .http
+        .post(hub.api("/oauth/token"))
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", conf_code.as_str()),
+            ("redirect_uri", redirect),
+            ("client_id", conf_id),
+            ("client_secret", conf_secret),
+            ("code_verifier", verifier),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conf_access = conf_tok["access_token"].as_str().unwrap();
+
+    // Unauthenticated revocation without client_id is rejected (401) and token stays valid.
+    let unauth_rev = hub
+        .http
+        .post(hub.api("/oauth/revoke"))
+        .form(&[("token", conf_access)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_rev.status().as_u16(), 401);
+
+    // Cross-client revocation by ro_id is rejected (401) and token stays valid.
+    let cross_rev = hub
+        .http
+        .post(hub.api("/oauth/revoke"))
+        .form(&[("token", conf_access), ("client_id", ro_id)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_rev.status().as_u16(), 401);
+
+    // Token still works on /mcp.
+    let (still_ok, _, _) = hub
+        .mcp_post(
+            conf_access,
+            None,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+        )
+        .await;
+    assert_eq!(still_ok, 200);
+
+    // Properly authenticated confidential client revokes its own token (200) -> 401 on /mcp.
+    let auth_rev = hub
+        .http
+        .post(hub.api("/oauth/revoke"))
+        .form(&[
+            ("token", conf_access),
+            ("client_id", conf_id),
+            ("client_secret", conf_secret),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_rev.status().as_u16(), 200);
+    let (after_rev, _, _) = hub
+        .mcp_post(
+            conf_access,
+            None,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        )
+        .await;
+    assert_eq!(after_rev, 401);
+}
