@@ -1,6 +1,6 @@
 // The Application page's logic (`crates/protocol/src/apps.rs`): output kept as the Hub keeps it, how a run is
 // said in words, which commands and runs a branch shows, where its page opens, which nodes can take it. Pure.
-import type { AppCommand, AppOutput, AppRun, BranchApps, Node, NodeId, OpenPort, RunState } from "../bindings";
+import type { AppCommand, AppOutput, AppRun, BranchApps, DesktopState, Node, NodeId, OpenPort, RunState } from "../bindings";
 import { elapsed, relativeTime } from "./format";
 
 /** The most output kept per run, in UTF-16 units: as the Hub (`OUTPUT_CAP`). */
@@ -136,11 +136,45 @@ export function defaultNode(b: Pick<BranchApps, "node_id" | "preferred_node_id">
 /** The Hub's answer to a start on another node than the branch's, which needs the user's yes. */
 export const ELSEWHERE = "branch_elsewhere";
 
+/** Default virtual screen resolution for `gui = true` commands. */
+export const DEFAULT_GUI_SIZE = { width: 1280, height: 800 } as const;
+
+/** One-line facts for a GUI app run's Sway screen (no agent involved, unlike a chat screen). */
+export function appScreenFacts(s: DesktopState): string {
+  const size = `${s.width}×${s.height}${s.scale > 1 ? ` at ${s.scale}×` : ""}`;
+  const n = s.windows.length;
+  return `${size}, ${n} window${n === 1 ? "" : "s"}${s.taken_over ? ", interactive" : ""}`;
+}
+
+/** Focused (or topmost) window label on a GUI app run's screen, if any window is open. */
+export function appScreenWindow(s: DesktopState): string | null {
+  const w = s.windows.find((win) => win.focused) ?? s.windows[s.windows.length - 1];
+  return w ? w.title || w.app || "untitled" : null;
+}
+
+/** Resolution label for a `gui = true` command or run (`"1280×800"`), or `null` for headless commands. */
+export function appGuiResolution(
+  cmd?: Pick<AppCommand, "gui" | "width" | "height"> | null,
+  run?: Pick<AppRun, "gui" | "desktop"> | null,
+): string | null {
+  if (!cmd?.gui && !run?.gui) return null;
+  if (run?.desktop) return `${run.desktop.width}×${run.desktop.height}`;
+  const w = cmd?.width ?? DEFAULT_GUI_SIZE.width;
+  const h = cmd?.height ?? DEFAULT_GUI_SIZE.height;
+  return `${w}×${h}`;
+}
+
 /** A starter for the empty page: what to put in `.turnout.toml`. */
 export const EXAMPLE = `[[commands]]
 name = "dev"
 run = "pnpm dev --port $PORT"
 description = "The dev server"
+
+[[commands]]
+name = "desktop"
+run = "cargo run --bin app"
+gui = true
+description = "Graphical app in Sway"
 
 [[commands]]
 name = "test"

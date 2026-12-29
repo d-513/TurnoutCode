@@ -261,6 +261,22 @@ impl Runner {
                 .unwrap_or_default(),
         });
         ports.isolate(cfg.isolate_network);
+        let desktops = desktop::Desktops::new(
+            &cfg.runtime_dir(),
+            cfg.state_dir().join("desktop"),
+            link.clone(),
+            Arc::downgrade(&ports),
+            shutdown.clone(),
+        );
+        let apps = apps::Apps::new(
+            link.clone(),
+            cache.clone(),
+            ports.clone(),
+            desktops.clone(),
+            nix.clone(),
+            setting_up.clone(),
+            cfg.state_dir().join("apps"),
+        );
         let runner = Arc::new(Self {
             tier: cfg.isolation_tier,
             credentials: credentials::Credentials::new(
@@ -305,21 +321,8 @@ impl Runner {
                 link.clone(),
                 shutdown.clone(),
             ),
-            desktops: desktop::Desktops::new(
-                &cfg.runtime_dir(),
-                cfg.state_dir().join("desktop"),
-                link.clone(),
-                Arc::downgrade(&ports),
-                shutdown.clone(),
-            ),
-            apps: apps::Apps::new(
-                link.clone(),
-                cache.clone(),
-                ports.clone(),
-                nix.clone(),
-                setting_up.clone(),
-                cfg.state_dir().join("apps"),
-            ),
+            desktops,
+            apps,
             bg: bg::BgProcesses::new(ports.clone(), link.clone()),
             terminals: terminals::Terminals::new(
                 link.clone(),
@@ -1952,9 +1955,10 @@ impl Runner {
         // The Hub keeps no record of what is not synced; say it again.
         self.cas.report_all().await;
         // Nor of which chats have a browser open, or which ports.
+        // Report apps before desktops/ports so the Hub recognizes GUI app run owner IDs first.
         self.browsers.report_all().await;
-        self.desktops.report_all().await;
         self.apps.report_all().await;
+        self.desktops.report_all().await;
         self.terminals.report_all().await;
         self.ports.report_all().await;
         self.bg.report_all().await;

@@ -4,7 +4,9 @@ use std::os::unix::process::CommandExt;
 
 struct Fixture {
     apps: Arc<Apps>,
+    desktops: Arc<desktop::Desktops>,
     ws: WorkspaceInfo,
+    shutdown: CancellationToken,
     _tmp: tempfile::TempDir,
 }
 
@@ -16,10 +18,19 @@ async fn fixture(toml: &str) -> Fixture {
     let cache = LocalCache::in_memory().await.unwrap();
     let link = HubLink::new(cache.clone());
     let ports = Arc::new(Ports::new(cache.clone(), link.clone()).await.unwrap());
+    let shutdown = CancellationToken::new();
+    let desktops = desktop::Desktops::new(
+        tmp.path(),
+        tmp.path().join("desktop"),
+        link.clone(),
+        Arc::downgrade(&ports),
+        shutdown.clone(),
+    );
     let apps = Apps::new(
         link,
         cache,
         ports,
+        desktops.clone(),
         nixenv::NixEnvs::new(tmp.path().join("nix")),
         OnePer::default(),
         tmp.path().join("apps"),
@@ -34,7 +45,9 @@ async fn fixture(toml: &str) -> Fixture {
     };
     Fixture {
         apps,
+        desktops,
         ws,
+        shutdown,
         _tmp: tmp,
     }
 }
@@ -293,4 +306,95 @@ fn whole_chars_keeps_a_cut_character() {
     assert_eq!(whole_chars(&mut b), "ab");
     b.push(last);
     assert_eq!(whole_chars(&mut b), "\u{e9}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gui_command_launches_in_sway_injects_display_env_and_cleans_up_on_stop() {
+    let toml = r#"
+[[commands]]
+name = "gui_app"
+gui = true
+width = 1024
+height = 640
+run = "echo WL=$WAYLAND_DISPLAY RT=$XDG_RUNTIME_DIR DBUS=$DBUS_SESSION_BUS_ADDRESS TYPE=$XDG_SESSION_TYPE WEBKIT=$WEBKIT_DISABLE_DMABUF_RENDERER; sleep 60"
+"#;
+    let f = fixture(toml).await;
+    if !f.desktops.available() {
+        // Without sway/wayvnc/dbus-daemon on this host, gui=true fails clearly upfront.
+        let err = f.apps.start(&f.ws, "gui_app", None).await.unwrap_err();
+        assert!(matches!(err, AppError::Invalid(m) if m.contains("gui = true")));
+        f.shutdown.cancel();
+        return;
+    }
+
+    let run = f.apps.start(&f.ws, "gui_app", None).await.unwrap();
+    assert!(run.gui);
+    running(&f.apps, run.id).await;
+
+    // Wait for the child command to print its environment.
+    let mut out = String::new();
+    for _ in 0..100 {
+        out = text(&f.apps, run.id);
+        if out.contains("WL=") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(out.contains("WL=wayland-1"), "{out}");
+    assert!(out.contains("TYPE=wayland"), "{out}");
+    assert!(out.contains("DBUS=unix:path="), "{out}");
+    assert!(out.contains("WEBKIT=1"), "{out}");
+
+    // Sway session is active under the run's owner id with the configured resolution.
+    let d = f
+        .desktops
+        .get(run.id.owner())
+        .expect("gui run owns a Sway desktop");
+    let st = d.state();
+    assert_eq!((st.width, st.height), (1024, 640));
+
+    // VNC relay + interactive takeover works on the run's owner id.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (hub, node) = tokio::io::duplex(1 << 16);
+    let (nr, nw) = tokio::io::split(node);
+    let desktops = f.desktops.clone();
+    let owner = run.id.owner();
+    let viewer = tokio::spawn(async move { desktops.view(owner, nw, nr).await });
+    let (mut hr, mut hw) = tokio::io::split(hub);
+    let mut version = [0u8; 12];
+    tokio::time::timeout(Duration::from_secs(10), hr.read_exact(&mut version))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&version, b"RFB 003.008\n");
+    hw.write_all(b"RFB 003.008\n").await.unwrap();
+    let mut n = [0u8; 1];
+    hr.read_exact(&mut n).await.unwrap();
+    let mut types = vec![0u8; n[0] as usize];
+    hr.read_exact(&mut types).await.unwrap();
+    hw.write_all(&[1]).await.unwrap();
+    let mut result = [0u8; 4];
+    hr.read_exact(&mut result).await.unwrap();
+    assert_eq!(result, [0, 0, 0, 0]);
+    hw.write_all(&[1]).await.unwrap();
+    let mut init = [0u8; 24];
+    hr.read_exact(&mut init).await.unwrap();
+    assert_eq!(
+        (
+            u16::from_be_bytes([init[0], init[1]]),
+            u16::from_be_bytes([init[2], init[3]])
+        ),
+        (1024, 640)
+    );
+    drop(hw);
+    drop(hr);
+    let _ = tokio::time::timeout(Duration::from_secs(5), viewer).await;
+
+    // Stopping the run tears down the Sway session cleanly.
+    let pgid = d.pgid;
+    let stopped = f.apps.stop(run.id, false).await.unwrap();
+    assert_eq!(stopped.state, RunState::Stopped);
+    assert!(f.desktops.get(run.id.owner()).is_none());
+    assert!(!procs::group_alive(pgid));
+    f.shutdown.cancel();
 }

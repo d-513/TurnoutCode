@@ -461,6 +461,15 @@ impl Scheduler {
                         .await;
                 }
             }
+            // A GUI app run's screen comes with its owner id, which no chat has.
+            DaemonEvent::Desktop { block_id, state } if self.state.apps.is_run(block_id) => {
+                if let Some(run) = self.state.apps.set_desktop(node_id, block_id, state) {
+                    let pid = run.project_id;
+                    self.state
+                        .emit_for_project(pid, ServerEvent::AppChanged { run })
+                        .await;
+                }
+            }
             DaemonEvent::Desktop { block_id, state } => {
                 if self.owns_block(node_id, block_id).await?
                     && self.state.desktops.set(block_id, node_id, state.clone())

@@ -17,7 +17,7 @@
 //! folder deleted). A finished run stays, with its output, until a new start of the same command
 //! on the branch replaces it, the user clears it, or [`FINISHED_KEPT`] newer ones push it out.
 
-use super::{OnePer, Runner, nixenv, ports::Ports, procs, run_setup_once, workspace};
+use super::{OnePer, Runner, desktop, nixenv, ports::Ports, procs, run_setup_once, workspace};
 use crate::{hub_client::HubLink, local_cache::LocalCache};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -88,6 +88,7 @@ pub struct Apps {
     link: HubLink,
     cache: LocalCache,
     ports: Arc<Ports>,
+    desktops: Arc<desktop::Desktops>,
     nix: nixenv::NixEnvs,
     /// A folder's `setup_cmd` runs once at a time, shared with the chats ([`Runner`]).
     folders: OnePer<PathBuf>,
@@ -109,6 +110,7 @@ impl Apps {
         link: HubLink,
         cache: LocalCache,
         ports: Arc<Ports>,
+        desktops: Arc<desktop::Desktops>,
         nix: nixenv::NixEnvs,
         folders: OnePer<PathBuf>,
         groups_dir: PathBuf,
@@ -117,6 +119,7 @@ impl Apps {
             link,
             cache,
             ports,
+            desktops,
             nix,
             folders,
             runs: Default::default(),
@@ -234,6 +237,13 @@ impl Apps {
                 ws.branch
             )));
         }
+        if cmd.gui
+            && let Some(why) = self.desktops.unavailable_reason()
+        {
+            return Err(AppError::Invalid(format!(
+                "\"{name}\" has gui = true, but this node cannot start a graphical Sway screen: {why}"
+            )));
+        }
         let id = RunId::new();
         let (over, _) = watch::channel(false);
         let info = AppRun {
@@ -253,6 +263,8 @@ impl Apps {
             started_by: by,
             ports: None,
             output_len: 0,
+            gui: cmd.gui,
+            desktop: None,
         };
         let replaced = {
             let mut runs = self.runs.lock().unwrap();
@@ -455,6 +467,11 @@ impl Apps {
         let ended = Self::bring_up(&self, id, &launch).await;
         self.forget_group(id);
         let owner = id.owner();
+        // Close any Sway screen started for this run before releasing its port block/groups so a
+        // restart never races with the old session's shutdown or screen slot.
+        if launch.cmd.gui {
+            self.desktops.close_now(owner).await;
+        }
         // Whatever of its groups is left goes; what got out of them and still listens stays
         // reported (left running) until the user stops it.
         self.ports.leave(owner);
@@ -589,16 +606,17 @@ impl Apps {
         env.extend(me.ports.env(owner));
         env.push(("TURNOUT_APP".into(), l.cmd.name.clone()));
         env.push(("TURNOUT_RUN_ID".into(), id.to_string()));
-        env.extend(l.cmd.env.iter().map(|(k, v)| (k.clone(), v.clone())));
 
         if let Some(setup) = l.cfg.setup_cmd.clone().filter(|c| !c.trim().is_empty()) {
+            let mut setup_env = env.clone();
+            setup_env.extend(l.cmd.env.iter().map(|(k, v)| (k.clone(), v.clone())));
             let key = super::setup_key(folder);
             let ports = me.ports.clone();
             let begin = async || {
                 me.note(id, &format!("Setup: {setup}")).await;
             };
             let result = tokio::select! {
-                r = run_setup_once(&me.folders, &me.cache, (&setup, &key), (folder, &env), begin, |g| {
+                r = run_setup_once(&me.folders, &me.cache, (&setup, &key), (folder, &setup_env), begin, |g| {
                     ports.groups.add(owner, g as i32)
                 }) => r,
                 () = cancel.cancelled() => return Ok(Ended::default()),
@@ -612,6 +630,28 @@ impl Apps {
                 None => {}
             }
         }
+        if cancel.is_cancelled() {
+            return Ok(Ended::default());
+        }
+
+        if l.cmd.gui {
+            let (w, h) = l.cmd.screen_size();
+            me.note(id, &format!("Starting Sway screen ({w}x{h})"))
+                .await;
+            let screen_env = me.ports.env(owner);
+            let started = tokio::select! {
+                r = me.desktops.get_or_start_app(owner, screen_env, (w, h)) => r,
+                () = cancel.cancelled() => return Ok(Ended::default()),
+            };
+            if let Err(e) = started {
+                let msg = format!("{e:#}");
+                me.note(id, &format!("Screen failed to start: {msg}")).await;
+                return Err(msg);
+            }
+            env.extend(me.desktops.gui_app_env(owner));
+        }
+        env.extend(l.cmd.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+
         if cancel.is_cancelled() {
             return Ok(Ended::default());
         }
@@ -791,6 +831,9 @@ pub fn describe(run: &AppRun, ports: Option<&turnout_protocol::ports::ChatPorts>
             run.reason.clone().unwrap_or_default()
         ),
     };
+    if run.gui {
+        out.push_str("; graphical Sway screen");
+    }
     if let Some(p) = ports {
         out.push_str(&format!(
             "; its ports {}-{} ($PORT = {})",
@@ -923,8 +966,13 @@ impl Runner {
                 }
                 let run = self.apps.start(&b.workspace, &n, Some(chat)).await?;
                 self.ports.kick();
+                let gui_note = if run.gui {
+                    " It is launching inside an isolated Sway screen viewable on the Application page."
+                } else {
+                    ""
+                };
                 Ok(format!(
-                    "Started \"{n}\" (`{}`). It is starting in the background: read `app_logs` to see it come up. Its ports are $PORT and the others of its own block.",
+                    "Started \"{n}\" (`{}`). It is starting in the background: read `app_logs` to see it come up. Its ports are $PORT and the others of its own block.{gui_note}",
                     run.line
                 ))
             }

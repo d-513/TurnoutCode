@@ -85,6 +85,11 @@ impl Desktops {
         }
     }
 
+    pub fn unavailable_reason(&self) -> Option<String> {
+        let info = desktop_status();
+        Some(info.detail)
+    }
+
     pub fn describe(&self, chat: BlockId, mode: DesktopMode) -> String {
         match mode {
             DesktopMode::Off => "Screen: disabled for this chat.".into(),
@@ -100,6 +105,19 @@ impl Desktops {
             DesktopMode::Host => host::host_session_env(),
             DesktopMode::Off | DesktopMode::Isolated => vec![],
         }
+    }
+
+    pub fn gui_app_env(&self, _owner: BlockId) -> Vec<(String, String)> {
+        vec![]
+    }
+
+    pub async fn get_or_start_app(
+        &self,
+        _owner: BlockId,
+        _env: Vec<(String, String)>,
+        _size: (u32, u32),
+    ) -> anyhow::Result<Arc<Desktop>> {
+        anyhow::bail!("{}", desktop_status().detail)
     }
 
     pub fn get(&self, _chat: BlockId) -> Option<Arc<Desktop>> {
@@ -124,6 +142,10 @@ impl Desktops {
     }
 
     pub fn close(&self, chat: BlockId) {
+        self.host.close(chat);
+    }
+
+    pub async fn close_now(&self, chat: BlockId) {
         self.host.close(chat);
     }
 

@@ -476,6 +476,53 @@ impl Scheduler {
         }
     }
 
+    /// `POST /apps/runs/{id}/desktop/take`: take a GUI run's Sway screen over for interactive
+    /// mouse & keyboard testing or give it back, optionally focusing a window.
+    pub async fn take_app_desktop(
+        &self,
+        id: RunId,
+        taken: bool,
+        focus: Option<i64>,
+    ) -> ApiResult<turnout_protocol::desktop::DesktopState> {
+        let run = self
+            .state
+            .apps
+            .get(id)
+            .ok_or_else(|| ApiErr::NotFound(format!("run {id}")))?;
+        if run.desktop.is_none() {
+            return Err(ApiErr::NotFound("this run has no screen".into()));
+        }
+        let req = HubRequest::DesktopTake {
+            block_id: id.owner(),
+            taken,
+            focus,
+        };
+        match self.dispatch.request(run.node_id, req).await {
+            Ok(DaemonResponse::Desktop(desktop)) => {
+                if let Some(updated) =
+                    self.state
+                        .apps
+                        .set_desktop(run.node_id, id.owner(), Some(desktop.clone()))
+                {
+                    self.state
+                        .emit_for_project(
+                            updated.project_id,
+                            ServerEvent::AppChanged { run: updated },
+                        )
+                        .await;
+                }
+                Ok(desktop)
+            }
+            Ok(_) => Err(ApiErr::Internal(anyhow::anyhow!(
+                "unexpected answer to DesktopTake"
+            ))),
+            Err(e) if e.code == codes::NOT_FOUND => {
+                Err(ApiErr::NotFound("this run has no screen".into()))
+            }
+            Err(e) => Err(rpc_error(e, "the node could not update the screen")),
+        }
+    }
+
     /// What a node says about its runs ([`DaemonEvent::App`], `AppOutput`, `AppGone`). Only for
     /// branches it has.
     pub(super) async fn app_event(&self, node: NodeId, ev: DaemonEvent) -> ApiResult<()> {

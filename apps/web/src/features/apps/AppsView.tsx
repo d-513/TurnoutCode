@@ -23,6 +23,7 @@ import {
   IconCopy,
   IconExternal,
   IconGlobe,
+  IconMonitor,
   IconPlay,
   IconPlug,
   IconRestart,
@@ -30,15 +31,32 @@ import {
   IconService,
   IconStop,
   IconTask,
+  IconTerminal,
   IconX,
 } from "../../components/icons";
-import { branchSummary, commandRows, defaultNode, ELSEWHERE, EXAMPLE, mainPort, runMark, runnableNodes, runOver, runWhen, runWords, type CommandRow } from "../../lib/apps";
+import {
+  appGuiResolution,
+  appScreenWindow,
+  branchSummary,
+  commandRows,
+  defaultNode,
+  ELSEWHERE,
+  EXAMPLE,
+  mainPort,
+  runMark,
+  runnableNodes,
+  runOver,
+  runWhen,
+  runWords,
+  type CommandRow,
+} from "../../lib/apps";
 import { href } from "../../lib/router";
 import { isTauri } from "../../lib/tauri";
 import { useLocalNodeId } from "../../lib/localNode";
 import { chatIsHere, portUrl, type PortContext } from "../../lib/ports";
 import { loadGraph, notify, useApp } from "../../store/app";
 import { Confirm } from "../artifacts/dialogs";
+import { AppScreen } from "./AppScreen";
 import { RunOutput } from "./RunOutput";
 import { useProjectApps } from "./useApps";
 
@@ -208,6 +226,7 @@ function BranchSection({
               busy={busy === r.name || (!!r.run && busy === r.run.id)}
               offline={offline}
               onToggle={() => setOpen(open === r.name ? null : r.name)}
+              onOpen={() => setOpen(r.name)}
               onStart={() => void start(r.name)}
               onStop={() => r.run && void act(r.run.id, () => api.stopApp(r.run!.id))}
               onRestart={() => r.run && void act(r.run.id, () => api.restartApp(r.run!.id))}
@@ -273,6 +292,12 @@ function NoCommands({ projectId, branch }: { projectId: ProjectId; branch: strin
               <span className="font-medium text-fg">Task</span> (<code className="font-mono text-fg">kind = "task"</code>): ends by itself. Tests, a build, a migration.
             </span>
           </li>
+          <li className="flex gap-2.5">
+            <IconMonitor size={16} className="mt-0.5 shrink-0 text-faint" />
+            <span>
+              <span className="font-medium text-fg">Graphical</span> (<code className="font-mono text-fg">gui = true</code>): launches inside an isolated Sway screen so you can view and test GUI apps here.
+            </span>
+          </li>
         </ul>
         <div className="mt-5">
           <ButtonLink href={href({ name: "new-chat", projectId, branch })} variant="secondary" size="sm" icon={<IconChat size={14} />}>
@@ -326,6 +351,8 @@ const KIND: Record<CommandKind, { icon: typeof IconService; words: string }> = {
   task: { icon: IconTask, words: "Task: ends by itself" },
 };
 
+type PaneView = "screen" | "output" | "both";
+
 function Row({
   row,
   branch,
@@ -335,6 +362,7 @@ function Row({
   busy,
   offline,
   onToggle,
+  onOpen,
   onStart,
   onStop,
   onRestart,
@@ -348,6 +376,7 @@ function Row({
   busy: boolean;
   offline: boolean;
   onToggle: () => void;
+  onOpen: () => void;
   onStart: () => void;
   onStop: () => void;
   onRestart: () => void;
@@ -357,9 +386,24 @@ function Row({
   const { run, command } = row;
   const live = !!run && !runOver(run.state);
   const gate = offline ? NEEDS_HUB : undefined;
+  const isGui = Boolean(run?.gui || command?.gui);
+  const hasScreen = Boolean(live && run?.desktop);
+  const [pane, setPane] = useState<PaneView>("screen");
   const kind = KIND[run?.kind ?? command?.kind ?? "service"];
-  const Kind = kind.icon;
+  const Kind = isGui ? IconMonitor : kind.icon;
+  const kindWords = isGui
+    ? (run?.kind ?? command?.kind) === "task"
+      ? "Graphical task (Sway): ends by itself"
+      : "Graphical app (Sway): keeps running until stopped"
+    : kind.words;
   const line = run?.line ?? command?.run ?? "";
+  const guiRes = appGuiResolution(command, run);
+
+  const openScreen = () => {
+    setPane("screen");
+    onOpen();
+  };
+
   return (
     <li className={cx(open && "pb-4")}>
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2.5 sm:grid-cols-[minmax(0,1fr)_12rem_auto]">
@@ -367,15 +411,18 @@ function Row({
           type="button"
           aria-expanded={open}
           onClick={onToggle}
-          {...hint(open ? "Hide the output" : "Show the output")}
+          {...hint(open ? (hasScreen ? "Hide screen and output" : "Hide the output") : hasScreen ? "Show screen and output" : "Show the output")}
           className="group col-start-1 row-start-1 flex min-w-0 items-center gap-3 rounded-md text-left"
         >
           <IconChevron size={14} className={cx("shrink-0 text-faint transition-transform duration-150 group-hover:text-fg", open && "rotate-90")} />
-          <span {...hint(kind.words)} className="shrink-0 text-faint">
-            <Kind size={16} aria-label={kind.words} />
+          <span {...hint(kindWords)} className="shrink-0 text-faint">
+            <Kind size={16} aria-label={kindWords} />
           </span>
           <span className="flex min-w-0 flex-col">
-            <span className="font-mono text-sm font-medium break-all text-fg group-hover:underline group-hover:underline-offset-2">{row.name}</span>
+            <span className="flex min-w-0 items-baseline gap-2">
+              <span className="font-mono text-sm font-medium break-all text-fg group-hover:underline group-hover:underline-offset-2">{row.name}</span>
+              {isGui && guiRes ? <span className="shrink-0 font-mono text-xs text-faint tabular-nums">{guiRes}</span> : null}
+            </span>
             {command?.description ? (
               <span className="truncate text-xs text-muted">{command.description}</span>
             ) : row.command ? null : (
@@ -424,10 +471,49 @@ function Row({
           )}
         </span>
       </div>
-      {run ? <RunDetails run={run} command={command} branch={branch.branch} ctx={ctx} offline={offline} /> : null}
+      {run ? <RunDetails run={run} command={command} branch={branch.branch} ctx={ctx} offline={offline} onOpenScreen={openScreen} /> : null}
       {open ? (
-        <div className="mt-2 flex flex-col gap-2 sm:pl-[3.375rem]">
-          <RunOutput run={run} line={line} cwd={run?.cwd ?? command?.cwd} />
+        <div className="mt-2 flex flex-col gap-2.5 sm:pl-[3.375rem]">
+          {hasScreen ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div role="tablist" aria-label={`${row.name} view`} className="inline-flex rounded-lg bg-fg/[0.05] p-0.5">
+                {(
+                  [
+                    { id: "screen", label: "Screen", icon: IconMonitor },
+                    { id: "output", label: "Output", icon: IconTerminal },
+                    { id: "both", label: "Both", icon: null },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => {
+                  const active = pane === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setPane(id)}
+                      className={cx(
+                        "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium",
+                        active ? "bg-overlay text-fg shadow-sheet outline -outline-offset-1 outline-line" : "text-muted hover:text-fg",
+                      )}
+                    >
+                      {Icon ? <Icon size={13} className={active ? "text-fg" : "text-faint"} /> : null}
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-xs text-faint">
+                {run!.desktop!.taken_over ? "Interactive mouse & keyboard enabled" : "View-only — click Take control to test interactively"}
+              </span>
+            </div>
+          ) : null}
+          {hasScreen && (pane === "screen" || pane === "both") ? (
+            <AppScreen runId={run!.id} command={row.name} desktop={run!.desktop!} offline={offline} />
+          ) : null}
+          {!hasScreen || pane === "output" || pane === "both" ? (
+            <RunOutput run={run} line={line} cwd={run?.cwd ?? command?.cwd} />
+          ) : null}
           {run?.started_by ? (
             <p className="flex items-center gap-1.5 text-xs text-faint">
               <IconChat size={14} />
@@ -466,13 +552,36 @@ function RunState({ run, now }: { run: AppRun | null; now: number }) {
   );
 }
 
-/** Under the command: its page and ports while it runs, why it ended when it did badly, ports something left running. */
-function RunDetails({ run, command, branch, ctx, offline }: { run: AppRun; command: AppCommand | null; branch: string; ctx: PortContext; offline: boolean }) {
+/** Under the command: its screen, page and ports while it runs, why it ended when it did badly, ports something left running. */
+function RunDetails({
+  run,
+  command,
+  branch,
+  ctx,
+  offline,
+  onOpenScreen,
+}: {
+  run: AppRun;
+  command: AppCommand | null;
+  branch: string;
+  ctx: PortContext;
+  offline: boolean;
+  onOpenScreen: () => void;
+}) {
   const open = run.ports?.open ?? [];
   const main = mainPort(run, command);
   const over = runOver(run.state);
   const pad = "-mt-1 pb-2.5 pl-[3.375rem]";
-  if (!open.length) {
+  const screenWin = run.desktop ? appScreenWindow(run.desktop) : null;
+  const showScreen = Boolean(!over && run.desktop);
+  if (!open.length && !showScreen) {
+    if (run.gui && !over)
+      return (
+        <p className={cx(pad, "flex items-center gap-1.5 text-xs text-faint")}>
+          <IconMonitor size={14} />
+          Starting Sway screen…
+        </p>
+      );
     if (run.ports && !over)
       return (
         <p className={cx(pad, "flex items-center gap-1.5 text-xs text-faint tabular-nums")}>
@@ -485,6 +594,19 @@ function RunDetails({ run, command, branch, ctx, offline }: { run: AppRun; comma
   }
   return (
     <div className={cx(pad, "flex flex-wrap items-center gap-x-4 gap-y-1.5")}>
+      {showScreen ? (
+        <button
+          type="button"
+          onClick={onOpenScreen}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 -ml-2 text-sm font-medium text-fg hover:bg-fg/[0.05] pointer-coarse:h-10"
+        >
+          <IconMonitor size={15} />
+          <span className="underline underline-offset-2">Open screen</span>
+          <span className="max-w-56 truncate font-normal text-muted">
+            {screenWin ?? `${run.desktop!.width}×${run.desktop!.height}`}
+          </span>
+        </button>
+      ) : null}
       {main?.web && !offline && !over ? (
         <a
           href={portUrl({ branch }, main.port, ctx)}

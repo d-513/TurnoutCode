@@ -78,6 +78,8 @@
 //! | DELETE | `/apps/runs/{run_id}`                  | –                    | – (204; stops it first, then forgets it) |
 //! | GET    | `/apps/runs/{run_id}/output`           | –                    | `AppOutput` (the end of what it wrote) |
 //! | POST   | `/apps/runs/{run_id}/ports/{port}/stop` | –                   | `AppRun` (what listens there) |
+//! | GET    | `/apps/runs/{run_id}/screen`           | `?token`             | WS (`binary`): RFB of a GUI run's Sway screen, for noVNC |
+//! | POST   | `/apps/runs/{run_id}/desktop/take`     | `DesktopTakeRequest` | `DesktopState` (interactive control or window focus of a GUI run's screen) |
 //! | GET    | `/projects/{project_id}/terminals`     | `?branch`            | `BranchTerminals` (its terminals, the node that has it) |
 //! | POST   | `/projects/{project_id}/terminals`     | `OpenTerminalRequest` | `Terminal` (409 `branch_elsewhere`: it is on another node and `move_branch` is not set) |
 //! | DELETE | `/terminals/{terminal_id}`             | –                    | – (204; ends its shell and what it started) |
@@ -205,6 +207,10 @@ pub mod routes {
     /// `GET`: the end of the run's output ([`crate::apps::AppOutput`]).
     pub const APP_RUN_OUTPUT: &str = "/apps/runs/{run_id}/output";
     pub const APP_RUN_PORT_STOP: &str = "/apps/runs/{run_id}/ports/{port}/stop";
+    /// WebSocket (subprotocol `binary`): RFB of a GUI app run's Sway screen, for noVNC.
+    pub const APP_RUN_SCREEN: &str = "/apps/runs/{run_id}/screen";
+    /// `POST` [`crate::desktop::DesktopTakeRequest`]: take a GUI run's screen over or give it back.
+    pub const APP_RUN_DESKTOP_TAKE: &str = "/apps/runs/{run_id}/desktop/take";
     /// `GET` `?branch=` ([`crate::terminals::BranchTerminals`]); `POST`
     /// [`crate::terminals::OpenTerminalRequest`]: open one.
     pub const PROJECT_TERMINALS: &str = "/projects/{project_id}/terminals";

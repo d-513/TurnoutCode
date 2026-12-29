@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
 import type { AppRun, BranchApps, Node } from "../bindings";
-import { branchSummary, commandRows, defaultNode, errorLine, lastLines, mainPort, mergeOutput, OUTPUT_CAP, runFailed, runMark, runnableNodes, runWhen, runWords } from "./apps";
+import {
+  appGuiResolution,
+  appScreenFacts,
+  appScreenWindow,
+  branchSummary,
+  commandRows,
+  defaultNode,
+  errorLine,
+  lastLines,
+  mainPort,
+  mergeOutput,
+  OUTPUT_CAP,
+  runFailed,
+  runMark,
+  runnableNodes,
+  runWhen,
+  runWords,
+} from "./apps";
 
 const run = (over: Partial<AppRun> = {}): AppRun => ({
   id: "r1",
@@ -138,5 +155,31 @@ describe("how a command's state reads", () => {
     expect(errorLine("no failures")).toBe(false);
     expect(errorLine("12:04:11 [vite] hmr update /src/App.tsx")).toBe(false);
     expect(errorLine("src/errorsPage.tsx")).toBe(false);
+  });
+});
+
+describe("GUI app screen helpers", () => {
+  it("formats facts, active window, and resolution", () => {
+    const empty = { width: 1280, height: 800, scale: 1, windows: [], taken_over: false };
+    expect(appScreenFacts(empty)).toBe("1280×800, 0 windows");
+    expect(appScreenWindow(empty)).toBeNull();
+
+    const active = {
+      width: 1600,
+      height: 900,
+      scale: 2,
+      windows: [
+        { id: 1, app: "term", title: "Shell", focused: false },
+        { id: 2, app: "demo", title: "Demo App", focused: true },
+      ],
+      taken_over: true,
+    };
+    expect(appScreenFacts(active)).toBe("1600×900 at 2×, 2 windows, interactive");
+    expect(appScreenWindow(active)).toBe("Demo App");
+
+    expect(appGuiResolution({ gui: false }, null)).toBeNull();
+    expect(appGuiResolution({ gui: true, width: null, height: null }, null)).toBe("1280×800");
+    expect(appGuiResolution({ gui: true, width: 1024, height: 640 }, null)).toBe("1024×640");
+    expect(appGuiResolution({ gui: true, width: 1024, height: 640 }, { gui: true, desktop: active })).toBe("1600×900");
   });
 });

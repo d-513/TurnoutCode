@@ -186,6 +186,28 @@ pub fn app_env(p: &Paths) -> Vec<(String, String)> {
     .collect()
 }
 
+/// Variables for a standalone GUI application launched in a headless Sway screen (`gui = true`
+/// in `.turnout.toml`). Unlike [`app_env`] (which keeps the host `DBUS_SESSION_BUS_ADDRESS` and
+/// `XDG_RUNTIME_DIR` so coding agents can reach host keyrings), a GUI app gets the screen's own
+/// `XDG_RUNTIME_DIR`, relative `WAYLAND_DISPLAY`, private `DBUS_SESSION_BUS_ADDRESS`, Xwayland
+/// `DISPLAY`, and software-rendering hints so Electron, Tauri/WebKitGTK, GTK, Qt, browsers, and
+/// SDL apps all open cleanly inside the isolated Sway screen.
+pub fn gui_app_env(p: &Paths, display: Option<&str>) -> Vec<(String, String)> {
+    let mut env = app_env(p);
+    if let Some((_, v)) = env.iter_mut().find(|(k, _)| k == "WAYLAND_DISPLAY") {
+        *v = "wayland-1".to_owned();
+    }
+    env.push(("XDG_RUNTIME_DIR".into(), p.rt.display().to_string()));
+    env.push(("XDG_SESSION_TYPE".into(), "wayland".into()));
+    env.push(("DBUS_SESSION_BUS_ADDRESS".into(), p.bus_address()));
+    env.push(("SDL_VIDEODRIVER".into(), "wayland,x11".into()));
+    env.push(("WEBKIT_DISABLE_DMABUF_RENDERER".into(), "1".into()));
+    if let Some(d) = display {
+        env.push(("DISPLAY".into(), d.to_owned()));
+    }
+    env
+}
+
 /// sway's configuration: one headless output of `width`×`height` at `scale`, windows floating
 /// and centred with clean ink-on-paper titlebars, a lightweight top status bar (`swaybar`), no
 /// wallpaper program, and **no key bindings**: every key the agent or user sends reaches the app.
@@ -373,6 +395,17 @@ mod tests {
         assert_eq!(get("DBUS_SESSION_BUS_ADDRESS"), None);
         assert_eq!(get("GSK_RENDERER"), Some("cairo"));
         assert_eq!(get("DISPLAY"), None);
+
+        let gui = gui_app_env(&p, Some(":3"));
+        let g = |k: &str| gui.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(g("WAYLAND_DISPLAY"), Some("wayland-1"));
+        assert_eq!(g("XDG_RUNTIME_DIR"), Some("/rt"));
+        assert_eq!(g("XDG_SESSION_TYPE"), Some("wayland"));
+        assert_eq!(g("DBUS_SESSION_BUS_ADDRESS"), Some("unix:path=/rt/bus"));
+        assert_eq!(g("AT_SPI_BUS_ADDRESS"), Some("unix:path=/rt/bus"));
+        assert_eq!(g("DISPLAY"), Some(":3"));
+        assert_eq!(g("WEBKIT_DISABLE_DMABUF_RENDERER"), Some("1"));
+        assert_eq!(g("SDL_VIDEODRIVER"), Some("wayland,x11"));
     }
 
     #[test]

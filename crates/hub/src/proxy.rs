@@ -47,7 +47,7 @@ use turnout_protocol::{
     api::routes,
     browser::{BrowserIn, BrowserOut, BrowserState, BrowserViewMsg},
     framing,
-    ids::{BlockId, NodeId, ProjectId, TerminalId, UserId},
+    ids::{BlockId, NodeId, ProjectId, RunId, TerminalId, UserId},
     lsp::{self, LspServer},
     rpc::{HubRequest, Json, StreamHeader},
 };
@@ -60,6 +60,7 @@ pub fn api_routes() -> Router<AppState> {
     Router::new()
         .route(routes::TERMINAL_PTY, get(pty_ws))
         .route(routes::BLOCK_VNC, get(vnc_ws))
+        .route(routes::APP_RUN_SCREEN, get(app_screen_ws))
         .route(routes::BLOCK_TCP, get(tcp_ws))
         .route(routes::BLOCK_BROWSER, get(browser_ws))
         .route(routes::PROJECT_LSP, get(lsp_ws))
@@ -297,6 +298,37 @@ async fn vnc_bridge(
         _ = up => {}
         _ = down => {}
     }
+}
+
+async fn app_screen_ws(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(run_id): Path<RunId>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let run = state
+        .apps
+        .get(run_id)
+        .ok_or_else(|| ApiErr::NotFound(format!("run {run_id}")))?;
+    if !db::projects::is_owned(&state.db, run.project_id, auth.user_id).await? {
+        return Err(ApiErr::NotFound(format!("run {run_id}")));
+    }
+    if run.desktop.is_none() {
+        return Err(ApiErr::NotFound("this run has no screen".into()));
+    }
+    let (send, recv) = open(
+        &state,
+        run.node_id,
+        StreamHeader::Vnc {
+            block_id: run_id.owner(),
+        },
+    )
+    .await?;
+    Ok(ws
+        .protocols(["binary"])
+        .write_buffer_size(256 * 1024)
+        .max_write_buffer_size(2 * 1024 * 1024)
+        .on_upgrade(move |socket| vnc_bridge(socket, send, recv)))
 }
 
 /// The user watches a chat's browser: JPEG frames down as binary messages, `BrowserViewMsg` as

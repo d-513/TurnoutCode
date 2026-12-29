@@ -9,6 +9,7 @@
 
 use crate::{
     config::{AppCommand, CommandKind},
+    desktop::DesktopState,
     ids::{BlockId, NodeId, RunId},
     model::BlockStatus,
     ports::ChatPorts,
@@ -72,6 +73,13 @@ pub struct AppRun {
     /// UTF-16 units of output so far (`GET /apps/runs/{id}/output` has the end of it). The Hub's.
     #[specta(type = specta_typescript::Number)]
     pub output_len: u64,
+    /// Launched inside an isolated headless Sway virtual screen (`gui = true` in `.turnout.toml`).
+    #[serde(default)]
+    pub gui: bool,
+    /// Live virtual screen state while this GUI run's Sway session is active (filled in by the Hub
+    /// from `DaemonEvent::Desktop` of [`RunId::owner`], just like `ports`).
+    #[serde(default)]
+    pub desktop: Option<DesktopState>,
 }
 
 /// A run's output: the end of what it wrote, stdout and stderr together without terminal escapes.

@@ -18,6 +18,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 use turnout_protocol::{
     apps::{AppOutput, AppRun, ProjectApps, StartAppRequest},
+    desktop::{DesktopState, DesktopTakeRequest},
     ids::{ProjectId, RunId, UserId},
 };
 
@@ -139,4 +140,18 @@ pub async fn stop_port(
 ) -> ApiResult<Json<AppRun>> {
     let id = require_owned_run(&state, auth.user_id, run_id(&id)?).await?;
     Ok(Json(sched.stop_app_port(id, port).await?))
+}
+
+pub async fn take_desktop(
+    State(state): State<AppState>,
+    Extension(sched): Extension<Arc<Scheduler>>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    req: Result<Json<DesktopTakeRequest>, JsonRejection>,
+) -> ApiResult<Json<DesktopState>> {
+    let id = require_owned_run(&state, auth.user_id, run_id(&id)?).await?;
+    let req = body(req)?;
+    Ok(Json(
+        sched.take_app_desktop(id, req.taken, req.focus).await?,
+    ))
 }

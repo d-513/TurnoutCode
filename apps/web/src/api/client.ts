@@ -443,6 +443,8 @@ export const api = {
   forgetApp: (run: RunId) => request<void>("DELETE", `/apps/runs/${enc(run)}`),
   appOutput: (run: RunId) => request<AppOutput>("GET", `/apps/runs/${enc(run)}/output`),
   stopAppPort: (run: RunId, port: number) => request<AppRun>("POST", `/apps/runs/${enc(run)}/ports/${port}/stop`, {}),
+  /** Take a GUI app run's Sway screen over for interactive mouse/keyboard testing, or give it back. */
+  takeAppDesktop: (run: RunId, req: DesktopTakeRequest) => request<DesktopState>("POST", `/apps/runs/${enc(run)}/desktop/take`, req),
   /** A branch's terminals and the node that has it. */
   branchTerminals: (id: ProjectId, branch: string) => request<BranchTerminals>("GET", `/projects/${enc(id)}/terminals${query({ branch })}`),
   /** A shell on the branch's folder on its node (409 `branch_elsewhere`: another node, without `move_branch`). */

@@ -17,6 +17,7 @@ use turnout_protocol::{
     api::{CodeQuery, CodeVersion},
     apps::{AppChat, AppOutput, AppRun, BranchApps, ProjectApps, Ring},
     config::{AppCommand, REPO_CONFIG_FILE, RepoConfig},
+    desktop::DesktopState,
     ids::{BlockId, NodeId, ProjectId, RunId},
     model::{BlockStatus, NodeStatus},
     ports::ChatPorts,
@@ -65,6 +66,7 @@ impl Apps {
             Some(e) => {
                 // What the node doesn't say is the Hub's.
                 run.ports = e.run.ports.clone();
+                run.desktop = e.run.desktop.clone();
                 run.output_len = e.ring.end();
                 if e.run != run {
                     e.run = run.clone();
@@ -92,6 +94,7 @@ impl Apps {
             }
         }
         run.ports = None;
+        run.desktop = None;
         run.output_len = 0;
         all.insert(
             run.id,
@@ -129,6 +132,24 @@ impl Apps {
             .filter(|e| e.node == node)?;
         (e.run.ports != ports).then(|| {
             e.run.ports = ports;
+            e.run.clone()
+        })
+    }
+
+    /// The node reported the virtual screen of a GUI run's owner id ([`RunId::owner`]). `Some`:
+    /// the run, if its desktop state changed.
+    pub fn set_desktop(
+        &self,
+        node: NodeId,
+        owner: BlockId,
+        desktop: Option<DesktopState>,
+    ) -> Option<AppRun> {
+        let mut all = self.0.lock().unwrap();
+        let e = all
+            .get_mut(&RunId::from(owner))
+            .filter(|e| e.node == node)?;
+        (e.run.desktop != desktop).then(|| {
+            e.run.desktop = desktop;
             e.run.clone()
         })
     }
@@ -434,6 +455,8 @@ mod tests {
             started_by: None,
             ports: None,
             output_len: 0,
+            gui: false,
+            desktop: None,
         }
     }
 
@@ -535,5 +558,47 @@ mod tests {
             assert!(apps.upsert(n, run(p, "b", &format!("c{i}"))).run.is_some());
         }
         assert!(apps.upsert(n, run(p, "b", "one-more")).run.is_none());
+    }
+
+    #[test]
+    fn a_gui_runs_desktop_is_scoped_to_its_node_and_preserved_across_updates() {
+        let (apps, p, n1, n2) = (
+            Apps::default(),
+            ProjectId::new(),
+            NodeId::new(),
+            NodeId::new(),
+        );
+        let mut r = run(p, "main", "desktop");
+        r.gui = true;
+        apps.upsert(n1, r.clone());
+        let d = DesktopState {
+            width: 1280,
+            height: 800,
+            scale: 1,
+            windows: vec![],
+            taken_over: false,
+        };
+        // Another node cannot attach or clear a screen on n1's run.
+        assert!(
+            apps.set_desktop(n2, r.id.owner(), Some(d.clone()))
+                .is_none()
+        );
+        let updated = apps
+            .set_desktop(n1, r.id.owner(), Some(d.clone()))
+            .expect("sets desktop");
+        assert_eq!(updated.desktop.as_ref(), Some(&d));
+        assert!(
+            apps.set_desktop(n1, r.id.owner(), Some(d.clone()))
+                .is_none(),
+            "unchanged state returns None"
+        );
+        // Upserts from the node preserve the Hub's desktop state.
+        let mut r2 = r.clone();
+        r2.reason = Some("still running".into());
+        let preserved = apps.upsert(n1, r2).run.unwrap();
+        assert_eq!(preserved.desktop.as_ref(), Some(&d));
+        // Clearing on close removes it.
+        let cleared = apps.set_desktop(n1, r.id.owner(), None).unwrap();
+        assert!(cleared.desktop.is_none());
     }
 }
