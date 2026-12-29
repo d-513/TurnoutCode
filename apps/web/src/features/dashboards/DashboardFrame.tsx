@@ -4,7 +4,7 @@
 // What the page has in it (a form half filled in, where it was scrolled) lives only there, so the frame is loaded again
 // only when the dashboard's files change, when asked, and, shortly before its address runs out, if nobody has touched it.
 // The Hub going away or coming back leaves it alone.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dashboard, ProjectId } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { hubUrl, onThisComputer, useHubLink } from "../../api/hub";
@@ -113,7 +113,9 @@ export function DashboardFrame({ dashboard: d, reload, onKept }: { dashboard: Da
       bridge.reset();
     };
   }, [bridge]);
-  useEffect(() => bridge.reset(), [bridge, at?.n]);
+  // Reset synchronously on commit so a fast iframe (or MutationObserver in tests) cannot deliver
+  // `ready` before a passive effect clears it back to false.
+  useLayoutEffect(() => bridge.reset(), [bridge, at?.n]);
 
   useEffect(() => bridge.link(), [bridge, offline]);
   const dark = useMedia("(prefers-color-scheme: dark)");

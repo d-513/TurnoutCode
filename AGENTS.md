@@ -57,6 +57,7 @@ Versions are pinned in the root `Cargo.toml` `[workspace.dependencies]`.
 | Git / CAS | system `git` via `tokio::process`, `blake3`, `notify` |
 | HTTP clients | `reqwest` 0.13 with `rustls-no-provider`: always make clients with `tls::http()` (hub, daemon), or reqwest panics |
 | PTY | `portable-pty` 0.9 |
+| TUI | `ratatui` 0.29 + `crossterm` 0.28 (`crates/cli`, inside `turnout` binary) |
 | Dashboards' JS | `rquickjs` 0.15 without default features (Hub only) |
 | Desktop | Tauri **v2** (crates.io latest is a v3 alpha: don't upgrade) |
 | Web | React 19, TypeScript 7, Vite 8, Tailwind 4, `@xterm/xterm` 6, vitest, pnpm 11 |
@@ -77,16 +78,16 @@ crates/
   cas/        BlobStore (<root>/<hex[0..2]>/<hex>), walker (git status -z), snapshot, hydrate, unfinished (merges in progress)
   codegraph/  native Rust Code Graph engine: tree-sitter (11 langs), SCIP wire/JSON decoder, content-addressed per-project SQLite+FTS5 store, resolution, dirty overlay, query engine (§5.22)
   hub/        src/{api,db,scheduler}/ = HTTP handlers / queries / rules; transport/ (iroh), git/ (mirrors), forge/ (git hosts),
-              sandboxes/, plus one file per topic (branches, code, codegraph, edit, gc, live, ports, browser, proxy, voice, artifacts, credentials, …)
+              sandboxes/, mcp/ (Streamable HTTP MCP server), oauth.rs (OAuth 2.1), plus one file per topic (branches, code, codegraph, edit, gc, live, ports, browser, proxy, usage, voice, artifacts, credentials, …)
   hub-tests/  the Hub's integration tests: ONE binary, tests/hub/main.rs + <topic>_tests.rs modules; real/mod.rs = real Hub + nodes
-  daemon/     src/ (config, hub_client, link, ipc, local_cache, local_view, enroll, child_env, agent_config, …),
+  daemon/     src/ (config, hub_client, link, ipc, local_cache, local_view, enroll, child_env, agent_config, usage, …),
               runner/ (everything a chat needs: acp, stream, cas_sync, workspace, tools, ports/, browser/, desktop/, netns/, …), executor/
-  cli/        bin `turnout`
+  cli/        bin `turnout` (CLI + interactive TUI in `src/tui/`, launched via `turnout` on TTY or `turnout tui`)
   desktop/    Tauri v2 app; bundles apps/web/dist
 apps/web/src/
   api/        client.ts (the one place deciding where an answer comes from), hub.ts, ws.ts, offline.ts, snapshot.ts
   components/ Layout (shell, sidebar, top bar, place row), PageBranch, Palette, ui.tsx (primitives), form/ (all inputs), status.tsx, Popover, WindowChrome, …
-  features/   auth, projects, graph (timeline), blocks (chat), code, codegraph, terminal (shells on a branch), artifacts, dashboards, apps (a branch's App place), commit, commands, tasks, nodes, settings, voice
+  features/   auth (incl. OAuthAuthorize), projects, graph (timeline), blocks (chat), code, codegraph, terminal (shells on a branch), artifacts, dashboards, apps (a branch's App place + AppScreen), commit, commands, tasks, nodes, settings, usage, voice
   lib/        pure, tested logic: places, sidebar, palette, graph/, timeline, steps, tasks, family, plans, tools, ports, sync, format, pixels, tauri, …
   store/      app.ts, reducer.ts, chats.ts, settled.ts, remembered.ts (where you were per branch), recent.ts (palette)
 ```
@@ -125,7 +126,7 @@ Always through `just` (`just` or `just help`).
   `nix/packages.nix` updated (build once, copy the hash from the error). Flakes only see tracked files: `git add -N` new ones first.
   `Containerfile` = multi-stage Hub (`--target hub`, default) and Node (`--target node`) images (non-root uid 10001, tini, `/var/lib/turnout`); `compose.yaml` runs Hub (+ optional Node with socket passthrough).
   CI: `.github/workflows/container.yml` builds both `turnout-hub` and `turnout-node` with podman (amd64 + arm64), smoke-tests both, and pushes `ghcr.io/<owner>/{turnout-hub,turnout-node}` from `main`.
-  **Rolling releases & macOS Homebrew Cask:** `.github/workflows/release.yml` publishes one unified rolling GitHub Release (`rolling-<version>`, keeping last 10) from `main` with macOS Apple Silicon `Turnout Code.app` + `.dmg` (`packaging/macos/bundle.sh`, `otool -L` Apple-only check, optional Developer ID signing + notarization), Linux `amd64`/`arm64` standalone `turnoutd` + `turnout` CLI + `turnout-hub` tarballs, `SHA256SUMS.txt`, and updates `Casks/turnout-code.rb` (`packaging/macos/render-cask.sh`) in `HOMEBREW_TAP_REPO` when `HOMEBREW_TAP_TOKEN` is set. `crates/desktop/src/shell_env.rs` hydrates macOS GUI `PATH` from the login shell at startup.
+  **Rolling releases & macOS Homebrew Cask:** `.github/workflows/release.yml` publishes one unified rolling GitHub Release (`rolling-<version>`, keeping last 10) from `main` with macOS Apple Silicon `Turnout Code.app` + `.dmg` (bundling `turnout` CLI+TUI exposed via Cask `binary` stanza, `packaging/macos/bundle.sh`, `otool -L` Apple-only check, optional Developer ID signing + notarization), standalone `turnout-darwin-arm64` binary, Linux `amd64`/`arm64` standalone `turnoutd` + `turnout` CLI+TUI + `turnout-hub` tarballs, `SHA256SUMS.txt`, and updates `Casks/turnout-code.rb` (`packaging/macos/render-cask.sh`) in `HOMEBREW_TAP_REPO` when `HOMEBREW_TAP_TOKEN` is set. `nixosModules.desktop` and `homeManagerModules.desktop` also install `turnout` by default (`cli = true`). `crates/desktop/src/shell_env.rs` hydrates macOS GUI `PATH` from the login shell at startup.
 * Smoke test: `just dev-hub`, then `curl localhost:7878/api/v1/health` or `just cli status`.
 * Dev state lives in `.dev/` (gitignored): `hub/{hub.db,hub.key,hub.endpoint,hub.addrs,repos/,vault/}`, `daemon/` (`TURNOUT_HOME`), `code/` (`TURNOUT_CODE_ROOT`).
 * Tools come from the host (Nix). Missing one: `nix shell nixpkgs#<pkg>`; never install globally. `cargo tauri` is not installed.
@@ -160,15 +161,15 @@ Always through `just` (`just` or `just help`).
 |---|---|
 | `ids` | UUIDv7 newtypes `ProjectId, NodeId, BlockId, SessionEventId, HarnessProfileId, OpId, UserId, UserTokenId` (serde = UUID string) |
 | `model` | enums stored as snake_case TEXT (`as_str()` / `FromStr`) and the row structs (`Project, Node, Block, SessionEvent + SessionPayload, …`). Every `*_at` is Unix **ms** (`now_ms()`) |
-| `api` | `API_PREFIX=/api/v1`, `routes::*` (axum `{param}` syntax), all DTOs, `ApiError` + `error_codes`. **The route table is the module doc of `api.rs`** |
-| `events` | `ServerEvent`: WS JSON tagged by `type` |
-| `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`; `Vnc` = RFB of a chat's screen, relayed by the daemon, §5.19); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
+| `api` | `API_PREFIX=/api/v1`, `routes::*` (axum `{param}` syntax), all DTOs (incl. `CommitCi`/`CommitCiCheck`/`CommitCiState`, `GraphCommit.ci`), `ApiError` + `error_codes`. **The route table is the module doc of `api.rs`** |
+| `events` | `ServerEvent`: WS JSON tagged by `type` (incl. `CommitCiUpdated`) |
+| `rpc` | iroh ALPN `turnout/rpc/1`; each bi-stream starts with a `StreamHeader` (`Control, Git, BlobPut, BlobGet, Pty, Vnc, Tcp, Browser, Forward, Lsp`; `Vnc` = RFB of a chat's or GUI app's screen, relayed by the daemon, §5.19); control = `Hello/Welcome`, `DaemonEvent`, `DaemonRequest`/`HubResponse`, `HubRequest`/`DaemonResponse` (incl. `GetHarnessUsage`/`HarnessUsage`) with `req_id`, `StartBlockSpec`, `rpc_error_codes` (`stale_epoch`, `unfinished`, …). `Json<T>` wraps serde_json-only types inside postcard |
 | `framing` | u32 BE length + postcard, max 16 MiB |
 | `cas` | `BlobHash` (`"blake3:<64hex>"`), `CasManifest` (`seq`, `base_commit`, `files`, `deleted`, `env_files`, `modes`, `unfinished`) |
-| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[capabilities] {browser, desktop}`, `[codegraph] {enabled, scip_enabled, exclude, max_file_bytes}`, `[sandbox]` + `[sandbox.{incus,oci,tart}]`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description}`, validated by `from_toml_str`) |
-| `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)`, `OpenPort`, `ChatPorts` |
+| `config` | `RepoConfig` = `.turnout.toml` (`setup_cmd`, `check_cmd`, `include_ignored`, `[env] {flake, packages, nixpkgs, nix}`, `[commit] {style = "conventional", prompt}`, `[capabilities] {browser, desktop}`, `[codegraph] {enabled, scip_enabled, exclude, max_file_bytes}`, `[sandbox]` + `[sandbox.{incus,oci,tart}]`, `[[commands]]` = `AppCommand {name, run, kind, cwd, env, port, node, description, gui, width, height}`, validated by `from_toml_str`) |
+| `ports` | per-chat port blocks (pool 20000–32759, `BLOCK_SIZE` 10), `block_env(start)` (injects ONLY `TURNOUT_PORT_RANGE_START` and `TURNOUT_PORT_RANGE_END`), `OpenPort`, `ChatPorts` |
 | `bg` | chat-scoped ad-hoc background commands (`BgCommand`, `BgStatus`, `BgOutputResponse`) |
-| others | `users`, `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
+| others | `users`, `oauth`, `usage`, `sync`, `link`, `agent_setup`, `artifacts`, `questions`, `media`, `commands`, `plans`, `tasks`, `agents`, `collab`, `credentials`, `sandboxes`, `browser`, `desktop`, `voice`, `lsp`, `commit_message`, `models`, `apps`, `terminals`: each topic's shared types, described below |
 
 **Changing a contract**: register new UI-facing types in `turnout_protocol::specta_types()`, run `just bindings`, commit `bindings.ts`
 in the same commit (only one agent at a time runs it). An `i64` exported to TS needs `#[specta(type = specta_typescript::Number)]`,
@@ -176,8 +177,8 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 
 ### 5.2 Hub
 
-* **State** (`state.rs`): `AppState { config, db, events: broadcast::Sender<ScopedEvent>, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore, branches, live, browsers, desktops, ports, bg, apps, terminals, dashboards, oidc, owners }`.
-  Every WS broadcast goes through `ScopedEvent` (`emit_to`, `emit_for_project`, `emit_for_block`, `emit_for_node`, `emit_global`, `disconnect_user`) so `/ws` delivers only events owned by `auth.user_id` (or global events) and immediately closes sockets on `DisconnectUser`.
+* **State** (`state.rs`): `AppState { config, db, events: broadcast::Sender<ScopedEvent>, nodes: NodeRegistry, repos: RepoStore, vault: BlobStore, branches, live, browsers, desktops, ports, bg, apps, terminals, dashboards, oidc, codegraph, commit_ci, usage, mcp, owners }`.
+  Every WS broadcast goes through `ScopedEvent` (`emit_to`, `emit_for_project`, `emit_for_block`, `emit_for_node`, `emit_global`, `disconnect_user`) so `/ws` (with 30 s server Ping keepalive, `ws.rs`) delivers only events owned by `auth.user_id` (or global events) and immediately closes sockets on `DisconnectUser`.
   Memory-only registries (`live`, `browsers`, `desktops`, `ports`, `bg`, sync states) accept reports only from the node that `owns_block` and forget a node when it disconnects.
 * **Multi-user & Auth** (`migrations/hub/0049_multi_user.sql`, `auth.rs`, `oidc.rs`, `db/users.rs`, `api/users.rs`):
   Users (`admin` | `user`) with Argon2id PHC password hashes (`crypto.rs`), revocable personal API tokens (`tu_…`), per-user sessions (`api_sessions.user_id`), and optional OIDC Authorization Code + PKCE (S256) with `ring`-verified JWKS (`RS256/384/512`, `ES256/384`, `EdDSA`), single-use TTL state + HttpOnly `turnout_oidc_state` cookie CSRF binding, `email_verified: true` guard, allowlists, and admin promotion.
@@ -185,11 +186,11 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
 * **Seams**: trait `DaemonHandler` (implemented by `scheduler::Scheduler`, called by `transport`); trait `scheduler::Dispatch` (prod
   `RegistryDispatch`, tests `MockDispatch`), reached from handlers via `Extension<Arc<Scheduler>>`; trait `forge::Forge` (git hosts).
   Placement only considers `online` nodes owned by the project's user; `NodeStatus::Draining` = connected, no new placements.
-* **Router** (`api::router_with`): public `/health`, `/auth/methods`, `/auth/login` (rate-limited, sets `Secure` behind HTTPS and `Domain` when Host sits on/under `preview_domain`), `/auth/oidc/start`, `/auth/oidc/callback`, `/guest/turnoutd`, `/artifacts/view/…`; everything else (incl. `/auth/logout`, `/auth/me`, `/auth/password`, `/auth/tokens`, `/users`, `/ws`, and the PTY/VNC/TCP/browser/LSP sockets of `proxy::api_routes()`) behind `auth::require_auth` (Bearer → `?token=` → `turnout_session` cookie). **`proxy::preview_routes()` owns the root fallback** (authenticated per-user previews — strips `turnout_session` before forwarding upstream and preserves `X-Forwarded-Proto` — else the SPA from `web_dist`, unknown `/api/v1/*` → 404).
+* **Router** (`api::router_with`): public `/health`, `/auth/methods`, `/auth/login` (rate-limited, sets `Secure` behind HTTPS and `Domain` when Host sits on/under `preview_domain`), `/auth/oidc/start`, `/auth/oidc/callback`, `/guest/turnoutd`, `/artifacts/view/…`, root `/.well-known/oauth-protected-resource[/*]`, `/.well-known/oauth-authorization-server`, `/api/v1/oauth/{register,authorize,token,revoke}`, and `/mcp` (Streamable HTTP MCP server with 42 user-scoped tools + OAuth 2.1 PKCE S256 / RFC 8707 / RFC 7591 / refresh rotation, `migrations/hub/0056_mcp_oauth.sql`, `oauth.rs`, `db/oauth.rs`, `mcp/{mod,tools}.rs`, mounted explicitly before `proxy::preview_routes()`); everything else (incl. `/auth/logout`, `/auth/me`, `/auth/password`, `/auth/tokens`, `/oauth/{authorize/info,authorize/decision,grants}`, `/usage` [60 s per-user cache, `usage.rs`, `api/usage.rs`, `daemon/src/usage.rs`], `/users`, `/ws`, and the PTY/VNC/TCP/browser/LSP sockets of `proxy::api_routes()`) behind `auth::require_auth` (Bearer → `?token=` → `turnout_session` cookie). **`proxy::preview_routes()` owns the root fallback** (authenticated per-user previews — strips `turnout_session` before forwarding upstream and preserves `X-Forwarded-Proto` — else the SPA from `web_dist`, unknown `/api/v1/*` → 404).
   Never add a second fallback in `api/mod.rs`. The Hub always allows the desktop app's origins (`api/mod.rs::DESKTOP_ORIGINS`).
 * `config.rs` = `HubConfig` (strict defaults < `hub.toml` < UI `hub_settings` < `TURNOUT_*` env < flags, §8; refuses placeholder `TURNOUT_SECRET_KEY` unless `TURNOUT_ALLOW_INSECURE_KEY=1`; skips `.env` when `TURNOUT_NO_DOTENV=1`; `allow_ui_config_edit = false` locks `PATCH /settings`); `settings.rs` = effective global config (`GET|PATCH /settings` → `HubSettings`, all global UI settings incl. `sandbox_default_*` also supported in `hub.toml` & env).
 * Shuts down gracefully on SIGINT/SIGTERM (HTTP drains ≤ 5 s, then iroh and the DB pool close). Runs as a system service on FHS `/var/lib/turnout`.
-* `POST /projects` takes a local path (`/abs/path`, `file://…`) as `origin_url` (must be a repo root; its HEAD is the default branch) and optional `default_use_browser` (`true`) / `default_use_desktop` (`false`, opt-in; migration `0051_project_capabilities.sql`).
+* `POST /projects` takes a local path (`/abs/path`, `file://…`) as `origin_url` (must be a repo root; its HEAD is the default branch) and optional `default_use_browser` (`true`) / `default_desktop_mode` (`off` | `isolated` | `host`, default `off`; migrations `0051_project_capabilities.sql`, `0054_desktop_cua_mode.sql`).
   `PATCH /projects/{id}` renames, changes origin, and updates default capabilities. Delete is refused while a chat runs; it doesn't delete folders on nodes.
 * Bare mirrors are never unborn (`RepoStore::ensure_initial_commit`).
 
@@ -285,7 +286,7 @@ in the same commit (only one agent at a time runs it). An `i64` exported to TS n
   reads GNOME's settings, so KDE's `gtk-3.0/settings.ini` is applied and watched. Test window looks on Wayland, not only Xvfb.
 * Scale (`scale.rs`): KDE Wayland with a fractional Xwayland scale → GTK on X11 and the page zoomed by scale ÷ GTK scale. WebKitGTK
   already zooms by `gtk-xft-dpi`/96, so `set_zoom` gets only the rest.
-* Microphone: `PermissionKind::Microphone` + WebKitGTK MediaStream (`set_up_webkit`, which also turns off WebKit's smooth scrolling: a wheel step moves at once, like GTK apps); macOS `Info.plist`.
+* Microphone: `PermissionKind::Microphone` + WebKitGTK MediaStream (`set_up_webkit`, which keeps WebKit smooth scrolling enabled: `set_enable_smooth_scrolling(true)`); macOS `Info.plist`.
 
 ### 5.5 Sync: folders ↔ Hub
 
@@ -513,8 +514,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
 ### 5.11 Ports, networks, previews
 
 * **Port blocks** (daemon `runner/ports/`, `runner/procs.rs`): every chat has its own block of 10 ports (`Ports::acquire` in
-  `start_block`; reuse its old one if free, else the one let go of longest ago, `choose`). `Ports::env` sets `PORT`, `API_PORT`,
-  `DB_PORT`, … + `TURNOUT_CHAT_ID`. Chats on one branch share the folder, not the ports. Runs (§5.18) and terminals
+  `start_block`; reuse its old one if free, else the one let go of longest ago, `choose`). `Ports::env` sets ONLY `TURNOUT_PORT_RANGE_START` and `TURNOUT_PORT_RANGE_END` + `TURNOUT_CHAT_ID` (no `PORT`, `API_PORT`, `DB_PORT`, or `TURNOUT_PORT_OFFSET`). Chats on one branch share the folder, not the ports. Runs (§5.18) and terminals
   (§5.20) are owners too, each with its own block.
 * **Processes**: every process of a chat gets its command line from `procs::launch` (where the chat's own network joins) and runs in
   its own process group. `Ports::leave` stops them.
@@ -525,7 +525,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
   gate for tunnels**: `/blocks/{id}/tcp/{port}` and previews reach only a reported open port or one inside the chat's block.
 * **Previews** (`proxy.rs::resolve_preview`): `<port>-<branch>.<project>.<domain>` → that port; `<branch>.<project>.<domain>` → lowest open
   web port of the branch's chats. Always also `.localhost:<hub port>`. WebSockets pass through; nothing listening → a retrying page.
-* Chat facts in the top bar (`blocks/ChatPorts.tsx`): "Ports" is shown whenever the chat has a block (`:20010–20019` when nothing listens); its panel lists the block, `PORT`/`API_PORT`/… and what listens.
+* Chat facts in the top bar (`blocks/ChatPorts.tsx`): "Ports" is shown whenever the chat has a block (`:20010–20019` when nothing listens); its panel lists the block, `TURNOUT_PORT_RANGE_START`/`TURNOUT_PORT_RANGE_END` and what listens.
 * CLI `turnout ports <chat>`, `turnout forward <chat> <port>`. Web `lib/ports.ts::portUrl` decides how a port opens (localhost when this
   app's daemon runs the chat, else the preview URL).
 * **A network per chat** (opt-in `isolate_network`, Linux; `runner/netns.rs`): bubblewrap user + network namespace held by a helper (this
@@ -591,7 +591,7 @@ files only to sandboxes. Instructions go with the session on computers, into the
 
 ### 5.15 Git hosts and origin
 
-`hub/src/forge/`: GitHub, GitLab, Gitea/Forgejo over reqwest; PR/MR + CI sync and actions (`api/projects.rs::pr_action`), `/git-hosts`.
+`hub/src/forge/`: GitHub, GitLab, Gitea/Forgejo over reqwest; PR/MR + commit-level CI sync (`migrations/hub/0055_commit_ci.sql`, `db/commit_ci.rs`, `AppState::commit_ci`, non-blocking `schedule_commit_ci` on `lane_commits` / forge sync emitting `ServerEvent::CommitCiUpdated` strictly to the project owner) and actions (`api/projects.rs::pr_action`), `/git-hosts`.
 * The Hub's own `git` talks to origin (`git/refs.rs::net`): host tokens over https, over ssh the Hub's key (`git/ssh.rs`,
   `<data_dir>/ssh/git_key`, `GET|PUT|DELETE /git-ssh-key`). Nodes fetch origin in their folders with their own keys.
 * A local-folder project's origin = the folder's branches + its remote's; the folder is only read, except by `push`.
@@ -661,8 +661,9 @@ files only to sandboxes. Instructions go with the session on computers, into the
   when idle, `FlushAndRelease` stops the old node's runs); no holder = request, else `app_nodes`, else the command's `node`, else any computer. Runs are not
   `active_count`. **A new way to occupy a branch goes through `Scheduler::in_the_way`; code that takes a branch from a node must stop its runs
   (`Apps::stop_branch`).**
-* Routes: `GET /projects/{id}/apps`, `POST …/apps/runs`, `DELETE|…/stop|restart|output|ports/{port}/stop` on `/apps/runs/{id}`. RPC: `HubRequest::{StartApp, StopApp}`,
-  `DaemonEvent::{App, AppOutput, AppGone}`. Preview: `resolve_preview` includes runs.
+* Routes: `GET /projects/{id}/apps`, `POST …/apps/runs`, `DELETE|…/stop|restart|output|ports/{port}/stop|screen|desktop/take` on `/apps/runs/{id}`. RPC: `HubRequest::{StartApp, StopApp, DesktopTake}`,
+  `DaemonEvent::{App, AppOutput, AppGone, Desktop}`. Preview: `resolve_preview` includes runs.
+* **Graphical commands (`gui = true`, `width`, `height`)**: launch inside an isolated headless Sway screen (`Desktops::get_or_start_app`, `close_when_idle: false`, `session::gui_app_env`, deterministic `close_now` on exit/stop/branch move; upfront 409 on non-Linux/unavailable nodes). Hub keeps `AppRun.desktop` off chat-keyed `AppState.desktops`, enforces per-user ownership on `GET /apps/runs/{id}/screen` (WS via `proxy.rs::vnc_bridge`) and `POST /apps/runs/{id}/desktop/take`. Web `features/apps/AppScreen.tsx` embeds live noVNC with Screen | Output | Both switcher, window focus, Take control, and PNG capture.
 * **Agents**: tools `apps`, `app_start`, `app_stop`, `app_logs` (own branch only); `Runner::may_start` refuses reviewers/Plan/Review and `Ask` chats; `Auto` and
   `Bypass` may start any command (they run commands with their shell anyway).
 * **Daemon restart**: a node never restarts a command. Each running one has a file `<state_dir>/apps/<run>` with its process group; at start
@@ -673,14 +674,12 @@ files only to sandboxes. Instructions go with the session on computers, into the
 
 ### 5.19 Computer use (a screen per chat)
 
-`docs/Computer_Use.md` (plan + as built + macOS research), contract `protocol/src/desktop.rs`, daemon `runner/desktop/` (`mod, session, keys, view` cross-platform; `linux, wl, sway, atspi, snapshot, tools` on Linux; `stub` on non-Linux), Hub `desktop.rs`, web `blocks/DesktopPanel.tsx` + `desktopView.ts` + `desktopCapture.ts`, `lib/capabilities.ts` + `blocks/Capabilities.tsx`.
-* **Opt-in by default**: `projects.default_use_browser = 1`, `projects.default_use_desktop = 0` (`0051_project_capabilities.sql`). New chats inherit from their project when `use_browser`/`use_desktop` are omitted (`None`); `PATCH /blocks/{id}` updates them live and sends `HubRequest::ConfigureBlock` to the holding or screen-reporting node (closing the screen immediately when turned off). When `use_desktop` is false, `desktop_*` tools are neither listed nor callable and `session::app_env` is not injected (while `child_env` still strips the user's real display variables).
-* **Linux screen** (`desktop/linux.rs`, `session.rs`): a headless sway (pixman, 1280×800, no key bindings, windows floating and centred with ink-on-paper titlebars `default_border normal 2` + `title_format "%title — %app_id"` and a lightweight top `swaybar` status bar reading `<rt>/bar_status`) per chat, started by the first `desktop_*` call, with its own D-Bus (minimal config, no service dirs; also the accessibility bus), `at-spi2-registryd`, Xwayland, `HOME` and `XDG_RUNTIME_DIR`; one process group (`ports.groups`), every program through `procs::command` with `TURNOUT_DESKTOP_OF=<chat>`. ≤ 4 per node, idle close after 15 min without windows, closed on stop/move/fail/`desktop_close`; never restarted: leftovers are killed at daemon start (`stop_leftovers`).
-* **macOS** (`desktop/stub.rs`): macOS WindowServer enforces one cursor/focus/pasteboard per login session, so Turnout never hijacks the host desktop. Isolated virtual screens on macOS run inside Linux sandboxes (Podman/Docker/Incus); full macOS VMs are provided via the built-in **Tart** sandbox provider (`executor/tart.rs`, §5.13). `LocalSettings.desktop` (`DesktopStatusInfo`) reports backend status honestly in Settings → This computer (`local.desktop`).
-* **Environment**: `child_env::chat_private_names` strips `DISPLAY`, `WAYLAND_DISPLAY`, `AT_SPI_BUS_ADDRESS` and sway's socket from every chat process (screen or not: an agent's app must never open on the user's desktop). `DBUS_SESSION_BUS_ADDRESS` is kept so agents (`agy`, `copilot`) and host tools can reach the user's system keyring (`org.freedesktop.secrets`); Turnout's headless browser still removes it. `Runner::chat_env` adds `Desktops::env` only when `use_desktop` is true on a node with a Linux screen (`DISPLAY` once Xwayland runs).
-* **Agent's hands** (`wl.rs`): Wayland virtual pointer/keyboard (`keys.rs`) + `ext-image-copy-capture` + `ext-data-control` + sway IPC (`sway.rs`) + AT-SPI2 (`atspi.rs`/`snapshot.rs`). **Screen text starts with `HEADER`**.
-* **Tools** (`tools.rs`, listed lazily only when `use_desktop` is enabled AND the node has a Linux screen): screenshots are JPEG (≤ 1568 px, coordinates mapped back) and chat Media. While the user has taken over, actions wait ≤ 60 s.
-* **View** (`view.rs`): `StreamHeader::Vnc` → wayvnc on the screen's unix socket, filtered by `view::Filter` so Key/Pointer/ClientCutText pass only while taken over. `DaemonEvent::Desktop` → Hub `Desktops` (owning node only) → `ServerEvent::DesktopChanged`, `BlockDetail.desktop`; `POST /blocks/{id}/desktop/take {taken, focus?}` → `HubRequest::DesktopTake`. Web (`DesktopPanel.tsx` + `desktopCapture.ts`): forces a visible browser cursor (`crosshair` when open, `default` otherwise) in view-only mode (overriding noVNC's `cursor: none`) and enables `showDotCursor` when taken over; supports direct click-and-drag region screenshot capture (plus full-screen capture) in both `fit` and `actual` zoom modes with Copy PNG, Save PNG, and Attach to chat.
+`docs/Computer_Use.md`, contract `protocol/src/desktop.rs` (`DesktopMode::{Off, Isolated, Host}`), daemon `runner/desktop/` (`mod, session, keys, view, coords, host, tool_defs, rfb_server` cross-platform; `linux, wl, sway, atspi, snapshot, tools, host_linux` on Linux; `stub` on non-Linux; `host_macos, macos_keys` on macOS), Hub `desktop.rs` + `proxy.rs::vnc_bridge`, web `blocks/DesktopPanel.tsx` + `desktopView.ts` + `desktopCapture.ts`, `lib/capabilities.ts` + `blocks/Capabilities.tsx`.
+* **Mutually exclusive `DesktopMode` (`off` | `isolated` | `host`)**: `projects.default_use_browser = 1`, `projects.default_desktop_mode = 'off'` (`0051_project_capabilities.sql`, `0054_desktop_cua_mode.sql`). New chats inherit from their project when omitted; `PATCH /blocks/{id}` updates them live via `HubRequest::ConfigureBlock` (closing any prior screen immediately on mode switch). `RunnerCapabilities.{host_gui, host_gui_backend}` advertises host GUI readiness. Kill switch: `TURNOUT_HOST_DESKTOP=off`.
+* **Linux isolated screen** (`desktop/linux.rs`, `session.rs`): a headless sway (pixman, 1280×800, no key bindings, floating windows with ink-on-paper titlebars and top `swaybar` status bar) per chat, started by the first `desktop_*` call, with private D-Bus, `at-spi2-registryd`, Xwayland, `HOME` and `XDG_RUNTIME_DIR`; one process group (`ports.groups`), every program with `TURNOUT_DESKTOP_OF=<chat>`. ≤ 4 per node, idle close after 15 min without windows, closed on stop/move/fail/`desktop_close`; leftovers killed at daemon start (`stop_leftovers`).
+* **Host / user-session CUA (`DesktopMode::Host`)**: `host.rs` + `host_linux.rs` (Wayland `ext-image-copy-capture`/portal/grim/ydotool/xdotool/swaymsg/hyprctl/AT-SPI2) + `host_macos.rs`/`macos_keys.rs` (CoreGraphics `CGEvent` + Apple-Silicon-safe `CGEventCreateScrollWheelEvent2`, `/usr/sbin/screencapture`, JXA `AXUIElement`, real TCC `AXIsProcessTrusted`/`CGPreflightScreenCaptureAccess` detection, Retina `CoordTransform` in `coords.rs`). Single-chat ownership per node; `taken_over = true` acts as emergency pause blocking mutating input/clipboard writes while read-only inspection continues.
+* **Environment**: `child_env::chat_private_names` strips host display vars from every chat process. `Desktops::env(chat, mode)` returns `[]` for `Off`, isolated Sway paths for `Isolated`, and explicitly re-injects daemon session display vars only for `Host`.
+* **View & VNC perf** (`view.rs`, `rfb_server.rs`, `proxy.rs::vnc_bridge`): `wayvnc` runs at `--max-fps=60` with 128 KiB downlink buffer and `BytesMut` allocation-free uplink filter; `DesktopMode::Host` streams via pure-Rust embedded RFB 3.8 server (`rfb_server.rs`, Tight JPEG + 64×64 dirty-tile diffing); `proxy.rs::vnc_bridge` coalesces ready QUIC frames up to 128 KiB per WS frame. Web (`DesktopPanel.tsx`): persisted quality presets (`Balanced`/`Crisp`/`Fast`), rAF-throttled `useBox`, Host `Pause agent`/`Resume agent` emergency stop, visible view-only cursor, and click-and-drag region PNG screenshot capture.
 * **Programs** (`session.rs::find`): Linux checks `TURNOUT_DESKTOP_TOOLS` then `PATH` (`sway`, `swaybar`, `wayvnc`, `dbus-daemon`, `Xwayland`, `at-spi2-registryd`); `detect_gui` = available.
 * **Offline**: the screen and tools need no Hub (Media is kept and sent later); watching needs the Hub (`NEEDS_HUB`).
 
@@ -753,7 +752,7 @@ project's artifacts: `dashboard.toml`, `backend.js`, `web/`. **Everything in it 
 ### Offline
 
 * **Web**: `api/client.ts::through` is the **one** place that decides where an answer comes from. `api/hub.ts` knows where the Hub is and
-  whether it answers (`hubLink`; pings `/health` 3 s → 30 s; `onHubBack` → `store/app.ts::reloadAll`, no page reload). Every successful GET
+  whether it answers (`hubLink`; pings `/health` 3 s → 30 s + immediate wake re-probe; `onHubBack` → `store/app.ts::reloadAll`, no page reload); `api/ws.ts` hooks `online`, `visibilitychange`, and `pageshow` (`persisted`) to recover mobile/sleep sockets cleanly (see `docs/PWA_iOS_Audit.md`). Every successful GET
   is kept in IndexedDB `turnout-offline` (`api/snapshot.ts`). Offline, GETs go to `api/offline.ts`: on the desktop the daemon's `local_view`
   (folders win; Hub data laid over), else the copy; anything else fails with `offlineError`.
 * **Changes are never queued**: controls that need the Hub are disabled with `NEEDS_HUB`. Drafts are kept in localStorage.
@@ -809,13 +808,12 @@ Read [`DESIGN.md`](DESIGN.md) first. It is a loose guide: when the user asks for
   sidebar, palette). Each branch remembers its last place, chat and Code file (`remember`, localStorage
   `turnout.places.<project>`), so `enterBranch` / `placeHref` return you there; `prune` forgets deleted ones. There is no tab strip and
   no open/close state anywhere: don't add one.
-* **What stands beside a chat** (`?side=screen|browser`, `BlockView.tsx::PaneToggles` at the end of the place row via `PaneSlot`, after the
-  words "Beside the chat"; `SidePane.tsx::SidePaneFrame` + `PaneBar`): the agent's Screen or Browser (only while it has them), or a file
+* **What stands beside a chat** (`?side=screen|browser`, `BlockView.tsx::PaneToggles` at the end of the place row via `PaneSlot`, compact segmented Screen/Browser toggle group with no `"Beside the chat"` label; `SidePane.tsx::SidePaneFrame` + `PaneBar`): the agent's Screen or Browser (only while it has them), or a file
   (`?artifact=`). One at a time; toggling **replaces** the address (`replaceRoute`) so Back moves between places, not panes. The pane's bar:
   full size (`#/blocks/:id/screen|browser`) and close. Below `lg` (phones) it covers the page. Screen and Browser are never places of their
   own; their full view goes back beside the chat. Code, Terminal and App are places only, never beside a chat (the user's call, 2026-12-20).
 * **A chat's facts stay in the top bar.** `BlockView.tsx::ChatFacts` portals them into `HeaderSlot` (before `PageHeader`) and, on a phone,
-  into the row under the bar after the chat's title (`PhoneRowSlot`, `order-1`). The chat's node is `MoveControls.tsx::NodePicker` in the
+  into the row under the bar after the chat's title (`PhoneRowSlot`, `order-1`). Uncommitted changes + quick commit are unified into `features/commit/Commit.tsx::CommitWidget` (inline `CommitForm` popover + `"Inspect diff"` link, also used on the timeline). The chat's node is `MoveControls.tsx::NodePicker` in the
   message bar (`Composer`), name hidden below `@container/run` 20rem.
 * **Screen and browser are seen whole** (`DesktopPanel.tsx`, `BrowserPanel.tsx`, `fit.ts`): always in proportion ("Fit, 64%", never upscaled
   for the browser; noVNC's `scaleViewport` for the screen, in a box placed with `absolute inset-0`) or at their own size with scrolling
@@ -851,7 +849,7 @@ actions, needs-you, palette; a row under it with the chat's title and facts and 
 
 Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeline), `…/new[?branch=&attach=&step=]`, `…/code?branch=&view=&version=&path=&commit=`,
 `…/terminal?branch=&node=`, `…/app[?branch=]`, `…/artifacts[?path=]`, `…/dashboards[?name=]`, `…/codegraph[?branch=]`, `#/blocks/:id[/screen|/browser][?side=screen|browser&artifact=&attach=]`, `#/nodes`,
-`#/settings/…`. The Terminal place's view is `features/terminal/TerminalView.tsx`.
+`#/usage` (`features/usage/UsageView.tsx`, next to user in `Layout.tsx::SidebarAccount`), `#/oauth/authorize` (`features/auth/OAuthAuthorize.tsx`), `#/settings/…`. The Terminal place's view is `features/terminal/TerminalView.tsx`.
 
 ### Timeline (project page)
 * A timeline you scroll through time. Pure, tested logic in `lib/graph/`: `branches.ts`, `model.ts` (events, forks, rows, tracks),
@@ -865,7 +863,7 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
   kept unless that makes forks cross more rails than the tree's order; `trackKey` includes the base so rows are found again once commits load.
 * **Layout depends on data + zoom only, never on pointer or scroll**; hovering may change ink only. **No dashed or dotted lines.**
 * Drawing in `features/graph/`: `BranchGraph`, `useTimeline` (scroll, zoom), `Rails` (one SVG; pass plain values to `Rail`, never the
-  layout), `ChatSheet`, `BranchLabel`, `TimelineBar`, `CommitMarks`.
+  layout), `ChatSheet`, `BranchLabel`, `TimelineBar`, `CommitMarks` (+ `CommitCiMark` & CI check popovers, pure `lib/ci.ts`).
 * **Read-out** (`Peek.tsx`) is the one way the canvas explains a thing, never a `title`; elements opt in with `data-peek`.
 * Everything a branch can do is in `branchActions.tsx::useBranchActions`, shared with `BranchPanel.tsx`: add branch actions there.
 * Merge dialog `BringTogether.tsx`, Reconcile options `Reconcile.tsx`, clean-up `CleanUpDialog.tsx` (+ `cleanup.ts`), go back
@@ -883,7 +881,7 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
   `Plan`, `Pins` share it, each inside a `.chat` container (cqw); prose is capped at 70ch, wide things use the column. Never a fixed `max-w-[…rem]` there.
 * **Scrolling the conversation** (`blocks/useFollow.ts`, rules pure in `lib/follow.ts`): one ResizeObserver follows the end before paint or keeps an
   anchor in place (the scroller has `overflow-anchor: none`); any move up stops following. Never write `scrollTop` per chunk or render, never smooth.
-* Chat track (`blocks/EventStream.tsx`, `.track`): no bubbles or cards. Agent text via `Markdown.tsx` (GFM, no raw HTML). Tool calls are
+* Chat track (`blocks/EventStream.tsx`, `.track`): no bubbles or cards; crisp minimal glyphs on the track (`IconUser`/`TurnoutMark`/`IconClock`/`IconAttention`/`IconCheckCircle`/`IconXCircle`/`IconMilestone`). Agent text via `Markdown.tsx` (GFM, no raw HTML). Images/screenshots in `Media.tsx` and `Wrote.tsx` start collapsed behind an expandable toggle. `RunSettings.tsx` / `protocol/src/models.rs` never expose a `"Default"` model option. Tool calls are
   one closed line each (`ToolCall.tsx`, pure `lib/tools.ts`). `lib/timeline.ts::buildTimeline` reuses unchanged items.
   `MessageActions.tsx` is the only place for message actions. Drafts in `drafts.ts`.
 * Chats come from `store/chats.ts` (`useProjectChats`, `useFamily`, `useChat`). Subagent UI: `ChatFamily.tsx`, `AgentMessage.tsx`, pure `lib/family.ts`.
@@ -951,4 +949,4 @@ Option `x` = file key `x` = `TURNOUT_X` = `--x` (`-` for `_`), one flat namespac
 | Variable | Purpose |
 |---|---|
 | `TURNOUT_COMMIT` | build time: the commit `turnout_daemon::BUILD` names where there is no `.git` (Nix) |
-| *set by Turnout*: `PORT`, `API_PORT`, `DB_PORT`, `TURNOUT_PORT_*`, `TURNOUT_CHAT_ID`, `TURNOUT_PROFILE_DIR`, `TURNOUT_ARTIFACTS`, `TURNOUT_DASHBOARDS`, `TURNOUT_DASHBOARDS_TOKEN`, `TURNOUT_CREDENTIALS`, `TURNOUT_NET_HELPER`, `TURNOUT_DESKTOP_OF` | per chat / internal, never configured |
+| *set by Turnout*: `TURNOUT_PORT_RANGE_START`, `TURNOUT_PORT_RANGE_END`, `TURNOUT_CHAT_ID`, `TURNOUT_PROFILE_DIR`, `TURNOUT_ARTIFACTS`, `TURNOUT_DASHBOARDS`, `TURNOUT_DASHBOARDS_TOKEN`, `TURNOUT_CREDENTIALS`, `TURNOUT_NET_HELPER`, `TURNOUT_DESKTOP_OF` | per chat / internal, never configured |

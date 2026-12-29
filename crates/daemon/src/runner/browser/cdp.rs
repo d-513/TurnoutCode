@@ -30,7 +30,7 @@ pub struct Event {
 
 type Answer = Result<Value, String>;
 /// `None` once the pipe closed: nothing will be answered any more.
-type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Answer>>>>>;
+type Pending = Arc<Mutex<Option<HashMap<u64, (Option<String>, oneshot::Sender<Answer>)>>>>;
 
 #[derive(Clone)]
 pub struct Cdp {
@@ -134,7 +134,7 @@ impl Cdp {
         let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         match self.inner.pending.lock().unwrap().as_mut() {
-            Some(p) => p.insert(id, tx),
+            Some(p) => p.insert(id, (session.map(str::to_owned), tx)),
             None => anyhow::bail!("the browser has closed"),
         };
         let mut msg = json!({"id": id, "method": method, "params": params});
@@ -183,7 +183,12 @@ fn dispatch(msg: Value, pending: &Pending, events: &broadcast::Sender<Event>) {
             Some(e) => Err(e["message"].as_str().unwrap_or("failed").to_owned()),
             None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
         };
-        let tx = pending.lock().unwrap().as_mut().and_then(|p| p.remove(&id));
+        let tx = pending
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|p| p.remove(&id))
+            .map(|(_, tx)| tx);
         if let Some(tx) = tx {
             let _ = tx.send(answer);
         }
@@ -192,6 +197,25 @@ fn dispatch(msg: Value, pending: &Pending, events: &broadcast::Sender<Event>) {
     let Some(method) = msg["method"].as_str() else {
         return;
     };
+    if method == "Target.detachedFromTarget"
+        && let Some(detached) = msg["params"]["sessionId"].as_str()
+    {
+        let mut stale = Vec::new();
+        if let Some(p) = pending.lock().unwrap().as_mut() {
+            let ids: Vec<u64> = p
+                .iter()
+                .filter_map(|(&id, (s, _))| (s.as_deref() == Some(detached)).then_some(id))
+                .collect();
+            for id in ids {
+                if let Some((_, tx)) = p.remove(&id) {
+                    stale.push(tx);
+                }
+            }
+        }
+        for tx in stale {
+            let _ = tx.send(Err("session detached".to_owned()));
+        }
+    }
     let _ = events.send(Event {
         method: method.to_owned(),
         params: msg.get("params").cloned().unwrap_or(Value::Null),

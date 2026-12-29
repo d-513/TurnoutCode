@@ -1078,6 +1078,7 @@ impl Browser {
         if !force {
             self.check_clickable(el, at).await?;
         }
+        let before = self.session();
         let times = if double { 2 } else { 1 };
         // A phone is tapped.
         if self.mobile.load(Ordering::SeqCst) && button == "left" {
@@ -1088,18 +1089,30 @@ impl Browser {
                     json!({"type": "touchStart", "touchPoints": point}),
                 )
                 .await?;
-                self.call(
-                    "Input.dispatchTouchEvent",
-                    json!({"type": "touchEnd", "touchPoints": []}),
-                )
-                .await?;
+                if let Err(e) = self
+                    .call(
+                        "Input.dispatchTouchEvent",
+                        json!({"type": "touchEnd", "touchPoints": []}),
+                    )
+                    .await
+                {
+                    if e.to_string().contains("session detached") && self.session() != before {
+                        return Ok(());
+                    }
+                    return Err(e);
+                }
             }
             return Ok(());
         }
         self.mouse("mouseMoved", at, "none", 0).await?;
         for clicks in 1..=times {
             self.mouse("mousePressed", at, button, clicks).await?;
-            self.mouse("mouseReleased", at, button, clicks).await?;
+            if let Err(e) = self.mouse("mouseReleased", at, button, clicks).await {
+                if e.to_string().contains("session detached") && self.session() != before {
+                    return Ok(());
+                }
+                return Err(e);
+            }
         }
         Ok(())
     }

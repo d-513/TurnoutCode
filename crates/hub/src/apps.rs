@@ -572,6 +572,7 @@ mod tests {
         r.gui = true;
         apps.upsert(n1, r.clone());
         let d = DesktopState {
+            mode: turnout_protocol::desktop::DesktopMode::Isolated,
             width: 1280,
             height: 800,
             scale: 1,

@@ -572,32 +572,9 @@ impl Browser {
         if old.target == target && !old.session.is_empty() {
             return Ok(());
         }
-        if !old.session.is_empty() {
-            if *self.viewers.lock().unwrap() > 0 {
-                let _ = self
-                    .cdp
-                    .call("Page.stopScreencast", json!({}), Some(&old.session))
-                    .await;
-            }
-            let _ = self
-                .cdp
-                .call(
-                    "Target.detachFromTarget",
-                    json!({"sessionId": old.session}),
-                    None,
-                )
-                .await;
-            let gone = self.descendant_sessions(&old.session);
-            {
-                let mut refs = self.refs.lock().unwrap();
-                let mut frames = self.frames.lock().unwrap();
-                for s in &gone {
-                    refs.forget(s);
-                    frames.remove(s);
-                }
-            }
-            *self.seen.lock().unwrap() = None;
-        }
+        // Attach and prepare the new page BEFORE detaching the old session: when a click on a
+        // `target=_blank` link fires `Target.targetCreated`, the old session's `mouseReleased`
+        // reply can still be in flight and would be dropped if we detached it first.
         let _ = self
             .cdp
             .call("Target.activateTarget", json!({"targetId": target}), None)
@@ -616,12 +593,40 @@ impl Browser {
             .to_owned();
         self.prepare(&session).await?;
         self.emulate(&session).await?;
+        if !old.session.is_empty() {
+            let gone = self.descendant_sessions(&old.session);
+            {
+                let mut refs = self.refs.lock().unwrap();
+                let mut frames = self.frames.lock().unwrap();
+                for s in &gone {
+                    refs.forget(s);
+                    frames.remove(s);
+                }
+            }
+            *self.seen.lock().unwrap() = None;
+        }
         self.log.lock().unwrap().inflight.clear();
         self.tabs.lock().unwrap().id(target);
         *self.page.lock().unwrap() = Page {
             target: target.to_owned(),
             session: session.clone(),
         };
+        if !old.session.is_empty() {
+            if *self.viewers.lock().unwrap() > 0 {
+                let _ = self
+                    .cdp
+                    .call("Page.stopScreencast", json!({}), Some(&old.session))
+                    .await;
+            }
+            let _ = self
+                .cdp
+                .call(
+                    "Target.detachFromTarget",
+                    json!({"sessionId": old.session}),
+                    None,
+                )
+                .await;
+        }
         if *self.viewers.lock().unwrap() > 0 {
             self.screencast(true).await;
         }

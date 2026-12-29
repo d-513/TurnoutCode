@@ -238,6 +238,8 @@ mod tests {
                     harnesses,
                     git_version: None,
                     gui: false,
+                    host_gui: false,
+                    host_gui_backend: None,
                 }),
                 built_in: vec![],
                 build: None,
