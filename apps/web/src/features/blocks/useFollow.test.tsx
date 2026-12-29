@@ -156,10 +156,12 @@ describe("useFollow", () => {
     scroller.setHeight(2000);
     expect(scroller.top).toBe(1500);
 
-    // Upward wheel detaches without necessarily moving scrollTop.
+    // Upward wheel detaches without moving scrollTop; same-height or small resize ticks must stay detached.
     fireEvent.wheel(view, { deltaY: -10 });
     scroller.setHeight(2000);
-    // Downward wheel while already at bottom re-anchors.
+    scroller.setHeight(2002);
+    expect(scroller.top).toBe(1500);
+    // Downward wheel while still within NEAR of the bottom re-anchors.
     fireEvent.wheel(view, { deltaY: 10 });
 
     scroller.setHeight(2300);
@@ -173,8 +175,10 @@ describe("useFollow", () => {
     scroller.setHeight(2000);
     expect(scroller.top).toBe(1500);
 
-    // Subtle upward wheel/trackpad step followed by smooth scroll's first 2px eased frame (within AT_END).
+    // Subtle upward wheel/trackpad step, a small ResizeObserver tick before scroll moves, then smooth scroll's 2px frame.
     fireEvent.wheel(view, { deltaY: -1 });
+    scroller.setHeight(2002);
+    expect(scroller.top).toBe(1500);
     scroller.scrollTo(1498);
     // Streaming chunk arrives mid-scroll animation: must NOT pull back to bottom.
     scroller.setHeight(2150);

@@ -44,12 +44,20 @@ describe("following the end", () => {
     expect(resized(s, m(1500, 2300), true).to).toBeNull();
   });
 
-  it("keeps detached during smooth-scroll's initial frames within AT_END of the bottom", () => {
-    // Upward wheel detaches first; smooth scrolling eases out 2px on frame 1 (still within AT_END = 4px).
+  it("keeps detached during smooth-scroll's initial frames and resize ticks within AT_END of the bottom", () => {
+    // Upward wheel detaches first; a layout/resize tick before smooth scroll moves must stay detached.
     const detached = intendUp(atEnd(), end());
-    const frame1 = scrolled(detached, m(1498));
+    const tick0 = resized(detached, m(1500, 2000), false);
+    expect(tick0.next.following).toBe(false);
+    expect(tick0.to).toBeNull();
+    // Small +2px growth while still within AT_END also stays detached.
+    const tick1 = resized(tick0.next, m(1500, 2002), true);
+    expect(tick1.next.following).toBe(false);
+    expect(tick1.to).toBeNull();
+    // Smooth scrolling eases out 2px on frame 1 (still within AT_END = 4px).
+    const frame1 = scrolled(tick1.next, m(1498, 2002));
     expect(frame1.following).toBe(false);
-    const frame2 = scrolled(frame1, m(1496));
+    const frame2 = scrolled(frame1, m(1496, 2002));
     expect(frame2.following).toBe(false);
     // Streaming output arriving mid-animation must not snap back to the bottom.
     expect(resized(frame2, m(1496, 2300), true).to).toBeNull();
