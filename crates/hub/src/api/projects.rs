@@ -62,6 +62,15 @@ pub async fn create(
     req: Result<Json<CreateProjectRequest>, JsonRejection>,
 ) -> ApiResult<Json<Project>> {
     let req = body(req)?;
+    Ok(Json(create_inner(&state, &sched, auth.user_id, req).await?))
+}
+
+pub(crate) async fn create_inner(
+    state: &AppState,
+    sched: &Scheduler,
+    owner: UserId,
+    req: CreateProjectRequest,
+) -> ApiResult<Project> {
     let name = req.name.trim();
     if name.is_empty() {
         return Err(ApiErr::BadRequest("name must not be empty".into()));
@@ -81,7 +90,7 @@ pub async fn create(
         .map(str::trim)
         .filter(|u| !u.is_empty())
         .map(str::to_owned);
-    let fallback_branch = settings::default_branch(&state).await;
+    let fallback_branch = settings::default_branch(state).await;
     // Existing local repository (`/abs/path` or `file:///abs/path`): must be a git repo; its
     // `HEAD` branch wins when no (existing) default branch was requested.
     let local = match origin_url.as_deref().and_then(git::local_repo_path) {
@@ -110,9 +119,9 @@ pub async fn create(
         default_desktop_mode: req.default_desktop_mode.unwrap_or_default(),
         created_at: now_ms(),
     };
-    db::projects::insert(&state.db, auth.user_id, &p).await?;
-    state.remember_project_owner(id, auth.user_id);
-    forge::annotate(&state, auth.user_id, std::slice::from_mut(&mut p)).await?;
+    db::projects::insert(&state.db, owner, &p).await?;
+    state.remember_project_owner(id, owner);
+    forge::annotate(state, owner, std::slice::from_mut(&mut p)).await?;
     let init = async {
         state.repos.init_bare(id, origin_url.as_deref()).await?;
         // Remote origin without an explicit branch: adopt origin's default (e.g. `master`)
@@ -148,12 +157,12 @@ pub async fn create(
     if let Err(e) = init.await {
         tracing::warn!(project_id = %id, error = %e, "bare repo init failed");
         sched.notice_for(
-            auth.user_id,
+            owner,
             NoticeLevel::Warn,
             format!("project {name}: bare repo init failed: {e}"),
         );
     }
-    Ok(Json(p))
+    Ok(p)
 }
 
 /// `PATCH /projects/{id}`: rename, change or remove the origin.
@@ -164,7 +173,16 @@ pub async fn update(
     req: Result<Json<UpdateProjectRequest>, JsonRejection>,
 ) -> ApiResult<Json<Project>> {
     let req = body(req)?;
-    let mut p = project(&state, auth.user_id, &id).await?;
+    Ok(Json(update_inner(&state, auth.user_id, &id, req).await?))
+}
+
+pub(crate) async fn update_inner(
+    state: &AppState,
+    owner: UserId,
+    id: &str,
+    req: UpdateProjectRequest,
+) -> ApiResult<Project> {
+    let mut p = project(state, owner, id).await?;
     if let Some(name) = req.name {
         let name = name.trim();
         if name.is_empty() {
@@ -180,8 +198,8 @@ pub async fn update(
             .filter(|u| !u.is_empty())
             .map(str::to_owned);
         if url != p.origin_url {
-            branches::set_origin(&state, &p, url.as_deref()).await?;
-            p = project(&state, auth.user_id, &id).await?;
+            branches::set_origin(state, &p, url.as_deref()).await?;
+            p = project(state, owner, id).await?;
         }
     }
     if req.default_use_browser.is_some() || req.default_desktop_mode.is_some() {
@@ -198,9 +216,9 @@ pub async fn update(
             enabled: Some(enabled),
             ..Default::default()
         };
-        state.codegraph.update_config(&state, p.id, patch).await?;
+        state.codegraph.update_config(state, p.id, patch).await?;
     }
-    Ok(Json(p))
+    Ok(p)
 }
 
 pub async fn merge_preview(

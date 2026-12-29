@@ -105,6 +105,7 @@ export const SETTINGS: SettingEntry[] = [
   { id: "account.profile", tab: "account", section: "Account", label: "Profile and sign-in methods", text: "account user username email role oidc sso" },
   { id: "account.password", tab: "account", section: "Account", label: "Change password", text: "password update credentials login security" },
   { id: "account.tokens", tab: "account", section: "Account", label: "Personal API tokens", text: "api token bearer cli turnoutd join automation revoke key" },
+  { id: "account.mcp", tab: "account", section: "Account", label: "MCP server & connected apps", text: "mcp oauth endpoint url claude cursor codex antigravity external agents connected apps revoke" },
   { id: "account.sign_out", tab: "account", section: "Account", label: "Sign out on this device", text: "log out logout session sign out" },
 
   { id: "users.list", tab: "users", section: "Users", label: "Manage users", text: "users accounts admin create delete disable reset password roles", admin: true },

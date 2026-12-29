@@ -2378,6 +2378,53 @@ export type NodeStatus = "provisioning" | "online" | "offline" | "destroying" | 
 
 export type NoticeLevel = "info" | "warn" | "error";
 
+/**  Returned by `GET /api/v1/oauth/authorize/info` for the Web consent screen (`#/oauth/authorize`). */
+export type OAuthConsentInfo = {
+	client_id: string,
+	client_name: string,
+	client_uri?: string | null,
+	redirect_uri: string,
+	scopes: OAuthConsentScope[],
+	state?: string | null,
+	resource?: string | null,
+};
+
+/**  Human-readable scope entry shown on the OAuth consent page. */
+export type OAuthConsentScope = {
+	name: string,
+	description: string,
+};
+
+/**  Sent by the Web consent screen to `POST /api/v1/oauth/authorize/decision`. */
+export type OAuthDecisionRequest = {
+	approved: boolean,
+	client_id: string,
+	redirect_uri: string,
+	scope?: string | null,
+	state?: string | null,
+	code_challenge: string,
+	code_challenge_method: string,
+	resource?: string | null,
+};
+
+/**  Returned by `POST /api/v1/oauth/authorize/decision` with the validated redirect URL. */
+export type OAuthDecisionResponse = {
+	redirect_to: string,
+};
+
+/**  An active OAuth client authorization shown in Settings -> Account (`GET /api/v1/oauth/grants`). */
+export type OAuthGrant = {
+	id: string,
+	client_id: string,
+	client_name: string,
+	client_uri?: string | null,
+	scope: string,
+	created_at: number,
+	last_used_at?: number | null,
+	access_expires_at: number,
+	refresh_expires_at?: number | null,
+};
+
 export type OciRepoConfig = {
 	image?: string | null,
 	/**  Request a microVM (`krun`/`kata`) when supported by the host. */

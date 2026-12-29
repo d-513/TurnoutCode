@@ -33,6 +33,7 @@ pub mod leases;
 pub mod merges;
 pub mod models;
 pub mod nodes;
+pub mod oauth;
 pub mod pins;
 pub mod projects;
 pub mod prs;

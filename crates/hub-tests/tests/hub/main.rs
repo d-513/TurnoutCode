@@ -23,6 +23,7 @@ mod history_tests;
 mod integration_tests;
 mod join_tests;
 mod lsp_tests;
+mod mcp_server_tests;
 mod netns_tests;
 mod observe_tests;
 mod sandbox_tests;

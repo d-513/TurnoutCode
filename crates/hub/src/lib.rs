@@ -50,6 +50,8 @@ pub mod gc;
 pub mod git;
 pub mod history;
 pub mod live;
+pub mod mcp;
+pub mod oauth;
 pub mod observe;
 pub mod oidc;
 pub mod ports;

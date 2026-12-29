@@ -33,7 +33,7 @@ mod voice;
 use crate::{
     auth,
     error::{ApiErr, ApiResult},
-    oidc,
+    mcp, oauth, oidc,
     scheduler::Scheduler,
     state::AppState,
     ws,
@@ -41,7 +41,7 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
-    http::{HeaderValue, Method, header},
+    http::{HeaderName, HeaderValue, Method, header},
     middleware,
     routing::{delete, get, patch, post, put},
 };
@@ -51,6 +51,7 @@ use turnout_protocol::{
     api::{API_PREFIX, HealthResponse, routes},
     codegraph::routes as cg_routes,
     commands::routes as cmd_routes,
+    oauth::routes as oauth_routes,
     sandboxes::routes as sb_routes,
     usage::routes as usage_routes,
 };
@@ -72,6 +73,16 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             get(auth::list_tokens).post(auth::create_token),
         )
         .route(routes::AUTH_TOKEN, delete(auth::delete_token))
+        .route(
+            oauth_routes::OAUTH_AUTHORIZE_INFO,
+            get(oauth::authorize_info),
+        )
+        .route(
+            oauth_routes::OAUTH_AUTHORIZE_DECISION,
+            post(oauth::authorize_decision),
+        )
+        .route(oauth_routes::OAUTH_GRANTS, get(oauth::list_grants))
+        .route(oauth_routes::OAUTH_GRANT, delete(oauth::revoke_grant))
         .route(routes::USERS, get(users::list).post(users::create))
         .route(
             routes::USER,
@@ -286,7 +297,7 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             state.clone(),
             auth::require_auth,
         ))
-        .layer(Extension(sched));
+        .layer(Extension(sched.clone()));
 
     let api = Router::new()
         .route(routes::HEALTH, get(health))
@@ -294,6 +305,13 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(routes::LOGIN, post(auth::login))
         .route(routes::AUTH_OIDC_START, get(oidc::start))
         .route(routes::AUTH_OIDC_CALLBACK, get(oidc::callback))
+        .route(oauth_routes::OAUTH_REGISTER, post(oauth::register_client))
+        .route(
+            oauth_routes::OAUTH_AUTHORIZE,
+            get(oauth::authorize_redirect),
+        )
+        .route(oauth_routes::OAUTH_TOKEN, post(oauth::token_endpoint))
+        .route(oauth_routes::OAUTH_REVOKE, post(oauth::revoke_endpoint))
         // The token is the permission; what it serves runs sandboxed.
         .route(routes::ARTIFACT_VIEW, get(artifacts::view))
         // Same for a dashboard's page: the shell, and the files of its `web/` (`dashboards/view.rs`).
@@ -303,9 +321,31 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
         .route(sb_routes::GUEST_TURNOUTD, get(sandboxes::guest_turnoutd))
         .merge(protected);
 
+    let mcp_route = Router::new()
+        .route(
+            oauth_routes::MCP,
+            post(mcp::handle_post)
+                .get(mcp::handle_get)
+                .delete(mcp::handle_delete),
+        )
+        .layer(Extension(sched));
+
     // W3's `preview_routes()` owns the root fallback (host-based previews + SPA from
     // `config.web_dist`); do not add another fallback here or previews break.
     Router::new()
+        .route(
+            oauth_routes::WELL_KNOWN_PROTECTED_RESOURCE,
+            get(oauth::protected_resource_metadata),
+        )
+        .route(
+            oauth_routes::WELL_KNOWN_PROTECTED_RESOURCE_MCP,
+            get(oauth::protected_resource_metadata),
+        )
+        .route(
+            oauth_routes::WELL_KNOWN_AUTH_SERVER,
+            get(oauth::authorization_server_metadata),
+        )
+        .merge(mcp_route)
         .nest(API_PREFIX, api)
         .merge(crate::proxy::preview_routes())
         .layer(cors(&state))
@@ -338,7 +378,18 @@ fn cors(state: &AppState) -> CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            HeaderName::from_static(mcp::MCP_SESSION_HEADER),
+            HeaderName::from_static(mcp::MCP_PROTOCOL_VERSION_HEADER),
+        ])
+        .expose_headers([
+            HeaderName::from_static(mcp::MCP_SESSION_HEADER),
+            HeaderName::from_static(mcp::MCP_PROTOCOL_VERSION_HEADER),
+            header::WWW_AUTHENTICATE,
+        ])
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
