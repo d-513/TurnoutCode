@@ -7,7 +7,8 @@ import { isDeleted, lastActivity, reconciling, type LaneLayout } from "../../lib
 import { isQuarantineBranch, relativeTime } from "../../lib/format";
 import { href } from "../../lib/router";
 import { Button, cx, Menu } from "../../components/ui";
-import { PrBadge, QuarantineBadge, StatusMark, Uncommitted } from "../../components/status";
+import { PrBadge, QuarantineBadge, StatusMark } from "../../components/status";
+import { CommitWidget } from "../commit/Commit";
 import { SyncNote, useBranchSync } from "../../components/SyncNote";
 import type { BranchActions } from "./branchActions";
 import { UnfinishedNote } from "./UnfinishedNote";
@@ -128,7 +129,10 @@ export const BranchLabel = memo(function BranchLabel({
   if (lane.check && !over) facts.push([lane.check.running_since != null ? 70 : 94, <BranchCheckMark lane={lane} />]);
   if (lane.dirty?.files) {
     const roomy = width - facts.reduce((n, [w]) => n + w, 0) > 190;
-    facts.push([roomy ? 170 : 50, <Uncommitted dirty={lane.dirty} projectId={project.id} branch={lane.branch} size={roomy ? "label" : "count"} />]);
+    facts.push([
+      roomy ? 170 : 50,
+      <CommitWidget project={project} lane={lane} dirty={lane.dirty} projectId={project.id} branch={lane.branch} size={roomy ? "label" : "count"} align="start" />,
+    ]);
   }
   if (isQuarantineBranch(lane.branch) && !over) facts.push([86, <QuarantineBadge />]);
   if (lane.origin_rewritten && !over && !small) {

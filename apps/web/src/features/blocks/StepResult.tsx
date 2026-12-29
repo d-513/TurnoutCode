@@ -3,11 +3,12 @@
 // drawn (`Verdict`), so after it only the move is added.
 import type { BlockId, ProjectId } from "../../bindings";
 import { Button } from "../../components/ui";
+import { IconMilestone } from "../../components/icons";
 import { moveLabel, type Chosen, type Outcome } from "../../lib/steps";
 import { openArtifact } from "./Attachments";
 import { fileName } from "./attach";
 import { chooseStep } from "./drafts";
-import { Mark, Stop } from "./EventStream";
+import { Mark } from "./EventStream";
 import { usePlanPoints } from "./StepLine";
 
 /** One click chooses the move in the message bar, which takes the focus; typing there leaves it as it is. */
@@ -32,7 +33,9 @@ export function StepResult({ projectId, blockId, outcome: o }: { projectId: Proj
   return (
     <div className="text-sm leading-6" aria-label="Step result">
       <Mark>
-        <Stop className="bg-fg" />
+        <span className="bg-bg py-1 text-fg">
+          <IconMilestone size={13} />
+        </span>
       </Mark>
       <p className="font-medium wrap-anywhere text-fg">{head}</p>
       {points ? <p className="text-muted">{points}</p> : null}

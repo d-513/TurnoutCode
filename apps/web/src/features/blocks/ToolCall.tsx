@@ -4,6 +4,7 @@
 // printed, each coloured and cut short with a way to see all.
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { cx, Spinner } from "../../components/ui";
+import { EndMark } from "../../components/status";
 import { IconChevron } from "../../components/icons";
 import { toolOutput, type ItemOf } from "../../lib/timeline";
 import { elapsed } from "../../lib/format";
@@ -95,7 +96,9 @@ export function ToolCall({
       {ending ? <span aria-hidden className="track-end" /> : null}
       <Tick>
         {failed ? (
-          <span className="size-[7px] bg-err outline-4 outline-bg" />
+          <span className="bg-bg py-1 text-err">
+            <EndMark kind="cross" />
+          </span>
         ) : active ? (
           <span className="bg-bg py-1 text-fg">
             <Spinner size={11} />

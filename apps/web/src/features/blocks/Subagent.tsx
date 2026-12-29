@@ -4,7 +4,8 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { BlockId, HarnessKind, SubagentState } from "../../bindings";
 import { AgentLogo } from "../../components/AgentLogo";
-import { IconChevron } from "../../components/icons";
+import { EndMark } from "../../components/status";
+import { IconAttention, IconChevron, IconClock } from "../../components/icons";
 import { Button, cx, Spinner } from "../../components/ui";
 import { describeTool, foldable } from "../../lib/tools";
 import type { ItemOf, SubItem } from "../../lib/timeline";
@@ -40,11 +41,36 @@ function look(p: Payload): { mark: ReactNode; word: string | null; tone: string 
         tone: "",
       };
     case "requires_action":
-      return { mark: <span className="size-[7px] bg-warn outline-4 outline-bg" />, word: "Needs you", tone: "text-warn" };
+      return {
+        mark: (
+          <span className="bg-bg py-1 text-warn">
+            <IconAttention size={14} />
+          </span>
+        ),
+        word: "Needs you",
+        tone: "text-warn",
+      };
     case "unknown":
-      return { mark: <span className="size-[7px] border border-fg bg-bg outline-4 outline-bg" />, word: "State unknown", tone: "text-faint" };
+      return {
+        mark: (
+          <span className="bg-bg py-1 text-faint">
+            <IconClock size={13} />
+          </span>
+        ),
+        word: "State unknown",
+        tone: "text-faint",
+      };
     case "idle":
-      if (p.stop_reason === "error") return { mark: <span className="size-[7px] bg-err outline-4 outline-bg" />, word: "Failed", tone: "text-err" };
+      if (p.stop_reason === "error")
+        return {
+          mark: (
+            <span className="bg-bg py-1 text-err">
+              <EndMark kind="cross" />
+            </span>
+          ),
+          word: "Failed",
+          tone: "text-err",
+        };
       // Done or cut short: the track's own tick, like a finished tool call; the word says why it was cut short.
       return { mark: DASH, word: STOPPED[p.stop_reason ?? ""] ?? null, tone: "text-faint" };
   }

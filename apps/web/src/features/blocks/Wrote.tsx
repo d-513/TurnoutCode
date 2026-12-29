@@ -2,8 +2,9 @@
 // the picture); several collapse into one quiet line that opens into a list. Pressing one opens it beside the chat.
 import { useEffect, useState } from "react";
 import type { ProjectId, SessionPayload } from "../../bindings";
-import { IconChevron } from "../../components/icons";
+import { IconChevron, IconImage } from "../../components/icons";
 import { cx } from "../../components/ui";
+import { formatSize } from "../artifacts/files";
 import { CHEVRON } from "./ToolCall";
 import { findArtifact, look, useArtifacts, type Look } from "./artifactFiles";
 
@@ -93,9 +94,38 @@ function useLook(projectId: ProjectId, path: string): Look | null {
 
 function Preview({ projectId, path, onOpen }: { projectId: ProjectId; path: string; onOpen: (path: string) => void }) {
   const { list } = useArtifacts(projectId);
+  const file = findArtifact(list, path);
   const shown = useLook(projectId, path);
-  const title = findArtifact(list, path)?.title ?? (shown && "title" in shown ? shown.title : null);
+  const [open, setOpen] = useState(false);
+  const title = file?.title ?? (shown && "title" in shown ? shown.title : null);
   if (!shown && !title) return null;
+  if (shown && "image" in shown) {
+    return (
+      <div className="mt-0.5">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          className="group/tool -mx-2 inline-flex h-7 items-center gap-2 rounded-lg px-2 text-left text-xs text-muted hover:bg-fg/[0.045] hover:text-fg pointer-coarse:h-11"
+        >
+          <IconImage size={13} className="shrink-0 text-faint group-hover/tool:text-muted" />
+          <span>{open ? "Hide preview" : "Show preview"}</span>
+          {file ? <span className="text-faint tabular-nums">{formatSize(file.size)}</span> : null}
+          <IconChevron size={11} className={cx(CHEVRON, open && "rotate-90")} />
+        </button>
+        {open ? (
+          <button
+            type="button"
+            onClick={() => onOpen(path)}
+            aria-label={`Open ${path}`}
+            className="mt-1 mb-0.5 block max-w-full cursor-zoom-in border-l border-ghost pl-3 text-left hover:border-fg"
+          >
+            <img src={shown.image} alt={title ?? path} className="max-h-40 max-w-full rounded-md border border-line" />
+          </button>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <button
       type="button"
@@ -104,20 +134,14 @@ function Preview({ projectId, path, onOpen }: { projectId: ProjectId; path: stri
       onClick={() => onOpen(path)}
       className="mt-1 mb-0.5 block w-full border-l border-ghost pl-3 text-left hover:border-fg"
     >
-      {shown && "image" in shown ? (
-        <img src={shown.image} alt="" className="max-h-40 max-w-full rounded-md border border-line" />
-      ) : (
-        <>
-          {title ? <span className="block truncate text-sm leading-6 text-fg">{title}</span> : null}
-          {shown && "lines" in shown
-            ? shown.lines.map((l, i) => (
-                <span key={i} className="block truncate text-[13px] leading-5 text-faint">
-                  {l}
-                </span>
-              ))
-            : null}
-        </>
-      )}
+      {title ? <span className="block truncate text-sm leading-6 text-fg">{title}</span> : null}
+      {shown && "lines" in shown
+        ? shown.lines.map((l, i) => (
+            <span key={i} className="block truncate text-[13px] leading-5 text-faint">
+              {l}
+            </span>
+          ))
+        : null}
     </button>
   );
 }

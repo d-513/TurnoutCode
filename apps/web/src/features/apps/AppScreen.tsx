@@ -8,7 +8,7 @@ import type RFB from "@novnc/novnc";
 import type { DesktopState, RunId } from "../../bindings";
 import { api, wsUrl } from "../../api/client";
 import { NEEDS_HUB } from "../../api/hub";
-import { IconCamera, IconCopy, IconMaximize, IconMonitor, IconX } from "../../components/icons";
+import { IconCopy, IconMaximize, IconMonitor, IconScreenshot, IconX } from "../../components/icons";
 import { Button, cx, ErrorLine, IconButton } from "../../components/ui";
 import { appScreenFacts } from "../../lib/apps";
 import { notify } from "../../store/app";
@@ -312,7 +312,7 @@ export function AppScreen({
           <Button
             size="xs"
             variant="ghost"
-            icon={<IconCamera size={13} />}
+            icon={<IconScreenshot size={13} />}
             disabled={!canCapture}
             title="Capture full screen (or drag on the screen to capture a region)"
             onClick={selectFullScreen}

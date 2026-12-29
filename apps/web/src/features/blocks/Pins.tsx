@@ -7,7 +7,7 @@ import { excerpt, type ItemOf } from "../../lib/timeline";
 import { AgentLogo } from "../../components/AgentLogo";
 import { Popover } from "../../components/Popover";
 import { cx, IconButton } from "../../components/ui";
-import { IconChevronDown, IconPin, IconX } from "../../components/icons";
+import { IconChevronDown, IconPin, IconUser, IconX } from "../../components/icons";
 
 export type Pin = { event: string; it: ItemOf<"user" | "agent"> };
 
@@ -74,7 +74,9 @@ function PinList({ blockId, pins, onJump }: { blockId: BlockId; pins: Pin[]; onJ
           <button type="button" onClick={() => onJump(p)} className="flex min-w-0 flex-1 rounded-md py-1.5 text-left pointer-coarse:py-3">
             <span className="flex h-[18px] w-[15px] shrink-0 items-center justify-center">
               {p.it.kind === "user" ? (
-                <span className="pin-stop size-[7px] bg-fg" />
+                <span className="pin-stop text-fg">
+                  <IconUser size={13} />
+                </span>
               ) : (
                 <span className="pin-stop">
                   <AgentLogo agent={p.it.payload.harness} size={13} />

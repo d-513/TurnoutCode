@@ -54,9 +54,22 @@ pub struct HelperAgent {
     pub effort: Option<Effort>,
 }
 
-/// Trimmed model name; empty becomes `None`. `Err` says what is wrong.
+/// Whether a model entry is a synthetic "default" placeholder rather than a concrete model.
+fn is_default_model(id: &str, name: &str) -> bool {
+    let id = id.trim();
+    let name = name.trim();
+    if id.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("default") {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("default (") || lower.starts_with("default(")
+}
+
+/// Trimmed model name; empty or literal `"default"` becomes `None`. `Err` says what is wrong.
 pub fn clean_model(raw: Option<String>) -> Result<Option<String>, String> {
-    let model = raw.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+    let model = raw
+        .map(|m| m.trim().to_owned())
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default"));
     match &model {
         Some(m) if m.chars().count() > MODEL_MAX || m.chars().any(char::is_control) => {
             Err("that model name is not valid".to_owned())
@@ -85,16 +98,16 @@ pub fn parse_session(session: &serde_json::Value) -> Vec<AgentModel> {
         let Some(id) = id.map(str::trim).filter(|i| !i.is_empty()) else {
             return;
         };
+        let label = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(id);
+        if is_default_model(id, label) {
+            return;
+        }
         if out.iter().any(|m| m.id == id) {
             return;
         }
         out.push(AgentModel {
             id: id.to_owned(),
-            name: name
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .unwrap_or(id)
-                .to_owned(),
+            name: label.to_owned(),
             description: description
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
@@ -165,6 +178,22 @@ mod tests {
         let ids: Vec<_> = parse_session(&s).into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["m1", "m2"]);
         assert!(parse_session(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn skips_default_placeholder_models() {
+        let s = json!({"configOptions": [
+            {"id": "model", "category": "model", "currentValue": "default", "options": [
+                {"value": "default", "name": "Default (Opus)"},
+                {"value": "auto", "name": "Default"},
+                {"value": "claude-sonnet-4-6", "name": "Sonnet 4.6"},
+                {"value": "claude-opus-4-6", "name": "Opus 4.6"},
+            ]}
+        ]});
+        let ids: Vec<_> = parse_session(&s).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["claude-sonnet-4-6", "claude-opus-4-6"]);
+        assert_eq!(clean_model(Some("default".into())).unwrap(), None);
+        assert_eq!(clean_model(Some("  DEFAULT ".into())).unwrap(), None);
     }
 
     #[test]

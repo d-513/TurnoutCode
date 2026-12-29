@@ -6,7 +6,8 @@ import { isArchived, isDeleted, isMerged, lastActivity, reconciling } from "../.
 import { relativeTime } from "../../lib/format";
 import { Button, cx, IconButton, Menu, Segmented } from "../../components/ui";
 import { SearchInput } from "../../components/form";
-import { AheadBehind, Uncommitted } from "../../components/status";
+import { AheadBehind } from "../../components/status";
+import { CommitWidget } from "../commit/Commit";
 import { SyncNote } from "../../components/SyncNote";
 import { IconX } from "../../components/icons";
 import { VirtualRows } from "../code/parts";
@@ -210,7 +211,7 @@ function Row({
         <div className="pointer-events-none relative px-1 py-1.5">
           <div className="flex min-w-0 items-center gap-2">
             <BranchName name={l.branch} size={13} iconClassName={gone ? "text-ghost" : "text-faint"} className={cx("gap-2 text-xs", gone ? "text-muted" : "text-fg")} />
-            <Uncommitted dirty={l.dirty} projectId={project.id} branch={l.branch} size="count" className="pointer-events-auto" />
+            <CommitWidget project={project} lane={l} dirty={l.dirty} projectId={project.id} branch={l.branch} size="count" className="pointer-events-auto" />
             <SyncNote projectId={project.id} branch={l.branch} size="short" className="shrink-0 text-2xs" />
             <AheadBehind ahead={l.ahead_origin} behind={l.behind_origin} className="shrink-0" />
             <span className="ml-auto shrink-0 text-2xs text-faint tabular-nums">{relativeTime(lastActivity(l))}</span>

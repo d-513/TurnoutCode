@@ -6,7 +6,8 @@ import { href } from "../../lib/router";
 import { harnessLabel } from "../../lib/format";
 import { roundFacts, taskState } from "../../lib/tasks";
 import { Button } from "../../components/ui";
-import { Gate, Mark, Stop } from "../blocks/EventStream";
+import { IconCheckCircle, IconClock } from "../../components/icons";
+import { Gate, Mark } from "../blocks/EventStream";
 import { openArtifact } from "../blocks/Attachments";
 import { Markdown } from "../blocks/Markdown";
 import { BranchName } from "../../components/BranchName";
@@ -55,7 +56,9 @@ export function TaskEnd({ block, task }: { block: Block; task: Task }) {
   return (
     <div className="text-sm leading-6">
       <Mark>
-        <Stop className="bg-ok" />
+        <span className="bg-bg py-1 text-ok">
+          <IconCheckCircle size={13} />
+        </span>
       </Mark>
       <p className="font-medium text-fg">{taskState(task)}</p>
       <p className="text-muted">
@@ -83,7 +86,9 @@ function Line({ children }: { children: React.ReactNode }) {
   return (
     <p className="text-[13px] leading-6 text-muted">
       <Mark>
-        <Stop className="border border-faint bg-bg" />
+        <span className="bg-bg py-1 text-faint">
+          <IconClock size={13} />
+        </span>
       </Mark>
       {children}
     </p>

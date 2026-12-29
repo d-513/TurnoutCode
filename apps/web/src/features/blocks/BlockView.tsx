@@ -17,13 +17,13 @@ import { harnessLabel } from "../../lib/format";
 import { buildTimeline, waitingForUser, withLive, type TimelineItem } from "../../lib/timeline";
 import { nextMove, stepOutcomes } from "../../lib/steps";
 import { href, navigate, replaceRoute, type BlockTab, type SidePane } from "../../lib/router";
-import { Button, cx, EmptyState, ErrorLine, IconButton, Menu, Skeleton, Spinner, type MenuItem } from "../../components/ui";
+import { Button, cx, EmptyState, ErrorLine, IconButton, Menu, Skeleton, Spinner, Tooltip, type MenuItem } from "../../components/ui";
 import { HeaderSlot, PageHeader } from "../../components/Layout";
 import { PaneSlot, PhoneRowSlot } from "../../components/PageBranch";
 import { createPortal } from "react-dom";
-import { PrBadge, StatusDot, Uncommitted } from "../../components/status";
+import { PrBadge, StatusDot } from "../../components/status";
 import { SyncNote } from "../../components/SyncNote";
-import { IconBranch, IconCamera, IconEdit, IconGlobe, IconGraph, IconMaximize, IconMerge, IconMonitor, IconPaneRight, IconPin, IconRebase, IconSettle, IconX } from "../../components/icons";
+import { IconBranch, IconEdit, IconGlobe, IconGraph, IconMaximize, IconMerge, IconMonitor, IconPaneRight, IconPin, IconRebase, IconScreenshot, IconSettle, IconX } from "../../components/icons";
 import { SETTLE, settleTone, UNSETTLE } from "../../components/Settle";
 import { EventStream, Gate } from "./EventStream";
 import { Composer } from "./Composer";
@@ -36,7 +36,7 @@ import { BringTogetherDialog } from "../graph/BringTogether";
 import { branchNames } from "../graph/NewChatView";
 import { ArtifactPane } from "../artifacts/ArtifactPane";
 import { attach as attachTo, quote } from "./drafts";
-import { CommitButton, useLane } from "../commit/Commit";
+import { CommitWidget, useLane } from "../commit/Commit";
 import { TaskEnd } from "../tasks/Task";
 import { MediaScope } from "./Media";
 import { BrowserPanel } from "./BrowserPanel";
@@ -106,10 +106,10 @@ export function BlockView({ blockId, tab, side, artifact, attach }: { blockId: s
   // Toggling the pane replaces the address: Back goes to the place before, not the pane before.
   const show = (which: SidePane | null) => replaceRoute({ name: "block", blockId, tab: "session", ...(which ? { side: which } : {}) });
   const full = (which: SidePane) => navigate({ name: "block", blockId, tab: which });
-  // The bar of a pane: to full size, or away. The full screen and browser go back beside the chat.
+  // The bar of a pane: to full size, or away. The full screen and browser go back into split view.
   const paneActions = (which: SidePane) =>
     tab === which ? (
-      <IconButton label="Beside the chat" className="max-lg:hidden" onClick={() => navigate({ name: "block", blockId, tab: "session", side: which })}>
+      <IconButton label="Split view" className="max-lg:hidden" onClick={() => navigate({ name: "block", blockId, tab: "session", side: which })}>
         <IconPaneRight size={15} />
       </IconButton>
     ) : (
@@ -261,9 +261,8 @@ function ChatFacts({
       ) : null}
       {b.reviewer ? <span className="shrink-0">Turnout's reviewer</span> : null}
       <ChatPorts block={b} ports={detail.ports} project={project} node={detail.lease?.holder_node_id ?? detail.workspace?.node_id ?? b.target_node_id} />
-      <Uncommitted dirty={dirty} projectId={b.project_id} branch={b.branch} className="text-xs font-normal" />
+      <CommitWidget project={project} lane={lane} dirty={dirty} projectId={b.project_id} branch={b.branch} size="full" />
       <SyncNote projectId={b.project_id} branch={b.branch} size="short" className="shrink-0 text-xs" />
-      <CommitButton project={project} lane={lane} />
       {detail.pr ? <PrBadge pr={detail.pr} /> : null}
       {b.files_changed > 0 ? (
         <a
@@ -283,27 +282,41 @@ function ChatFacts({
 }
 
 const PANES: { which: SidePane; label: string; icon: ReactNode }[] = [
-  { which: "screen", label: "Screen", icon: <IconMonitor size={15} /> },
-  { which: "browser", label: "Browser", icon: <IconGlobe size={15} /> },
+  { which: "screen", label: "Screen", icon: <IconMonitor size={14} /> },
+  { which: "browser", label: "Browser", icon: <IconGlobe size={14} /> },
 ];
 
-/** What can stand beside the conversation, at the end of the place row (on a phone, of the row under the bar): the
- * agent's Screen and Browser while it has them. One at a time; again closes it. */
+/** Split-pane toggles at the end of the place row (on a phone, the row under the bar): the agent's
+ * Screen and Browser while available. One at a time; pressing again closes it. */
 function PaneToggles({ side, screen, browser, onShow }: { side: SidePane | null; screen: boolean; browser: boolean; onShow: (which: SidePane | null) => void }) {
   const el = useContext(PaneSlot);
   const shown = PANES.filter((p) => (p.which === "screen" ? screen : browser));
   if (!shown.length) return null;
   const toggles = (
-    <span role="group" aria-label="Beside the chat" className="order-2 flex shrink-0 items-center gap-0.5">
-      {/* Says what these are where the place row has room; the place switch on its left goes somewhere, these split. */}
-      <span aria-hidden className="mr-1 hidden text-xs text-faint select-none @min-[40rem]/places:inline">
-        Beside the chat
-      </span>
-      {shown.map((p) => (
-        <IconButton key={p.which} label={side === p.which ? `Close the ${p.label.toLowerCase()} beside the chat` : `${p.label} beside the chat`} aria-pressed={side === p.which} size="sm" onClick={() => onShow(side === p.which ? null : p.which)} className={side === p.which ? "bg-fg/[0.09] text-fg" : undefined}>
-          {p.icon}
-        </IconButton>
-      ))}
+    <span role="group" aria-label="Split view panes" className="order-2 inline-flex shrink-0 items-center gap-0.5 rounded-xl bg-fg/[0.045] p-[3px]">
+      {shown.map((p) => {
+        const active = side === p.which;
+        const tip = active ? `Close ${p.label.toLowerCase()} pane` : `Open ${p.label.toLowerCase()} in split view`;
+        return (
+          <Tooltip key={p.which} content={tip} side="bottom">
+            <button
+              type="button"
+              aria-label={tip}
+              aria-pressed={active}
+              onClick={() => onShow(active ? null : p.which)}
+              className={cx(
+                "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-medium whitespace-nowrap select-none @min-[42rem]/places:pr-2.5 pointer-coarse:h-10 pointer-coarse:px-2.5",
+                active
+                  ? "bg-overlay text-fg shadow-[0_1px_2px_oklch(0_0_0/0.08)] outline -outline-offset-1 outline-line-soft"
+                  : "text-muted hover:bg-fg/[0.045] hover:text-fg",
+              )}
+            >
+              <span className={cx("shrink-0", active ? "text-fg" : "text-faint")}>{p.icon}</span>
+              <span className="hidden @min-[42rem]/places:inline">{p.label}</span>
+            </button>
+          </Tooltip>
+        );
+      })}
     </span>
   );
   return el ? createPortal(toggles, el) : null;
@@ -435,7 +448,7 @@ function SessionActions({ detail, project, node }: { detail: BlockDetail; projec
     { label: "Move to another branch…", icon: <IconBranch size={14} />, disabled: offline || !!b.reconciling, onSelect: () => setMoving(true) },
     "separator",
     ...(b.status === "running" || b.status === "needs_approval"
-      ? [{ label: "Snapshot workspace", icon: <IconCamera size={14} />, onSelect: () => void run("snapshot", { action: "snapshot" }) }]
+      ? [{ label: "Snapshot workspace", icon: <IconScreenshot size={14} />, onSelect: () => void run("snapshot", { action: "snapshot" }) }]
       : []),
     { label: "Rebase onto origin", icon: <IconRebase size={14} />, onSelect: () => void run("rebase", { action: "rebase" }) },
   ];

@@ -3,18 +3,19 @@
 // Commit and Commit and push. While an agent works on the branch the commit waits for the end of its turn.
 import { NEEDS_HUB, useHubLink } from "../../api/hub";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { BranchLane, CommitOutcome, CommitSuggestion, FileDiff, PendingCommit, Project, ProjectId, UnfinishedKind, UnfinishedOp } from "../../bindings";
+import type { BranchLane, CommitOutcome, CommitSuggestion, FileDiff, PendingCommit, Project, ProjectId, UncommittedInfo, UnfinishedKind, UnfinishedOp } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { cancelCommit, commitBranch, createBlock, notify, useApp } from "../../store/app";
-import { navigate } from "../../lib/router";
+import { href, navigate } from "../../lib/router";
 import { splitRequest } from "./split";
-import { harnessLabel } from "../../lib/format";
-import { Button, cx, Modal, Spinner, toneText } from "../../components/ui";
+import { harnessLabel, relativeTime } from "../../lib/format";
+import { Button, cx, Modal, Spinner, toneText, useHint } from "../../components/ui";
+import { Popover } from "../../components/Popover";
 import { TextArea } from "../../components/form";
 import { CHANGE } from "../code/tree";
 import { keys, mod } from "../code/keys";
 import { BranchName } from "../../components/BranchName";
-import { IconCommit } from "../../components/icons";
+import { IconAlert, IconChevronDown, IconCode, IconCommit, IconUncommitted } from "../../components/icons";
 
 export const UNFINISHED: Record<UnfinishedKind, { what: string; end: string }> = {
   merge: { what: "merge", end: "finish the merge" },
@@ -205,7 +206,7 @@ export function CommitForm({
           </Button>
         ) : null}
       </div>
-      {files?.length ? <FileList files={files} /> : null}
+      {files?.length ? <FileList projectId={projectId} branch={branch} files={files} onInspect={onLeave} /> : null}
       {working ? <p className="text-xs text-muted">An agent is working on {branch}. The commit is made when its turn ends.</p> : null}
       {blocked ? <p className="text-xs text-muted">{blocked}</p> : null}
       {groups.length >= 2 ? (
@@ -241,7 +242,17 @@ export function CommitForm({
   );
 }
 
-function FileList({ files }: { files: FileDiff[] }) {
+function FileList({
+  projectId,
+  branch,
+  files,
+  onInspect,
+}: {
+  projectId: ProjectId;
+  branch: string;
+  files: FileDiff[];
+  onInspect?: () => void;
+}) {
   const added = files.reduce((n, f) => n + f.added, 0);
   const deleted = files.reduce((n, f) => n + f.deleted, 0);
   return (
@@ -257,23 +268,260 @@ function FileList({ files }: { files: FileDiff[] }) {
           const at = f.path.lastIndexOf("/");
           const c = CHANGE[f.status];
           return (
-            <li key={f.path} title={`${c.label}: ${f.path}`} className="flex h-6 items-center gap-2 border-b border-line-soft">
-              <span className={cx("w-3 shrink-0 text-center font-mono text-2xs font-bold", toneText(c.tone))} aria-label={c.label}>
-                {c.letter}
-              </span>
-              <span className="shrink-0 text-fg">{f.path.slice(at + 1)}</span>
-              <span className="min-w-0 flex-1 truncate text-faint">{at > 0 ? f.path.slice(0, at) : ""}</span>
-              {f.binary ? (
-                <span className="shrink-0 text-faint">binary</span>
-              ) : (
-                <span className="shrink-0 tabular-nums">
-                  <span className="text-ok">+{f.added}</span> <span className="text-err">−{f.deleted}</span>
+            <li key={f.path} title={`${c.label}: ${f.path}`} className="border-b border-line-soft">
+              <a
+                href={href({ name: "code", projectId, branch, path: f.path, view: "changes" })}
+                onClick={() => onInspect?.()}
+                className="flex h-6 items-center gap-2 rounded px-0.5 hover:bg-fg/[0.045]"
+              >
+                <span className={cx("w-3 shrink-0 text-center font-mono text-2xs font-bold", toneText(c.tone))} aria-label={c.label}>
+                  {c.letter}
                 </span>
-              )}
+                <span className="shrink-0 text-fg">{f.path.slice(at + 1)}</span>
+                <span className="min-w-0 flex-1 truncate text-faint">{at > 0 ? f.path.slice(0, at) : ""}</span>
+                {f.binary ? (
+                  <span className="shrink-0 text-faint">binary</span>
+                ) : (
+                  <span className="shrink-0 tabular-nums">
+                    <span className="text-ok">+{f.added}</span> <span className="text-err">−{f.deleted}</span>
+                  </span>
+                )}
+              </a>
             </li>
           );
         })}
       </ul>
+    </div>
+  );
+}
+
+/**
+ * Unified uncommitted-changes & quick-commit widget: shows uncommitted status and lets the user
+ * quick-commit (including AI message generation and push) directly from an inline popover without
+ * navigating away to the Code tab, while still offering a one-click link to inspect diffs in Code.
+ */
+export function CommitWidget({
+  project,
+  lane,
+  dirty,
+  projectId,
+  branch,
+  size = "full",
+  align = "end",
+  className,
+}: {
+  project: Project | undefined;
+  lane: BranchLane | undefined;
+  dirty?: UncommittedInfo | null;
+  projectId: ProjectId;
+  branch: string;
+  /** `full`: uncommitted count + Commit cue (top bar); `label`: "N uncommitted"; `count`: "N". */
+  size?: "full" | "label" | "count";
+  align?: "start" | "end";
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const nodes = useApp((s) => s.nodes);
+  const hint = useHint();
+  const offline = useHubLink().state === "offline";
+  const info = dirty ?? lane?.dirty ?? null;
+  const filesCount = info?.files ?? 0;
+  const unfinished = info?.unfinished ?? null;
+
+  if (lane?.pending_commit) {
+    return (
+      <span className={cx("inline-flex min-w-0 shrink-0 items-center gap-2", className)}>
+        {filesCount > 0 ? (
+          <span data-testid="uncommitted" className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-warn">
+            <IconUncommitted size={12} className="shrink-0" />
+            <span className="tabular-nums">{filesCount}</span>
+          </span>
+        ) : null}
+        <PendingCommitNote projectId={projectId} branch={branch} pending={lane.pending_commit} />
+      </span>
+    );
+  }
+  if (!filesCount && !unfinished) return null;
+
+  const node = info?.node_name ? nodes?.find((n) => n.name === info.node_name) : undefined;
+  const online = !info?.node_name || (node ? node.status === "online" || node.status === "draining" : info.node_online);
+  const where = info?.node_name ? `on ${info.node_name}` : "kept in Turnout";
+  const countText =
+    filesCount > 0
+      ? `${filesCount} uncommitted file${filesCount === 1 ? "" : "s"}`
+      : unfinished
+        ? `Unfinished ${UNFINISHED[unfinished.kind].what}`
+        : "Uncommitted changes";
+  const title = info
+    ? `${countText} ${where}, synced ${relativeTime(info.synced_at)}.${online ? "" : ` ${info.node_name} is offline, so anything newer is not here yet.`}`
+    : countText;
+  const working = agentAtWork(lane);
+
+  return (
+    <>
+      {size === "full" ? (
+        <button
+          ref={anchor}
+          type="button"
+          data-testid="uncommitted"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={`${title} Quick commit or inspect diff`}
+          {...hint(title)}
+          onClick={() => setOpen((o) => !o)}
+          className={cx(
+            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-overlay/80 px-2 text-xs hover:border-line-strong hover:bg-fg/[0.06] pointer-coarse:h-10",
+            open && "border-line-strong bg-fg/[0.06]",
+            className,
+          )}
+        >
+          <span className="inline-flex items-center gap-1 font-medium text-warn">
+            <IconUncommitted size={12} className="shrink-0" />
+            <span className="whitespace-nowrap tabular-nums">
+              {filesCount > 0 ? `${filesCount} uncommitted` : unfinished ? `Unfinished ${UNFINISHED[unfinished.kind].what}` : "Uncommitted"}
+            </span>
+            {!online ? (
+              <span className="inline-flex shrink-0 items-center gap-0.5">
+                <IconAlert size={11} />
+                offline
+              </span>
+            ) : null}
+          </span>
+          <span aria-hidden className="h-3 w-px bg-line-strong" />
+          <span className="inline-flex items-center gap-1 font-medium text-fg">
+            <IconCommit size={13} className="shrink-0" />
+            <span className="whitespace-nowrap">{working ? "Commit after turn" : "Commit"}</span>
+          </span>
+          <IconChevronDown size={11} className="shrink-0 text-faint" />
+        </button>
+      ) : (
+        <button
+          ref={anchor}
+          type="button"
+          data-testid="uncommitted"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={`${title} Quick commit or inspect diff`}
+          {...hint(title)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen((o) => !o);
+          }}
+          className={cx(
+            "inline-flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-2xs font-medium text-warn hover:bg-warn/10",
+            open && "bg-warn/10",
+            className,
+          )}
+        >
+          <IconUncommitted size={12} className="shrink-0" />
+          {filesCount > 0 ? (
+            size === "count" ? (
+              <span className="tabular-nums">{filesCount}</span>
+            ) : (
+              <span className="whitespace-nowrap">{filesCount} uncommitted</span>
+            )
+          ) : unfinished ? (
+            <span className="whitespace-nowrap">{size === "count" ? UNFINISHED[unfinished.kind].what : `Unfinished ${UNFINISHED[unfinished.kind].what}`}</span>
+          ) : null}
+          {!online ? (
+            <span className="inline-flex shrink-0 items-center gap-1">
+              <IconAlert size={11} />
+              {size === "count" ? null : "offline"}
+            </span>
+          ) : null}
+        </button>
+      )}
+      {open ? (
+        <Popover anchor={anchor} align={align} onClose={() => setOpen(false)} className="w-[min(28rem,calc(100vw-1rem))] p-3">
+          <CommitPopoverBody
+            project={project}
+            projectId={projectId}
+            branch={branch}
+            lane={lane}
+            info={info}
+            online={online}
+            where={where}
+            offline={offline}
+            onClose={() => setOpen(false)}
+          />
+        </Popover>
+      ) : null}
+    </>
+  );
+}
+
+function CommitPopoverBody({
+  project,
+  projectId,
+  branch,
+  lane,
+  info,
+  online,
+  where,
+  offline,
+  onClose,
+}: {
+  project: Project | undefined;
+  projectId: ProjectId;
+  branch: string;
+  lane: BranchLane | undefined;
+  info: UncommittedInfo | null;
+  online: boolean;
+  where: string;
+  offline: boolean;
+  onClose: () => void;
+}) {
+  const [message, setMessage] = useState("");
+  const [files, setFiles] = useState<FileDiff[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.codeDiff(projectId, { branch }).then(
+      (d) => live && setFiles(d.files.filter((f) => f.status !== "env")),
+      () => live && setFiles([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, branch]);
+  return (
+    <div role="dialog" aria-label={`Commit on ${branch}`} className="flex flex-col gap-2.5" style={{ "--control-h": "32px" } as CSSProperties}>
+      <div className="flex items-start justify-between gap-2 border-b border-line-soft pb-2">
+        <div className="min-w-0">
+          <BranchName name={branch} size={13} className="text-xs font-medium text-fg" />
+          {info ? (
+            <p className="mt-0.5 truncate text-xs text-faint">
+              {where}, synced {relativeTime(info.synced_at)}
+              {!online ? <span className="ml-1.5 text-warn">Node offline</span> : null}
+            </p>
+          ) : null}
+        </div>
+        <a
+          href={href({ name: "code", projectId, branch, view: "changes" })}
+          onClick={onClose}
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted hover:bg-fg/[0.06] hover:text-fg"
+        >
+          <IconCode size={13} />
+          Inspect diff
+        </a>
+      </div>
+      <CommitForm
+        projectId={projectId}
+        branch={branch}
+        message={message}
+        onMessage={setMessage}
+        version={`${info?.synced_at ?? 0}`}
+        autoSuggest={!offline}
+        autoFocus
+        files={files}
+        unfinished={info?.unfinished}
+        working={agentAtWork(lane)}
+        blocked={offline ? NEEDS_HUB : null}
+        canPush={!!project?.origin_url}
+        onDone={onClose}
+        lane={lane}
+        onLeave={onClose}
+      />
     </div>
   );
 }
@@ -314,33 +562,6 @@ export function CommitDialog({ project, lane, onClose }: { project: Project; lan
         />
       </div>
     </Modal>
-  );
-}
-
-/**
- * Next to uncommitted work: opens the dialog. Once a commit waits for an agent's turn it says so, and can
- * be called off.
- */
-export function CommitButton({ project, lane, className }: { project: Project | undefined; lane: BranchLane | undefined; className?: string }) {
-  const [open, setOpen] = useState(false);
-  const offline = useHubLink().state === "offline";
-  if (!project || !lane) return null;
-  if (lane.pending_commit) return <PendingCommitNote projectId={project.id} branch={lane.branch} pending={lane.pending_commit} className={className} />;
-  if (!canCommit(lane)) return null;
-  return (
-    <>
-      <button
-        type="button"
-        className={cx(link, "inline-flex items-center gap-1 font-medium text-fg", className)}
-        disabled={offline}
-        title={offline ? NEEDS_HUB : undefined}
-        onClick={() => setOpen(true)}
-      >
-        <IconCommit size={14} className="shrink-0" />
-        {agentAtWork(lane) ? "Commit after this turn" : "Commit"}
-      </button>
-      {open ? <CommitDialog project={project} lane={lane} onClose={() => setOpen(false)} /> : null}
-    </>
   );
 }
 

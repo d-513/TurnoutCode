@@ -207,7 +207,8 @@ describe("BlockView screen", () => {
     render(<BlockView blockId="b1" tab="screen" />);
     expect(await screen.findByRole("region", { name: "Screen" })).toBeTruthy();
     await vi.waitFor(() => expect(made).toHaveLength(1));
-    await userEvent.click(screen.getByRole("button", { name: "Beside the chat" }));
+    await userEvent.click(screen.getByRole("button", { name: "Split view" }));
     expect(window.location.hash).toBe("#/blocks/b1?side=screen");
+    expect(screen.queryByText(/Beside the chat/i)).toBeNull();
   });
 });
