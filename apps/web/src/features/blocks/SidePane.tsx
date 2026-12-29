@@ -86,7 +86,7 @@ export function SidePaneFrame({ label, children }: { label: string; children: Re
       ref={ref}
       aria-label={label}
       className={cx(
-        "relative flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:z-40 lg:shrink-0 lg:border-l lg:border-line",
+        "relative flex min-h-0 flex-col bg-bg max-lg:inset-view max-lg:px-safe max-lg:pt-safe max-lg:pb-safe max-lg:z-40 lg:shrink-0 lg:border-l lg:border-line",
         shown === null ? "lg:w-1/2" : "lg:w-[var(--pane-w)]",
       )}
       style={shown !== null ? ({ "--pane-w": `${shown}px` } as React.CSSProperties) : undefined}

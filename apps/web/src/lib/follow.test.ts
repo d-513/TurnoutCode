@@ -44,6 +44,17 @@ describe("following the end", () => {
     expect(resized(s, m(1500, 2300), true).to).toBeNull();
   });
 
+  it("keeps detached during smooth-scroll's initial frames within AT_END of the bottom", () => {
+    // Upward wheel detaches first; smooth scrolling eases out 2px on frame 1 (still within AT_END = 4px).
+    const detached = intendUp(atEnd(), end());
+    const frame1 = scrolled(detached, m(1498));
+    expect(frame1.following).toBe(false);
+    const frame2 = scrolled(frame1, m(1496));
+    expect(frame2.following).toBe(false);
+    // Streaming output arriving mid-animation must not snap back to the bottom.
+    expect(resized(frame2, m(1496, 2300), true).to).toBeNull();
+  });
+
   it("an intent to go up changes nothing when there is nothing above", () => {
     const s = start();
     expect(intendUp(s, m(0, 400)).following).toBe(true);

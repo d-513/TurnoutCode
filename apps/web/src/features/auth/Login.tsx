@@ -62,9 +62,9 @@ export function Login() {
     };
   }, [link.base]);
 
-  // Username is prefilled, so land the cursor where the user needs to type.
+  // Username is prefilled, so land the cursor where the user needs to type (without scrolling the iOS viewport).
   useEffect(() => {
-    (mode === "password" ? passwordRef : tokenRef).current?.focus();
+    (mode === "password" ? passwordRef : tokenRef).current?.focus({ preventScroll: true });
   }, [mode]);
 
   async function submit(e: FormEvent) {
@@ -98,8 +98,9 @@ export function Login() {
   })();
 
   return (
-    <div className="flex min-h-dvh flex-col justify-center px-6 py-10 sm:pl-[16vw]">
-      <main className="w-full max-w-[22rem]">
+    <div className="inset-view px-safe pt-safe pb-safe overflow-y-auto overscroll-contain bg-bg">
+      <div className="flex min-h-full flex-col justify-center px-6 py-10 sm:pl-[16vw]">
+        <main className="w-full max-w-[22rem]">
         <div className="mb-7">
           <TurnoutLogo size={40} />
           <h1 className="mt-6 text-2xl font-semibold tracking-[-0.02em] text-fg">Sign in to Turnout</h1>
@@ -191,7 +192,8 @@ export function Login() {
             Sign in
           </Button>
         </form>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

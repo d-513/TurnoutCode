@@ -310,8 +310,14 @@ export function Modal({
   return (
     <div
       // On a phone a sheet from the bottom, above the keyboard (`inset-view`), clear of a notch on the side.
+      // Handle both mouseDown (desktop: never closes on drag-out) and click (iOS Safari may skip mousedown on a non-interactive div).
       className="inset-view px-safe z-50 flex animate-fade-in items-end justify-center bg-scrim sm:items-center sm:p-6"
-      onMouseDown={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         ref={ref}
@@ -320,6 +326,7 @@ export function Modal({
         aria-labelledby={id}
         tabIndex={-1}
         onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
         className={cx(
           "pb-safe flex max-h-[92%] w-full animate-slide-up flex-col rounded-t-2xl bg-overlay shadow-modal sm:max-h-full sm:animate-pop-in sm:rounded-2xl",
           MODAL_W[size ?? (wide ? "lg" : "md")],

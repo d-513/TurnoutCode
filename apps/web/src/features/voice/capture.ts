@@ -10,8 +10,14 @@ export type Capture = {
   cancel: () => void;
 };
 
+function audioContextCtor(): typeof AudioContext | null {
+  if (typeof window === "undefined") return typeof AudioContext === "function" ? AudioContext : null;
+  const w = window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+  return w.AudioContext ?? w.webkitAudioContext ?? null;
+}
+
 export function microphoneAvailable(): boolean {
-  return typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia && typeof AudioContext === "function";
+  return typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia && !!audioContextCtor();
 }
 
 /**
@@ -19,10 +25,21 @@ export function microphoneAvailable(): boolean {
  * long recording would otherwise sit in memory twice).
  */
 export async function startCapture(onSamples?: (samples: Float32Array) => void): Promise<Capture> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  });
-  const ctx = new AudioContext();
+  const Ctx = audioContextCtor();
+  if (!Ctx) throw new Error("Web Audio is not available in this browser");
+  // Create and unlock AudioContext synchronously inside the user gesture BEFORE awaiting getUserMedia:
+  // on iOS Safari the gesture expires while waiting for the mic permission prompt, leaving a late AudioContext suspended.
+  const ctx = new Ctx();
+  void ctx.resume().catch(() => {});
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (err) {
+    void ctx.close().catch(() => {});
+    throw err;
+  }
   await ctx.resume().catch(() => {});
   const source = ctx.createMediaStreamSource(stream);
   // ScriptProcessor is deprecated but everywhere, and needs no module of its own like an AudioWorklet.

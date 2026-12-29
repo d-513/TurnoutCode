@@ -60,24 +60,60 @@ export function followViewport(win: Window = window): () => void {
       root.style.setProperty("--app-top", `${top}px`);
     }
     const width = win.innerWidth;
-    tallest = width === tallest.width ? { width, height: Math.max(tallest.height, height) } : { width, height };
+    // On iOS Safari `innerHeight` retains the full layout viewport height even while the keyboard
+    // shrinks `visualViewport.height`, so seeding from `Math.max(height, innerHeight)` keeps
+    // `data-keyboard` accurate across orientation rotation and iPadOS Split View / Slide Over resizes.
+    const full = Math.max(height, Math.round(win.innerHeight || height));
+    tallest = width === tallest.width ? { width, height: Math.max(tallest.height, full) } : { width, height: full };
     const k = keyboardState(typesText(doc.activeElement), !!coarse?.matches, height, tallest.height);
     flag("data-keyboard", k.keyboard);
     flag("data-cramped", k.cramped);
   };
-  // After the focus has moved: focusout comes before the next field's focusin.
-  const later = () => win.setTimeout(apply, 0);
+  const timers = new Set<number>();
+  const schedule = (ms: number, fn: () => void) => {
+    const id = win.setTimeout(() => {
+      timers.delete(id);
+      fn();
+    }, ms);
+    timers.add(id);
+  };
+  const resetScroll = () => {
+    // iOS Safari often leaves layout viewport `scrollY` non-zero after the soft keyboard dismisses
+    // or orientation changes, detaching fixed headers; snap back when not typing or pinch-zoomed.
+    if (!typesText(doc.activeElement) && (!vv || vv.scale <= 1.01) && ((win.scrollY ?? 0) > 0 || (win.scrollX ?? 0) > 0)) {
+      win.scrollTo?.(0, 0);
+    }
+    apply();
+  };
+  // After the focus has moved: focusout comes before the next field's focusin; follow up after
+  // iOS's ~250ms keyboard dismiss animation so `--app-h`/`--app-top` and `scrollY` settle cleanly.
+  const onFocusOut = () => {
+    schedule(0, apply);
+    schedule(260, resetScroll);
+  };
+  // Orientation rotation and bfcache / standalone PWA resume can report stale visualViewport sizes briefly.
+  const onSettle = () => {
+    apply();
+    schedule(100, apply);
+    schedule(300, resetScroll);
+  };
   apply();
   vv?.addEventListener("resize", apply);
   vv?.addEventListener("scroll", apply);
   win.addEventListener("resize", apply);
+  win.addEventListener("orientationchange", onSettle);
+  win.addEventListener("pageshow", onSettle);
   doc.addEventListener("focusin", apply);
-  doc.addEventListener("focusout", later);
+  doc.addEventListener("focusout", onFocusOut);
   return () => {
+    timers.forEach((id) => win.clearTimeout?.(id));
+    timers.clear();
     vv?.removeEventListener("resize", apply);
     vv?.removeEventListener("scroll", apply);
     win.removeEventListener("resize", apply);
+    win.removeEventListener("orientationchange", onSettle);
+    win.removeEventListener("pageshow", onSettle);
     doc.removeEventListener("focusin", apply);
-    doc.removeEventListener("focusout", later);
+    doc.removeEventListener("focusout", onFocusOut);
   };
 }

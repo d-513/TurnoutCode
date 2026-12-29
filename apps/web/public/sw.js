@@ -3,8 +3,8 @@
 // released from main without versions, and nothing is kept compatible with an older page). Never /api:
 // what the Hub last said is kept by the app itself (src/api/snapshot.ts) and shown as such. Never shared
 // artifact pages either: they are people's files behind a link, not the app.
-const CACHE = "turnout-shell-v3";
-const SHELL = ["/index.html", "/manifest.webmanifest", "/icon.svg", "/icon-192.png"];
+const CACHE = "turnout-shell-v4";
+const SHELL = ["/index.html", "/manifest.webmanifest", "/favicon.svg", "/apple-touch-icon.png", "/icon.svg", "/icon-192.png"];
 
 /** The scripts and styles a start page loads (hashed names that change with every build). */
 const assetsOf = (html) => [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
@@ -67,11 +67,15 @@ self.addEventListener("fetch", (e) => {
             caches.open(CACHE).then(async (c) => {
               if (!page) return c.put(e.request, copy);
               // Every page of the app is the start page (hash routes): one copy, under its own name.
+              // Only cache HTML that actually references Turnout's built assets so a reverse-proxy
+              // login/error page can never poison the offline app shell.
               const html = await copy.text();
+              const nextAssets = assetsOf(html);
+              if (!nextAssets.length) return;
               const old = await c.match("/index.html", { ignoreVary: true });
               const before = old ? assetsOf(await old.text()).join() : "";
               await c.put("/index.html", new Response(html, { headers: copy.headers }));
-              if (before && before !== assetsOf(html).join()) await keepOnly(html);
+              if (before && before !== nextAssets.join()) await keepOnly(html);
             }),
           );
         }

@@ -53,19 +53,29 @@ export function onAddressChange() {
   publish();
 }
 
+function readEnd(): number {
+  try {
+    return Number(sessionStorage.getItem(KEY));
+  } catch {
+    return NaN;
+  }
+}
+
 let started = false;
 /** Start following the history: once, before the first render. */
 export function startHistory() {
   if (started || typeof window === "undefined") return;
   started = true;
   const known = stampOf(history.state);
-  if (known === null) {
+  // After iOS kills and relaunches a suspended PWA, history.length can be 1 even if state survived:
+  // never show a phantom Back button when there is no prior entry to go back to.
+  if (known === null || history.length <= 1) {
     at = 0;
     end = 0;
     stamp(0);
   } else {
     at = known;
-    const saved = Number(sessionStorage.getItem(KEY));
+    const saved = readEnd();
     end = Number.isFinite(saved) && saved >= at ? saved : at;
   }
   saveEnd();

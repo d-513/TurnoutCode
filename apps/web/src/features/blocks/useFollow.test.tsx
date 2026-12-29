@@ -166,6 +166,24 @@ describe("useFollow", () => {
     expect(scroller.top).toBe(1800);
   });
 
+  it("never fights smooth upward scrolling from the bottom while streaming", () => {
+    render(<Harness />);
+    const view = screen.getByTestId("view");
+    const scroller = makeScrollable(view, { height: 2000, client: 500 });
+    scroller.setHeight(2000);
+    expect(scroller.top).toBe(1500);
+
+    // Subtle upward wheel/trackpad step followed by smooth scroll's first 2px eased frame (within AT_END).
+    fireEvent.wheel(view, { deltaY: -1 });
+    scroller.scrollTo(1498);
+    // Streaming chunk arrives mid-scroll animation: must NOT pull back to bottom.
+    scroller.setHeight(2150);
+    expect(scroller.top).toBe(1498);
+    scroller.scrollTo(1420);
+    scroller.setHeight(2300);
+    expect(scroller.top).toBe(1420);
+  });
+
   it("does not accidentally detach when browser clamps scrollTop by fractional pixels", () => {
     render(<Harness />);
     const view = screen.getByTestId("view");

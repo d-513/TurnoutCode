@@ -67,7 +67,10 @@ export function scrolled(s: Follow, m: Metrics): Follow {
   const d = distance(m);
   const up = m.top < s.top - 0.5;
   let following = s.following;
-  if (d <= AT_END) following = !s.held || following;
+  // Once upward intent or scrolling has detached us, smooth scrolling's first small eased frames
+  // (still within `AT_END` of the bottom) must not snap `following` back on.
+  if (up && !s.following) following = false;
+  else if (d <= AT_END) following = !s.held || following;
   else if (up) following = false;
   else if (!s.held && m.top > s.top && d <= NEAR) following = true;
   return { ...s, top: m.top, wrote: null, following, unseen: following ? false : s.unseen };

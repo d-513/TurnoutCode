@@ -200,6 +200,6 @@ export const windowControls = {
 
 /** What the window shows before the page has painted: the page colour (`--color-bg`). */
 export const setPageBackdrop = () => {
-  const page = window.matchMedia("(prefers-color-scheme: dark)").matches ? "#121513" : "#fafbfa";
+  const page = window.matchMedia("(prefers-color-scheme: dark)").matches ? "#11100e" : "#fdfcfa";
   if (isTauri()) void invoke("plugin:webview|set_webview_background_color", { label: "main", value: page }).catch(() => {});
 };

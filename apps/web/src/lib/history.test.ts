@@ -78,4 +78,16 @@ describe("history steps", () => {
     stop();
     back.mockRestore();
   });
+
+  it("never shows a phantom Back button when relaunched with a single history entry", () => {
+    resetHistoryForTests();
+    history.replaceState({ turnout: 4 }, "", "#/projects");
+    const len = Object.getOwnPropertyDescriptor(History.prototype, "length");
+    Object.defineProperty(history, "length", { configurable: true, get: () => 1 });
+    startHistory();
+    const { result } = renderHook(() => useHistorySteps());
+    expect(result.current).toEqual({ back: false, forward: false });
+    if (len) Object.defineProperty(history, "length", len);
+    else delete (history as unknown as Record<string, unknown>).length;
+  });
 });

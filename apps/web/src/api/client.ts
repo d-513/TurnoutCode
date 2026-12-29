@@ -173,9 +173,13 @@ export function getToken(): string | null {
   }
 }
 export function setToken(token: string | null) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else {
-    localStorage.removeItem(TOKEN_KEY);
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* private mode or quota exceeded: cookie-backed session still works */
+  }
+  if (!token) {
     // What was kept for offline use belongs to the session.
     void forgetAll();
   }
