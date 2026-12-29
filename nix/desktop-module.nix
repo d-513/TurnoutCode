@@ -35,7 +35,7 @@ in
     cli = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Also install the `turnout` command line.";
+      description = "Also install the `turnout` CLI and interactive TUI.";
     };
     autostart = lib.mkOption {
       type = lib.types.bool;

@@ -5,6 +5,7 @@ use reqwest::{Method, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
 use turnout_protocol::api::{API_PREFIX, ApiError};
 
+#[derive(Clone)]
 pub struct HubClient {
     base: String,
     token: Option<String>,
@@ -156,6 +157,15 @@ impl HubClient {
     ) -> anyhow::Result<T> {
         let text = self.send(Method::POST, path, &[], Some(body)).await?;
         serde_json::from_str(&text).with_context(|| format!("decoding POST {path}"))
+    }
+
+    pub async fn patch<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> anyhow::Result<T> {
+        let text = self.send(Method::PATCH, path, &[], Some(body)).await?;
+        serde_json::from_str(&text).with_context(|| format!("decoding PATCH {path}"))
     }
 
     /// Raw bytes both ways (artifacts).

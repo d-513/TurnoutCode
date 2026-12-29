@@ -10,29 +10,40 @@ use turnout_protocol::questions::{AnswerValue, FieldInput, QuestionField};
 #[command(
     name = "turnout",
     version,
-    about = "Turnout Code CLI (thin Hub API client)"
+    about = "Turnout Code CLI & interactive TUI (thin Hub API client)"
 )]
 pub struct Cli {
-    /// Hub base URL.
-    #[arg(
-        long,
-        global = true,
-        env = "TURNOUT_HUB_URL",
-        default_value = "http://127.0.0.1:7878"
-    )]
-    pub hub_url: String,
+    /// Hub base URL (falls back to saved CLI login, node.toml, or http://127.0.0.1:7878).
+    #[arg(long, global = true, env = "TURNOUT_HUB_URL")]
+    pub hub_url: Option<String>,
     /// Bearer token (the Hub's `api_token` or a login session token).
     #[arg(long, global = true, env = "TURNOUT_API_TOKEN", hide_env_values = true)]
     pub api_token: Option<String>,
     /// Print raw JSON responses instead of tables.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Subcommand to run. Omit in an interactive terminal to launch the Turnout TUI.
     #[command(subcommand)]
-    pub cmd: Cmd,
+    pub cmd: Option<Cmd>,
+}
+
+#[derive(Debug, Args, Default, Clone, PartialEq, Eq)]
+pub struct TuiArgs {
+    /// Select a project by name or ID on startup.
+    #[arg(long, short = 'p')]
+    pub project: Option<String>,
+    /// Select a branch on startup.
+    #[arg(long, short = 'b')]
+    pub branch: Option<String>,
+    /// Open a specific chat (block) ID on startup.
+    #[arg(long, short = 'c')]
+    pub chat: Option<BlockId>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
+    /// Launch the interactive Turnout TUI (default when run in an interactive terminal).
+    Tui(TuiArgs),
     /// Check Hub health.
     Status,
     /// Show the authenticated user.

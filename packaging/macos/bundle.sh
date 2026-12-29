@@ -4,7 +4,7 @@
 # Bundles:
 #   - `turnout-desktop` (main Tauri v2 GUI executable with embedded web UI)
 #   - `turnoutd`        (sibling node daemon; exposed by Homebrew Cask and staged into Tart VMs)
-#   - `turnout`         (CLI; exposed by Homebrew Cask)
+#   - `turnout`         (CLI & interactive TUI; exposed by Homebrew Cask and emitted standalone too)
 #
 # Signing:
 #   - Default: ad-hoc (`codesign --sign -`).
@@ -218,6 +218,14 @@ else
 fi
 
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+
+# Also emit standalone `turnout` CLI/TUI binary (already stripped, Apple-only verified, and signed).
+STANDALONE_CLI_NAME="turnout-darwin-${ARCH_LABEL}"
+STANDALONE_CLI_PATH="${OUT_DIR}/${STANDALONE_CLI_NAME}"
+cp "${MACOS_DIR}/turnout" "$STANDALONE_CLI_PATH"
+chmod 755 "$STANDALONE_CLI_PATH"
+STANDALONE_CLI_SHA256="$(/usr/bin/shasum -a 256 "$STANDALONE_CLI_PATH" | awk '{print $1}')"
+printf '%s  %s\n' "$STANDALONE_CLI_SHA256" "$STANDALONE_CLI_NAME" > "${STANDALONE_CLI_PATH}.sha256"
 
 DMG_NAME="TurnoutCode-${VERSION}-${ARCH_LABEL}.dmg"
 DMG_PATH="${OUT_DIR}/${DMG_NAME}"
