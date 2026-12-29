@@ -1,6 +1,6 @@
 // The chat's screen (`docs/Computer_Use.md`): noVNC on `WS /blocks/{id}/vnc`, loaded only when the panel opens.
-// View only until "Take over" (the node also drops input until then); the agent waits while the user drives.
-// While view-only, the cursor is always visible (crosshair) and dragging over the screen captures a region PNG
+// Supports both Isolated virtual screens (Sway + WayVNC) and Host user-session CUA (embedded Tight-JPEG RFB).
+// View only until "Take over" (or "Pause agent" in Host mode); while view-only, dragging captures a region PNG
 // to copy, save, or attach directly into the chat composer.
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import type RFB from "@novnc/novnc";
@@ -21,17 +21,59 @@ import {
   type CaptureRect,
   type Point,
 } from "./desktopCapture";
-import { screenFacts, windowName } from "./desktopView";
+import {
+  VNC_QUALITY_PRESETS,
+  nextVncQuality,
+  screenFacts,
+  windowName,
+  type VncQuality,
+} from "./desktopView";
 import { useBox, useZoom, zoomWords } from "./fit";
 
 type Phase = "connecting" | "open" | "closed";
 
-/** One RFB connection while the panel is shown. */
-function useScreen(blockId: BlockId, el: HTMLDivElement | null, enabled: boolean, viewOnly: boolean, fit: boolean) {
+const QUALITY_KEY = "turnout.vnc.quality";
+
+function useVncQuality(): [VncQuality, () => void] {
+  const [quality, setQuality] = useState<VncQuality>(() => {
+    try {
+      const saved = localStorage.getItem(QUALITY_KEY);
+      if (saved === "fast" || saved === "balanced" || saved === "crisp") return saved;
+    } catch {
+      /* storage unavailable */
+    }
+    return "balanced";
+  });
+  const cycle = useCallback(() => {
+    setQuality((q) => {
+      const next = nextVncQuality(q);
+      try {
+        localStorage.setItem(QUALITY_KEY, next);
+      } catch {
+        /* storage unavailable */
+      }
+      return next;
+    });
+  }, []);
+  return [quality, cycle];
+}
+
+/** One RFB connection while the panel is shown. Applies quality/compression live without reconnecting. */
+function useScreen(
+  blockId: BlockId,
+  el: HTMLDivElement | null,
+  enabled: boolean,
+  viewOnly: boolean,
+  fit: boolean,
+  quality: VncQuality,
+  reconnectGen: number,
+) {
   const [phase, setPhase] = useState<Phase>("connecting");
   const rfb = useRef<RFB | null>(null);
   const fitRef = useRef(fit);
   fitRef.current = fit;
+  const qualityRef = useRef(quality);
+  qualityRef.current = quality;
 
   useEffect(() => {
     if (!enabled || !el) return;
@@ -39,6 +81,7 @@ function useScreen(blockId: BlockId, el: HTMLDivElement | null, enabled: boolean
     setPhase("connecting");
     void import("@novnc/novnc").then(({ default: Rfb }) => {
       if (gone) return;
+      const preset = VNC_QUALITY_PRESETS[qualityRef.current];
       const r = new Rfb(el, wsUrl(`/blocks/${encodeURIComponent(blockId)}/vnc`), { wsProtocols: ["binary"] });
       r.scaleViewport = fitRef.current;
       r.clipViewport = false;
@@ -48,7 +91,8 @@ function useScreen(blockId: BlockId, el: HTMLDivElement | null, enabled: boolean
       // dot cursor while the user has control so the pointer never disappears.
       r.showDotCursor = true;
       r.background = "transparent";
-      r.qualityLevel = 8;
+      r.qualityLevel = preset.qualityLevel;
+      r.compressionLevel = preset.compressionLevel;
       r.addEventListener("connect", () => setPhase("open"));
       r.addEventListener("disconnect", () => setPhase("closed"));
       rfb.current = r;
@@ -58,12 +102,21 @@ function useScreen(blockId: BlockId, el: HTMLDivElement | null, enabled: boolean
       rfb.current?.disconnect();
       rfb.current = null;
     };
-  }, [blockId, el, enabled]);
+  }, [blockId, el, enabled, reconnectGen]);
 
   // Whole in its box, or at its own size with the box scrolling (noVNC's screen element scrolls).
   useEffect(() => {
     if (rfb.current) rfb.current.scaleViewport = fit;
   }, [fit, phase]);
+
+  // Apply Tight quality + zlib compression level live (noVNC re-sends SetEncodings immediately).
+  useEffect(() => {
+    const r = rfb.current;
+    if (!r) return;
+    const preset = VNC_QUALITY_PRESETS[quality];
+    r.qualityLevel = preset.qualityLevel;
+    r.compressionLevel = preset.compressionLevel;
+  }, [quality, phase]);
 
   useEffect(() => {
     const r = rfb.current;
@@ -97,10 +150,13 @@ export function DesktopPanel({
   const [busy, setBusy] = useState(false);
   const [captureBusy, setCaptureBusy] = useState<"copy" | "save" | "attach" | null>(null);
   const [copied, setCopied] = useState(false);
+  const [reconnectGen, setReconnectGen] = useState(0);
   const [zoom, toggleZoom] = useZoom("screen");
+  const [quality, cycleQuality] = useVncQuality();
   const box = useBox(el);
+  const isHost = desktop.mode === "host";
   const taken = desktop.taken_over;
-  const phase = useScreen(blockId, el, !offline, !taken, zoom === "fit");
+  const phase = useScreen(blockId, el, !offline, !taken, zoom === "fit", quality, reconnectGen);
   // noVNC scales the screen to its box, up as well as down.
   const scale = box.width && box.height && desktop.width && desktop.height ? Math.min(box.width / desktop.width, box.height / desktop.height) : 1;
 
@@ -108,6 +164,10 @@ export function DesktopPanel({
   const [selection, setSelection] = useState<CaptureRect | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragStart = useRef<Point | null>(null);
+  // Cache canvas bounding rect during drag to avoid synchronous reflow on every pointermove.
+  const dragCanvasBox = useRef<Box | null>(null);
+  const moveRaf = useRef<number>(0);
+  const pendingPoint = useRef<Point | null>(null);
   const [, bumpLayout] = useState(0);
 
   const canCapture = !offline && !taken && phase === "open";
@@ -119,8 +179,17 @@ export function DesktopPanel({
       setSelection(null);
       setDragging(false);
       dragStart.current = null;
+      dragCanvasBox.current = null;
     }
   }, [canCapture, zoom]);
+
+  useEffect(() => {
+    return () => {
+      if (moveRaf.current && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(moveRaf.current);
+      }
+    };
+  }, []);
 
   // Escape cancels an active capture selection.
   useEffect(() => {
@@ -131,6 +200,7 @@ export function DesktopPanel({
         setSelection(null);
         setDragging(false);
         dragStart.current = null;
+        dragCanvasBox.current = null;
       }
     };
     window.addEventListener("keydown", onKey);
@@ -169,6 +239,7 @@ export function DesktopPanel({
     }
     const start = { x: e.clientX, y: e.clientY };
     dragStart.current = start;
+    dragCanvasBox.current = toBox(canvas.getBoundingClientRect());
     setDragging(true);
     setSelection(null);
     setCopied(false);
@@ -176,20 +247,39 @@ export function DesktopPanel({
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!dragging || !dragStart.current) return;
-    const canvas = canvasOf();
-    if (!canvas) return;
-    const fb = { width: canvas.width || desktop.width, height: canvas.height || desktop.height };
-    setSelection(selectionFromDrag(dragStart.current, { x: e.clientX, y: e.clientY }, toBox(canvas.getBoundingClientRect()), fb));
+    pendingPoint.current = { x: e.clientX, y: e.clientY };
+    const apply = () => {
+      moveRaf.current = 0;
+      const pt = pendingPoint.current;
+      const start = dragStart.current;
+      const canvas = canvasOf();
+      if (!pt || !start || !canvas) return;
+      const cBox = dragCanvasBox.current ?? toBox(canvas.getBoundingClientRect());
+      const fb = { width: canvas.width || desktop.width, height: canvas.height || desktop.height };
+      setSelection(selectionFromDrag(start, pt, cBox, fb));
+    };
+    if (typeof requestAnimationFrame === "function") {
+      if (!moveRaf.current) moveRaf.current = requestAnimationFrame(apply);
+    } else {
+      apply();
+    }
   };
 
   const finishDrag = (e: PointerEvent<HTMLDivElement>) => {
     if (!dragging || !dragStart.current) return;
+    if (moveRaf.current && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(moveRaf.current);
+      moveRaf.current = 0;
+    }
     const canvas = canvasOf();
     if (canvas) {
+      const cBox = dragCanvasBox.current ?? toBox(canvas.getBoundingClientRect());
       const fb = { width: canvas.width || desktop.width, height: canvas.height || desktop.height };
-      setSelection(selectionFromDrag(dragStart.current, { x: e.clientX, y: e.clientY }, toBox(canvas.getBoundingClientRect()), fb));
+      setSelection(selectionFromDrag(dragStart.current, { x: e.clientX, y: e.clientY }, cBox, fb));
     }
     dragStart.current = null;
+    dragCanvasBox.current = null;
+    pendingPoint.current = null;
     setDragging(false);
     try {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
@@ -259,9 +349,16 @@ export function DesktopPanel({
       ? clampActionBar(overlayBox, { width: stageRect.width, height: stageRect.height }, { width: projectId ? 330 : 230, height: 36 })
       : null;
 
+  const qualityPreset = VNC_QUALITY_PRESETS[quality];
+
   return (
     <div className="@container/pane flex h-full min-h-0 flex-col bg-bg" role="region" aria-label="Screen">
       <header className="flex min-h-10 shrink-0 items-center gap-2 border-b border-line py-1 pr-2 pl-3">
+        {isHost ? (
+          <span className="shrink-0 rounded-md border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[11px] font-medium text-fg">
+            Host session
+          </span>
+        ) : null}
         {desktop.windows.length > 0 ? (
           <nav aria-label="Windows" className="scrollbar-none flex min-w-0 flex-1 gap-3 overflow-x-auto text-xs">
             {desktop.windows.map((w) => (
@@ -285,7 +382,15 @@ export function DesktopPanel({
         ) : (
           <span className="min-w-0 flex-1 truncate text-xs text-faint">No windows</span>
         )}
-        <span className="hidden shrink-0 text-xs text-faint tabular-nums @min-[34rem]/pane:inline">{screenFacts(desktop)}</span>
+        <span className="hidden shrink-0 text-xs text-faint tabular-nums @min-[38rem]/pane:inline">{screenFacts(desktop)}</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          title={`Stream quality: ${qualityPreset.label} — ${qualityPreset.hint}. Click to switch.`}
+          onClick={cycleQuality}
+        >
+          {qualityPreset.label}
+        </Button>
         <Button size="sm" variant="ghost" aria-pressed={zoom === "actual"} title={zoom === "fit" ? "Show the screen at its own size and scroll" : "Show the whole screen"} onClick={toggleZoom}>
           {zoomWords(zoom, scale)}
         </Button>
@@ -298,20 +403,35 @@ export function DesktopPanel({
             title="Capture full screen (or drag on the screen to capture a region)"
             onClick={selectFullScreen}
           >
-            <span className="hidden @min-[26rem]/pane:inline">Screenshot</span>
+            <span className="hidden @min-[28rem]/pane:inline">Screenshot</span>
           </Button>
         ) : null}
         <Button
           size="sm"
           variant="ghost"
-          disabled={offline || busy || phase !== "open"}
-          title={offline ? NEEDS_HUB : taken ? "The agent can use the screen again" : "The agent waits while you use it"}
+          disabled={offline || busy || (!isHost && phase !== "open")}
+          title={
+            offline
+              ? NEEDS_HUB
+              : isHost
+                ? taken
+                  ? "Allow the agent to resume controlling your host desktop"
+                  : "Emergency stop: immediately block agent mouse and keyboard input on your desktop"
+                : taken
+                  ? "The agent can use the screen again"
+                  : "The agent waits while you use it"
+          }
           onClick={() => void take(!taken)}
         >
-          {taken ? "Give back" : "Take over"}
+          {isHost ? (taken ? "Resume agent" : "Pause agent") : taken ? "Give back" : "Take over"}
         </Button>
         {actions}
       </header>
+      {isHost && taken ? (
+        <div role="status" className="border-b border-warn/30 bg-warn/10 px-3 py-1.5 text-xs text-fg">
+          Agent paused — mouse and keyboard input on your host desktop are blocked until you resume.
+        </div>
+      ) : null}
       <ErrorLine error={error} className="px-4 pt-2" />
       <div
         ref={stageRef}
@@ -430,9 +550,21 @@ export function DesktopPanel({
               </div>
             ) : null}
             {phase !== "open" ? (
-              <p className="pointer-events-none absolute inset-x-0 top-1/2 text-center text-sm text-muted">
-                {phase === "connecting" ? "Connecting." : "The screen closed the connection."}
-              </p>
+              <div className="pointer-events-none absolute inset-x-0 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 text-center">
+                <p className="text-sm text-muted">
+                  {phase === "connecting" ? "Connecting." : "The screen closed the connection."}
+                </p>
+                {phase === "closed" ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="pointer-events-auto"
+                    onClick={() => setReconnectGen((n) => n + 1)}
+                  >
+                    Reconnect
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
           </>
         )}

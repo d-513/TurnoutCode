@@ -648,7 +648,7 @@ impl Scheduler {
             model: None,
             effort: None,
             use_browser: Some(b.use_browser),
-            use_desktop: Some(b.use_desktop),
+            desktop_mode: Some(b.desktop_mode),
             target_node_id: node,
             sandbox_backend_id: None,
             prompt: Some(prompt),

@@ -383,6 +383,8 @@ fn caps() -> NodeCapabilities {
             harnesses: vec![HarnessKind::ClaudeCode, HarnessKind::Codex],
             git_version: Some("2.47".into()),
             gui: false,
+            host_gui: false,
+            host_gui_backend: None,
         }),
         built_in: vec![],
     }
@@ -408,7 +410,7 @@ impl H {
             repo: None,
             default_branch: "main".into(),
             default_use_browser: true,
-            default_use_desktop: false,
+            default_desktop_mode: turnout_protocol::desktop::DesktopMode::Off,
             created_at: now_ms(),
         };
         db::projects::insert(&self.state.db, self.admin_id, &p)
@@ -494,7 +496,7 @@ impl H {
                 model: None,
                 effort: None,
                 use_browser: None,
-                use_desktop: None,
+                desktop_mode: None,
                 target_node_id: Some(node),
                 sandbox_backend_id: None,
                 prompt: Some("do it".into()),

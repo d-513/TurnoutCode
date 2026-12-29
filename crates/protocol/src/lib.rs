@@ -114,9 +114,12 @@ pub fn specta_types() -> specta::Types {
         .register_mut::<browser::BrowserViewMsg>()
         .register_mut::<browser::BrowserIn>();
     // desktop
-    t.register_mut::<desktop::DesktopState>()
+    t.register_mut::<desktop::DesktopMode>()
+        .register_mut::<desktop::DesktopState>()
         .register_mut::<desktop::DesktopWindow>()
         .register_mut::<desktop::DesktopTakeRequest>()
+        .register_mut::<desktop::DesktopPermission>()
+        .register_mut::<desktop::HostDesktopStatusInfo>()
         .register_mut::<desktop::DesktopStatusInfo>();
     // model
     t.register_mut::<model::Project>()

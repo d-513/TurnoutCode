@@ -109,7 +109,7 @@ pub async fn create(
             model: req.model,
             effort: req.effort,
             use_browser: req.use_browser,
-            use_desktop: req.use_desktop,
+            desktop_mode: req.desktop_mode,
             target_node_id: req.target_node_id,
             sandbox_backend_id: req.sandbox_backend_id,
             prompt: req.prompt,

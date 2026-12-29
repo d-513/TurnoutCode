@@ -146,7 +146,7 @@ async fn a_real_screen_runs_an_app_the_agent_sees_and_drives() {
 
     // A GTK app started with the chat's variables opens on the screen.
     if let Some(yad) = on_path("yad") {
-        let mut app_env = desktops.env(chat);
+        let mut app_env = desktops.env(chat, DesktopMode::Isolated);
         app_env.extend(env.clone());
         let mut app = crate::runner::procs::command(
             vec![
@@ -253,16 +253,21 @@ async fn without_programs_there_is_no_screen_and_no_display() {
         off: false,
         rt_root: tmp.path().join("rt"),
         state_root: tmp.path().join("state"),
-        link,
+        link: link.clone(),
         groups: Weak::new(),
         slots: Arc::new(Semaphore::new(CAP)),
         open: Default::default(),
         starting: Default::default(),
+        host: host::HostManager::new(link),
     };
     let chat = BlockId::new();
     assert!(!d.available());
-    assert!(d.env(chat).is_empty());
-    assert!(d.describe(chat).contains("sway missing"));
+    assert!(d.env(chat, DesktopMode::Isolated).is_empty());
+    assert!(d.env(chat, DesktopMode::Off).is_empty());
+    assert!(
+        d.describe(chat, DesktopMode::Isolated)
+            .contains("sway missing")
+    );
     let err = d.get_or_start(chat, vec![]).await.err().unwrap();
     assert!(format!("{err}").contains("no desktop_* tools"), "{err}");
 }

@@ -1,24 +1,37 @@
-//! RFB client-to-server filtering for the user's view of a chat's screen.
+//! RFB client-to-server filtering and high-throughput relay for the user's view of a chat's
+//! screen (`docs/Computer_Use.md`).
 //!
-//! The node reads what the viewer sends (RFB client messages are few and simply framed) and lets
-//! keys, pointer and clipboard through only while the user has taken over; everything from the
-//! VNC server passes as it is.
+//! Performance optimizations:
+//! - Downlink (`wayvnc` -> QUIC) uses a reusable 128 KiB buffer (`VNC_RELAY_BUF`, 16x larger than
+//!   `tokio::io::copy`'s 8 KiB default) to drastically cut syscalls and let QUIC coalesce frames.
+//! - Uplink (`Filter`) uses `bytes::BytesMut` + reusable output buffers (`feed_into`) so steady-state
+//!   60–120Hz pointer/key traffic performs zero heap allocations per RFB message.
+//! - Routes seamlessly to either Isolated Sway (`wayvnc`) or Host CUA (`rfb_server`).
 
 #[cfg(target_os = "linux")]
 use super::Desktops;
+use bytes::{Buf, BytesMut};
 #[cfg(target_os = "linux")]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(target_os = "linux")]
 use turnout_protocol::ids::BlockId;
 
+/// Reusable downlink buffer size for `wayvnc` -> QUIC relay (128 KiB vs tokio's 8 KiB default).
+#[cfg(target_os = "linux")]
+const VNC_RELAY_BUF: usize = 128 * 1024;
+
 #[cfg(target_os = "linux")]
 impl Desktops {
-    /// Serve one viewer until either side ends.
+    /// Serve one viewer until either side ends. Supports both Host CUA sessions (via the embedded
+    /// Tight-JPEG RFB server) and Isolated Sway screens (via `wayvnc` + zero-alloc `Filter`).
     pub async fn view<W, R>(&self, chat: BlockId, mut send: W, mut recv: R) -> anyhow::Result<()>
     where
         W: AsyncWrite + Unpin + Send,
         R: AsyncRead + Unpin + Send,
     {
+        if self.host.get(chat).is_some() {
+            return self.host.view(chat, send, recv).await;
+        }
         let Some(d) = self.get(chat) else {
             let _ = send.shutdown().await;
             anyhow::bail!("the chat has no screen");
@@ -29,28 +42,36 @@ impl Desktops {
         d.viewer(true);
         let _gone = Leaving(d.clone());
         let down = async {
-            let _ = tokio::io::copy(&mut vr, &mut send).await;
+            let mut buf = vec![0u8; VNC_RELAY_BUF];
+            loop {
+                let n = match vr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                if send.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
             let _ = send.shutdown().await;
         };
         let up = async {
             let mut filter = Filter::default();
-            let mut buf = vec![0u8; 16 * 1024];
+            let mut in_buf = vec![0u8; 32 * 1024];
+            let mut out_buf = Vec::with_capacity(32 * 1024);
             loop {
-                let n = match recv.read(&mut buf).await {
+                let n = match recv.read(&mut in_buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
-                let out = match filter.feed(&buf[..n], d.is_taken()) {
-                    Ok(o) => o,
-                    Err(e) => {
-                        tracing::debug!(error = %e, "viewer sent something else than RFB");
-                        break;
-                    }
-                };
-                if (filter.input_seen && d.is_taken()) || !out.is_empty() {
+                out_buf.clear();
+                if let Err(e) = filter.feed_into(&in_buf[..n], d.is_taken(), &mut out_buf) {
+                    tracing::debug!(error = %e, "viewer sent something else than RFB");
+                    break;
+                }
+                if (filter.input_seen && d.is_taken()) || !out_buf.is_empty() {
                     d.touch();
                 }
-                if !out.is_empty() && vw.write_all(&out).await.is_err() {
+                if !out_buf.is_empty() && vw.write_all(&out_buf).await.is_err() {
                     break;
                 }
             }
@@ -87,11 +108,11 @@ enum Stage {
     Messages,
 }
 
-/// Reads client-to-server RFB and keeps what may pass.
+/// Reads client-to-server RFB and keeps what may pass, without per-message heap allocations.
 #[derive(Debug, Default)]
 pub struct Filter {
     stage: Stage,
-    buf: Vec<u8>,
+    buf: BytesMut,
     /// Input arrived since the last look.
     pub input_seen: bool,
 }
@@ -102,63 +123,78 @@ impl Filter {
     pub fn post_init() -> Self {
         Self {
             stage: Stage::Messages,
-            buf: Vec::new(),
+            buf: BytesMut::new(),
             input_seen: false,
         }
     }
 
-    /// Bytes from the viewer -> bytes for wayvnc. Input (keys, pointer, clipboard) only when
-    /// `taken`. `Err`: not RFB as we know it; the connection ends.
-    pub fn feed(&mut self, data: &[u8], taken: bool) -> anyhow::Result<Vec<u8>> {
+    /// Append bytes for wayvnc into `out` (reusable buffer; zero per-message allocations in steady
+    /// state). Input (keys, pointer, clipboard) passes only when `taken`.
+    pub fn feed_into(&mut self, data: &[u8], taken: bool, out: &mut Vec<u8>) -> anyhow::Result<()> {
         self.buf.extend_from_slice(data);
         self.input_seen = false;
-        let mut out = vec![];
         loop {
             let need = match self.stage {
                 Stage::Version => 12,
                 Stage::Security | Stage::Init => 1,
                 Stage::Messages => match message_len(&self.buf)? {
                     Some(n) => n,
-                    None => return Ok(out),
+                    None => return Ok(()),
                 },
             };
             if self.buf.len() < need {
-                return Ok(out);
+                return Ok(());
             }
-            let msg: Vec<u8> = self.buf.drain(..need).collect();
             match self.stage {
                 Stage::Version => {
-                    anyhow::ensure!(msg.starts_with(b"RFB 003."), "not an RFB version");
+                    anyhow::ensure!(self.buf.starts_with(b"RFB 003."), "not an RFB version");
+                    out.extend_from_slice(&self.buf[..need]);
+                    self.buf.advance(need);
                     self.stage = Stage::Security;
-                    out.extend(msg);
                 }
                 Stage::Security => {
-                    anyhow::ensure!(msg[0] == 1, "security type {} (only None)", msg[0]);
+                    anyhow::ensure!(
+                        self.buf[0] == 1,
+                        "security type {} (only None)",
+                        self.buf[0]
+                    );
+                    out.push(self.buf[0]);
+                    self.buf.advance(1);
                     self.stage = Stage::Init;
-                    out.extend(msg);
                 }
                 Stage::Init => {
+                    out.push(self.buf[0]);
+                    self.buf.advance(1);
                     self.stage = Stage::Messages;
-                    out.extend(msg);
                 }
                 Stage::Messages => {
-                    let input = is_input(&msg);
+                    let input = is_input(&self.buf[..need]);
                     self.input_seen |= input;
                     if !input || taken {
-                        out.extend(msg);
+                        out.extend_from_slice(&self.buf[..need]);
                     }
+                    self.buf.advance(need);
                 }
             }
         }
     }
+
+    /// Convenience wrapper returning a newly allocated `Vec<u8>`.
+    pub fn feed(&mut self, data: &[u8], taken: bool) -> anyhow::Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(data.len());
+        self.feed_into(data, taken, &mut out)?;
+        Ok(out)
+    }
 }
 
 /// Keys, pointer, clipboard (and QEMU's extended key event).
+#[inline]
 fn is_input(msg: &[u8]) -> bool {
     matches!(msg[0], 4..=6) || (msg[0] == 255 && msg.get(1) == Some(&0))
 }
 
 /// The length of the client message at the start of `b`, `None` if more is needed to tell.
+#[inline]
 fn message_len(b: &[u8]) -> anyhow::Result<Option<usize>> {
     let Some(&kind) = b.first() else {
         return Ok(None);
@@ -243,7 +279,7 @@ mod tests {
         let mut f = Filter::default();
         let mut out = vec![];
         for b in &stream {
-            out.extend(f.feed(&[*b], true).unwrap());
+            f.feed_into(&[*b], true, &mut out).unwrap();
         }
         assert_eq!(out, stream);
         // Without taking over, the clipboard stays out.

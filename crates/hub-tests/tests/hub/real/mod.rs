@@ -285,6 +285,8 @@ async fn node_with(
             harnesses: vec![HarnessKind::Codex],
             git_version: None,
             gui: false,
+            host_gui: false,
+            host_gui_backend: None,
         }),
         built_in: vec![],
     };

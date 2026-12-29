@@ -141,7 +141,7 @@ pub async fn get_config(
 ) -> ApiResult<Json<NodeConfigView>> {
     let node = require_owned_node(&state, &auth, &id).await?;
     match sched.ask_node(node.id, HubRequest::GetNodeConfig).await? {
-        DaemonResponse::NodeConfig(RpcJson(cfg)) => Ok(Json(cfg)),
+        DaemonResponse::NodeConfig(cfg) => Ok(Json(cfg.0)),
         _ => Err(ApiErr::Conflict("unexpected answer from the node".into())),
     }
 }
@@ -160,7 +160,7 @@ pub async fn update_config(
         .ask_node(node.id, HubRequest::UpdateNodeConfig { req: RpcJson(req) })
         .await?
     {
-        DaemonResponse::NodeConfig(RpcJson(cfg)) => Ok(Json(cfg)),
+        DaemonResponse::NodeConfig(cfg) => Ok(Json(cfg.0)),
         _ => Err(ApiErr::Conflict("unexpected answer from the node".into())),
     }
 }

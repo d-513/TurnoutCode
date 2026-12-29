@@ -325,7 +325,7 @@ impl HostImpl {
                 model: None,
                 effort: None,
                 use_browser: None,
-                use_desktop: None,
+                desktop_mode: None,
                 target_node_id: None,
                 sandbox_backend_id: None,
                 prompt: Some(format!("{}\n\n{prompt}", origin(&self.name, &title))),

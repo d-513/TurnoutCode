@@ -199,13 +199,13 @@ impl Scheduler {
             b.effort,
             b.permission_mode,
             b.use_browser,
-            b.use_desktop,
+            b.desktop_mode,
         ) != (
             &before.model,
             before.effort,
             before.permission_mode,
             before.use_browser,
-            before.use_desktop,
+            before.desktop_mode,
         ) {
             // Reach whichever node currently holds or runs this chat's session, screen or browser,
             // including idle chats whose screen/browser is still open on the branch holder.
@@ -231,7 +231,7 @@ impl Scheduler {
                     model: b.model.clone(),
                     effort: b.effort,
                     use_browser: b.use_browser,
-                    use_desktop: b.use_desktop,
+                    desktop_mode: b.desktop_mode,
                 };
                 self.best_effort(node_id, req).await;
             }
@@ -301,8 +301,8 @@ impl Scheduler {
             b.use_browser = v;
             touched = true;
         }
-        if let Some(v) = req.use_desktop {
-            b.use_desktop = v;
+        if let Some(v) = req.desktop_mode {
+            b.desktop_mode = v;
             touched = true;
         }
         if let Some(pin) = req.pinned {

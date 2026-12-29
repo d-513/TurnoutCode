@@ -1,5 +1,6 @@
-//! Per-project capability defaults (`default_use_browser`, `default_use_desktop`), per-chat
-//! inheritance/overrides, and notifying the node holding an idle chat's screen when toggled off.
+//! Per-project capability defaults (`default_use_browser`, `default_desktop_mode`), per-chat
+//! inheritance/overrides (`off` | `isolated` | `host`), and notifying the node holding an idle
+//! chat's screen when toggled or switched between modes.
 
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +17,7 @@ use turnout_hub::{
     transport::NodeRegistry,
 };
 use turnout_protocol::{
-    desktop::DesktopState,
+    desktop::{DesktopMode, DesktopState},
     ids::{BlockId, NodeId},
     model::{BlockStatus, HarnessKind, IsolationTier, NodeCapabilities, RunnerCapabilities},
     rpc::{DaemonEvent, DaemonResponse, Hello, HubRequest, RpcResult},
@@ -62,6 +63,8 @@ impl TestHub {
             dir.path().to_str().unwrap(),
             "--api-token",
             TOKEN,
+            "--secret-key",
+            "1111111111111111111111111111111111111111111111111111111111111111",
         ])
         .unwrap();
         let db = db::test_pool().await;
@@ -98,7 +101,7 @@ impl TestHub {
         }
     }
 
-    async fn join_runner(&self, name: &str, gui: bool) -> NodeId {
+    async fn join_runner(&self, name: &str, gui: bool, host_gui: bool) -> NodeId {
         let jt = self
             .sched
             .mint_join_token_for(self.admin_id, name, None)
@@ -111,6 +114,8 @@ impl TestHub {
                 harnesses: vec![HarnessKind::ClaudeCode],
                 git_version: Some("2.47".into()),
                 gui,
+                host_gui,
+                host_gui_backend: host_gui.then(|| "linux_wayland".into()),
             }),
             built_in: vec![],
             build: None,
@@ -171,11 +176,11 @@ impl TestHub {
 }
 
 #[tokio::test]
-async fn project_defaults_make_virtual_screen_opt_in_and_chats_inherit_them() {
+async fn project_defaults_make_desktop_cua_opt_in_and_chats_inherit_modes() {
     let h = TestHub::start().await;
-    let n = h.join_runner("desktop-box", true).await;
+    let n = h.join_runner("desktop-box", true, true).await;
 
-    // 1. Default new project: browser ON, virtual screen OFF (opt-in).
+    // 1. Default new project: browser ON, desktop_mode OFF (opt-in).
     let (st, p) = h
         .post(
             "/projects",
@@ -184,10 +189,10 @@ async fn project_defaults_make_virtual_screen_opt_in_and_chats_inherit_them() {
         .await;
     assert_eq!(st, 200, "{p}");
     assert_eq!(p["default_use_browser"], true);
-    assert_eq!(p["default_use_desktop"], false);
+    assert_eq!(p["default_desktop_mode"], "off");
     let pid = p["id"].as_str().unwrap();
 
-    // 2. New chat omitting `use_browser` / `use_desktop` inherits project defaults.
+    // 2. New chat omitting `use_browser` / `desktop_mode` inherits project defaults.
     let (st, b1) = h
         .post(
             &format!("/projects/{pid}/blocks"),
@@ -206,20 +211,20 @@ async fn project_defaults_make_virtual_screen_opt_in_and_chats_inherit_them() {
         .await;
     assert_eq!(st, 200, "{b1}");
     assert_eq!(b1["use_browser"], true);
-    assert_eq!(b1["use_desktop"], false);
+    assert_eq!(b1["desktop_mode"], "off");
 
-    // 3. Explicit per-chat opt-in overrides the project default.
+    // 3. Explicit per-chat opt-in to isolated or host overrides the project default.
     let (st, b2) = h
         .post(
             &format!("/projects/{pid}/blocks"),
             json!({
-                "title": "Opt in",
+                "title": "Opt in host",
                 "branch": "feat/gui",
                 "parent_branch": "main",
                 "harness": "claude_code",
                 "permission_mode": null,
                 "effort": null,
-                "use_desktop": true,
+                "desktop_mode": "host",
                 "target_node_id": n,
                 "prompt": "open app",
                 "depends_on": []
@@ -228,22 +233,22 @@ async fn project_defaults_make_virtual_screen_opt_in_and_chats_inherit_them() {
         .await;
     assert_eq!(st, 200, "{b2}");
     assert_eq!(b2["use_browser"], true);
-    assert_eq!(b2["use_desktop"], true);
+    assert_eq!(b2["desktop_mode"], "host");
 
     // 4. Updating project defaults via PATCH /projects/{id} changes defaults for subsequent chats.
     let (st, updated) = h
         .patch(
             &format!("/projects/{pid}"),
-            json!({"default_use_browser": false, "default_use_desktop": true}),
+            json!({"default_use_browser": false, "default_desktop_mode": "isolated"}),
         )
         .await;
     assert_eq!(st, 200, "{updated}");
     assert_eq!(updated["default_use_browser"], false);
-    assert_eq!(updated["default_use_desktop"], true);
+    assert_eq!(updated["default_desktop_mode"], "isolated");
     let (st, fetched) = h.get(&format!("/projects/{pid}")).await;
     assert_eq!(st, 200);
     assert_eq!(fetched["default_use_browser"], false);
-    assert_eq!(fetched["default_use_desktop"], true);
+    assert_eq!(fetched["default_desktop_mode"], "isolated");
 
     let (st, b3) = h
         .post(
@@ -263,7 +268,7 @@ async fn project_defaults_make_virtual_screen_opt_in_and_chats_inherit_them() {
         .await;
     assert_eq!(st, 200, "{b3}");
     assert_eq!(b3["use_browser"], false);
-    assert_eq!(b3["use_desktop"], true);
+    assert_eq!(b3["desktop_mode"], "isolated");
 
     // 5. Creating a project with explicit defaults persists them immediately.
     let (st, gui_proj) = h
@@ -274,23 +279,23 @@ async fn project_defaults_make_virtual_screen_opt_in_and_chats_inherit_them() {
                 "origin_url": null,
                 "default_branch": null,
                 "default_use_browser": false,
-                "default_use_desktop": true
+                "default_desktop_mode": "host"
             }),
         )
         .await;
     assert_eq!(st, 200, "{gui_proj}");
     assert_eq!(gui_proj["default_use_browser"], false);
-    assert_eq!(gui_proj["default_use_desktop"], true);
+    assert_eq!(gui_proj["default_desktop_mode"], "host");
 }
 
 #[tokio::test]
-async fn toggling_desktop_off_on_idle_chat_still_configures_node_with_open_screen() {
+async fn switching_desktop_mode_on_idle_chat_configures_node_with_open_screen() {
     let h = TestHub::start().await;
-    let n = h.join_runner("gui-box", true).await;
+    let n = h.join_runner("gui-box", true, true).await;
     let (_, p) = h
         .post(
             "/projects",
-            json!({"name": "app", "origin_url": null, "default_branch": null, "default_use_desktop": true}),
+            json!({"name": "app", "origin_url": null, "default_branch": null, "default_desktop_mode": "isolated"}),
         )
         .await;
     let pid = p["id"].as_str().unwrap();
@@ -318,6 +323,7 @@ async fn toggling_desktop_off_on_idle_chat_still_configures_node_with_open_scree
         bid,
         n,
         Some(DesktopState {
+            mode: DesktopMode::Isolated,
             width: 1280,
             height: 800,
             scale: 1,
@@ -338,12 +344,12 @@ async fn toggling_desktop_off_on_idle_chat_still_configures_node_with_open_scree
         .await;
     h.dispatch.take();
 
-    // User turns virtual screen OFF while the chat is idle -> node MUST receive ConfigureBlock(use_desktop: false).
+    // Switch isolated -> host: node receives ConfigureBlock(desktop_mode: Host) so it closes Sway.
     let (st, patched) = h
-        .patch(&format!("/blocks/{bid}"), json!({"use_desktop": false}))
+        .patch(&format!("/blocks/{bid}"), json!({"desktop_mode": "host"}))
         .await;
     assert_eq!(st, 200, "{patched}");
-    assert_eq!(patched["use_desktop"], false);
+    assert_eq!(patched["desktop_mode"], "host");
     let sent = h.dispatch.take();
     assert!(
         sent.iter().any(|(node, req)| *node == n
@@ -351,10 +357,30 @@ async fn toggling_desktop_off_on_idle_chat_still_configures_node_with_open_scree
                 req,
                 HubRequest::ConfigureBlock {
                     block_id,
-                    use_desktop: false,
+                    desktop_mode: DesktopMode::Host,
                     ..
                 } if *block_id == bid
             )),
-        "expected ConfigureBlock(use_desktop: false) to node {n}, got {sent:?}"
+        "expected ConfigureBlock(desktop_mode: Host) to node {n}, got {sent:?}"
+    );
+
+    // Switch host -> off: node receives ConfigureBlock(desktop_mode: Off).
+    let (st, patched) = h
+        .patch(&format!("/blocks/{bid}"), json!({"desktop_mode": "off"}))
+        .await;
+    assert_eq!(st, 200, "{patched}");
+    assert_eq!(patched["desktop_mode"], "off");
+    let sent = h.dispatch.take();
+    assert!(
+        sent.iter().any(|(node, req)| *node == n
+            && matches!(
+                req,
+                HubRequest::ConfigureBlock {
+                    block_id,
+                    desktop_mode: DesktopMode::Off,
+                    ..
+                } if *block_id == bid
+            )),
+        "expected ConfigureBlock(desktop_mode: Off) to node {n}, got {sent:?}"
     );
 }

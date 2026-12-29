@@ -505,19 +505,33 @@ export function LocalNodeSettings() {
 
         <Group
           id="local.desktop"
-          title="Virtual screen for agents"
+          title="Computer use (Screens for agents)"
           description={
             settings.desktop?.detail ??
-            "Opt-in isolated desktop per chat for GUI apps (Sway on Linux, Tart macOS VM or Podman/Docker sandbox on macOS)."
+            "Mutually exclusive per-chat modes: Isolated virtual screen (Sway on Linux / sandboxes) or Host session (your real Linux or macOS desktop)."
           }
         >
-          <InfoRow label="Status" value={settings.desktop?.summary ?? "Unknown"} mono={false} />
+          <InfoRow label="Isolated screen" value={settings.desktop?.summary ?? "Unknown"} mono={false} />
           {settings.desktop?.available ? (
             <InfoRow
-              label="Backend"
+              label="Isolated backend"
               value={settings.desktop.backend === "sway" ? "Headless Sway + WayVNC" : settings.desktop.backend}
               mono={false}
             />
+          ) : null}
+          {settings.desktop?.host ? (
+            <>
+              <InfoRow label="Host session" value={settings.desktop.host.summary} mono={false} />
+              <InfoRow label="Host detail" value={settings.desktop.host.detail} mono={false} />
+              {settings.desktop.host.permissions?.map((perm) => (
+                <InfoRow
+                  key={perm.name}
+                  label={perm.name}
+                  value={`${perm.granted ? "Ready" : "Needed"} — ${perm.detail}`}
+                  mono={false}
+                />
+              ))}
+            </>
           ) : null}
         </Group>
 

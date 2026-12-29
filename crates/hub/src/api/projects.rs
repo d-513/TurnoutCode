@@ -107,7 +107,7 @@ pub async fn create(
         repo: origin_url.as_deref().and_then(forge::origin::repo_path),
         default_branch,
         default_use_browser: req.default_use_browser.unwrap_or(true),
-        default_use_desktop: req.default_use_desktop.unwrap_or(false),
+        default_desktop_mode: req.default_desktop_mode.unwrap_or_default(),
         created_at: now_ms(),
     };
     db::projects::insert(&state.db, auth.user_id, &p).await?;
@@ -184,13 +184,13 @@ pub async fn update(
             p = project(&state, auth.user_id, &id).await?;
         }
     }
-    if req.default_use_browser.is_some() || req.default_use_desktop.is_some() {
+    if req.default_use_browser.is_some() || req.default_desktop_mode.is_some() {
         let browser = req.default_use_browser.unwrap_or(p.default_use_browser);
-        let desktop = req.default_use_desktop.unwrap_or(p.default_use_desktop);
-        if browser != p.default_use_browser || desktop != p.default_use_desktop {
+        let desktop = req.default_desktop_mode.unwrap_or(p.default_desktop_mode);
+        if browser != p.default_use_browser || desktop != p.default_desktop_mode {
             db::projects::set_capabilities(&state.db, p.id, browser, desktop).await?;
             p.default_use_browser = browser;
-            p.default_use_desktop = desktop;
+            p.default_desktop_mode = desktop;
         }
     }
     if let Some(enabled) = req.codegraph_enabled {
@@ -550,7 +550,7 @@ async fn pr_task(
             model: None,
             effort: None,
             use_browser: None,
-            use_desktop: None,
+            desktop_mode: None,
             target_node_id: None,
             sandbox_backend_id: None,
             prompt: Some(prompt),
@@ -724,7 +724,7 @@ pub async fn pr_action(
                     model: None,
                     effort: None,
                     use_browser: None,
-                    use_desktop: None,
+                    desktop_mode: None,
                     target_node_id,
                     sandbox_backend_id: None,
                     prompt: None,

@@ -150,6 +150,8 @@ pub async fn runner_capabilities() -> RunnerCapabilities {
         harnesses: detect_harnesses(),
         git_version: git_version().await,
         gui: detect_gui(),
+        host_gui: crate::runner::desktop::host_available(),
+        host_gui_backend: crate::runner::desktop::host_backend(),
     }
 }
 

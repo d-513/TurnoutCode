@@ -147,7 +147,8 @@ function ProjectCard({
           <p className="truncate font-mono text-2xs text-faint">
             {repo ?? "Only on the Hub, no origin"}
             {folder ? <> · {folder}</> : null}
-            {project.default_use_desktop ? <> · virtual screen on by default</> : null}
+            {project.default_desktop_mode === "isolated" ? <> · isolated screen on by default</> : null}
+            {project.default_desktop_mode === "host" ? <> · host desktop on by default</> : null}
           </p>
         </div>
         {project.origin_url ? (

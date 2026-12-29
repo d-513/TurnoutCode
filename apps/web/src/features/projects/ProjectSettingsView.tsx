@@ -16,7 +16,11 @@ import {
 } from "../../store/app";
 import { navigate, type ProjectSettingsTab } from "../../lib/router";
 import { getProjectFolders, isTauri, pickFolder, setProjectFolder } from "../../lib/tauri";
-import { projectCapabilityDefaults, type CapabilityKey } from "../../lib/capabilities";
+import {
+  projectCapabilityDefaults,
+  type CapabilityKey,
+  type CapabilityValues,
+} from "../../lib/capabilities";
 import { PageHeader } from "../../components/Layout";
 import { Button, cx, EmptyState, ErrorLine, Modal, Skeleton } from "../../components/ui";
 import { Field, PathInput, TextField } from "../../components/form";
@@ -385,13 +389,13 @@ function CapabilitiesSection({ project, offline }: { project: Project; offline: 
   const [busy, setBusy] = useState<CapabilityKey | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const toggle = async (key: CapabilityKey, enabled: boolean) => {
+  const toggle = async <K extends CapabilityKey>(key: K, value: CapabilityValues[K]) => {
     setBusy(key);
     setError(null);
     try {
       await updateProjectCapabilities(project.id, {
-        default_use_browser: key === "browser" ? enabled : values.browser,
-        default_use_desktop: key === "desktop" ? enabled : values.desktop,
+        default_use_browser: key === "browser" ? (value as boolean) : values.browser,
+        default_desktop_mode: key === "desktop" ? (value as "off" | "isolated" | "host") : values.desktop,
       });
     } catch (err) {
       setError(errorMessage(err));
@@ -410,7 +414,7 @@ function CapabilitiesSection({ project, offline }: { project: Project; offline: 
       <div className="border-y border-line py-1">
         <CapabilityList
           values={values}
-          onChange={(k, enabled) => void toggle(k, enabled)}
+          onChange={(k, v) => void toggle(k, v)}
           busy={busy}
           disabled={offline || busy !== null}
         />

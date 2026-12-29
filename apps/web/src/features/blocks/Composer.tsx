@@ -250,19 +250,22 @@ export function Composer({
                 block={b}
                 nodeId={node?.id ?? null}
                 capabilities={{
-                  values: { browser: b.use_browser ?? true, desktop: b.use_desktop ?? false },
+                  values: { browser: b.use_browser ?? true, desktop: b.desktop_mode ?? "off" },
                   defaults: projectCapabilityDefaults(project),
-                  onChange: (key, enabled) => {
+                  onChange: (key, value) => {
                     setCapBusy(key);
-                    const req: UpdateBlockRequest = key === "browser" ? { use_browser: enabled } : { use_desktop: enabled };
+                    const req: UpdateBlockRequest =
+                      key === "browser" ? { use_browser: value as boolean } : { desktop_mode: value as "off" | "isolated" | "host" };
                     const label =
                       key === "browser"
-                        ? enabled
+                        ? value
                           ? "Enable headless browser"
                           : "Disable headless browser"
-                        : enabled
-                          ? "Enable virtual screen"
-                          : "Disable virtual screen";
+                        : value === "isolated"
+                          ? "Enable isolated virtual screen"
+                          : value === "host"
+                            ? "Enable host desktop session"
+                            : "Disable desktop screen";
                     void updateBlock(b.id, req, label)
                       .catch(() => {})
                       .finally(() => setCapBusy(null));

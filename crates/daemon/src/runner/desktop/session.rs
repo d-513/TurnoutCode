@@ -321,8 +321,9 @@ mod tests {
 
     #[test]
     fn bar_status_summarizes_size_windows_and_focus() {
-        use turnout_protocol::desktop::{DesktopState, DesktopWindow};
+        use turnout_protocol::desktop::{DesktopMode, DesktopState, DesktopWindow};
         let empty = DesktopState {
+            mode: DesktopMode::Isolated,
             width: 1280,
             height: 800,
             scale: 1,
@@ -334,6 +335,7 @@ mod tests {
             "Turnout  |  1280x800  |  0 windows"
         );
         let active = DesktopState {
+            mode: DesktopMode::Isolated,
             width: 2560,
             height: 1600,
             scale: 2,
