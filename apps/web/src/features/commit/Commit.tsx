@@ -315,7 +315,7 @@ export function CommitWidget({
   dirty?: UncommittedInfo | null;
   projectId: ProjectId;
   branch: string;
-  /** `full`: uncommitted count + Commit cue (top bar); `label`: "N uncommitted"; `count`: "N". */
+  /** `full`: uncommitted count button with disclosure caret (top bar); `label`: "N uncommitted"; `count`: "N". */
   size?: "full" | "label" | "count";
   align?: "start" | "end";
   className?: string;
@@ -356,7 +356,6 @@ export function CommitWidget({
   const title = info
     ? `${countText} ${where}, synced ${relativeTime(info.synced_at)}.${online ? "" : ` ${info.node_name} is offline, so anything newer is not here yet.`}`
     : countText;
-  const working = agentAtWork(lane);
 
   return (
     <>
@@ -387,11 +386,6 @@ export function CommitWidget({
                 offline
               </span>
             ) : null}
-          </span>
-          <span aria-hidden className="h-3 w-px bg-line-strong" />
-          <span className="inline-flex items-center gap-1 font-medium text-fg">
-            <IconCommit size={13} className="shrink-0" />
-            <span className="whitespace-nowrap">{working ? "Commit after turn" : "Commit"}</span>
           </span>
           <IconChevronDown size={11} className="shrink-0 text-faint" />
         </button>

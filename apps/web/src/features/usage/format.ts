@@ -32,11 +32,18 @@ export function formatExactReset(resetsAt: number | null | undefined): string | 
   }
 }
 
-/** Colour signal for a quota utilization bar (DESIGN.md: ink normally, amber near limit, red at limit). */
-export function barTone(usedPercent: number | null | undefined): "ink" | "warn" | "err" {
-  if (usedPercent == null) return "ink";
-  if (usedPercent >= 95) return "err";
-  if (usedPercent >= 80) return "warn";
+/** Convert a `used_percent` (0–100) into remaining quota percentage (100–0), rounded to 1 decimal. */
+export function remainingPercent(usedPercent: number | null | undefined): number | null {
+  if (usedPercent == null || !Number.isFinite(usedPercent)) return null;
+  const clamped = Math.max(0, Math.min(100, usedPercent));
+  return Math.round((100 - clamped) * 10) / 10;
+}
+
+/** Colour signal for a remaining-quota bar (DESIGN.md: ink normally, amber when low, red when almost empty). */
+export function barTone(remainingPct: number | null | undefined): "ink" | "warn" | "err" {
+  if (remainingPct == null) return "ink";
+  if (remainingPct <= 5) return "err";
+  if (remainingPct <= 20) return "warn";
   return "ink";
 }
 
@@ -57,13 +64,14 @@ export function formatUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-/** Concise count summary for a window, e.g. "80 / 1,500 requests". */
+/** Concise remaining-count summary for a window, e.g. "1,420 / 1,500 requests". */
 export function formatWindowCounts(w: UsageWindow): string | null {
   if (w.unlimited) return "Unlimited";
   if (w.used != null && w.limit != null) {
-    const used = Number.isInteger(w.used) ? w.used.toLocaleString() : w.used.toFixed(1);
+    const rem = Math.max(0, w.limit - w.used);
+    const remaining = Number.isInteger(rem) ? rem.toLocaleString() : rem.toFixed(1);
     const limit = Number.isInteger(w.limit) ? w.limit.toLocaleString() : w.limit.toFixed(1);
-    return w.unit ? `${used} / ${limit} ${w.unit}` : `${used} / ${limit}`;
+    return w.unit ? `${remaining} / ${limit} ${w.unit}` : `${remaining} / ${limit}`;
   }
   return null;
 }

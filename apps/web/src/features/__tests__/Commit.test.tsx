@@ -45,7 +45,7 @@ describe("unified CommitWidget", () => {
     render(<CommitWidget project={project({ origin_url: "git@x:y.git" })} lane={lane({ dirty })} dirty={dirty} projectId="p1" branch="main" />);
     const trigger = screen.getByTestId("uncommitted");
     expect(trigger.textContent).toContain("2 uncommitted");
-    expect(trigger.textContent).toContain("Commit");
+    expect(trigger.textContent).not.toContain("Commit");
     await userEvent.click(trigger);
     expect(location.hash).toBe("#/blocks/b1");
 
@@ -117,7 +117,8 @@ describe("unified CommitWidget", () => {
     const working = lane({ dirty, blocks: [block({ status: "running" })] });
     const { rerender } = render(<CommitWidget project={project()} lane={working} dirty={dirty} projectId="p1" branch="main" />);
     const trigger = screen.getByTestId("uncommitted");
-    expect(trigger.textContent).toContain("Commit after turn");
+    expect(trigger.textContent).toContain("2 uncommitted");
+    expect(trigger.textContent).not.toContain("Commit");
     await userEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Commit on main" });
     expect(within(dialog).getByText(/The commit is made when its turn ends/)).toBeTruthy();

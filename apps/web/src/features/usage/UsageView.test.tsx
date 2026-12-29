@@ -11,8 +11,10 @@ import {
   barTone,
   formatCredits,
   formatReset,
+  formatWindowCounts,
   groupWindows,
   partitionUsage,
+  remainingPercent,
 } from "./format";
 import { UsageView } from "./UsageView";
 
@@ -175,9 +177,30 @@ describe("usage formatting helpers", () => {
     expect(formatReset(NOW + (2 * 24 + 5) * 3600_000, NOW)).toBe("resets in 2d 5h");
     expect(formatReset(null, NOW)).toBeNull();
 
-    expect(barTone(20)).toBe("ink");
-    expect(barTone(80)).toBe("warn");
-    expect(barTone(95)).toBe("err");
+    expect(remainingPercent(0)).toBe(100);
+    expect(remainingPercent(35)).toBe(65);
+    expect(remainingPercent(84.5)).toBe(15.5);
+    expect(remainingPercent(100)).toBe(0);
+    expect(remainingPercent(null)).toBeNull();
+
+    expect(barTone(80)).toBe("ink");
+    expect(barTone(20)).toBe("warn");
+    expect(barTone(5)).toBe("err");
+    expect(barTone(0)).toBe("err");
+
+    expect(
+      formatWindowCounts({
+        label: "Premium requests",
+        group: null,
+        used_percent: 5.3,
+        used: 80,
+        limit: 1500,
+        unit: "requests",
+        unlimited: false,
+        resets_at: null,
+        detail: null,
+      }),
+    ).toBe("1,420 / 1,500 requests");
   });
 
   it("formats credits, groups windows, and partitions statuses", () => {
@@ -241,8 +264,14 @@ describe("UsageView", () => {
     await waitFor(() => expect(screen.getByText("Claude Code")).toBeTruthy());
     expect(screen.getByText("Claude Max (5x)")).toBeTruthy();
     expect(screen.getByText("5-hour session")).toBeTruthy();
-    expect(screen.getByText("35% used")).toBeTruthy();
-    expect(screen.getByText("84.5% used")).toBeTruthy();
+    expect(screen.getByText("65% remaining")).toBeTruthy();
+    expect(screen.getByText("15.5% remaining")).toBeTruthy();
+    const sessionBar = screen.getByRole("progressbar", { name: "5-hour session" });
+    expect(sessionBar.getAttribute("aria-valuenow")).toBe("65");
+    expect((sessionBar.firstElementChild as HTMLElement).style.width).toBe("65%");
+    const weeklyBar = screen.getByRole("progressbar", { name: "Weekly (all models)" });
+    expect(weeklyBar.getAttribute("aria-valuenow")).toBe("16");
+    expect((weeklyBar.firstElementChild as HTMLElement).style.width).toBe("15.5%");
     expect(screen.getByText("$12.50 of $50.00")).toBeTruthy();
 
     expect(screen.getByText("Antigravity")).toBeTruthy();

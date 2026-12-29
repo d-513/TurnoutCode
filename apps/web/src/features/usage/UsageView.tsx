@@ -20,6 +20,7 @@ import {
   formatWindowCounts,
   groupWindows,
   partitionUsage,
+  remainingPercent,
   statusMeta,
 } from "./format";
 
@@ -244,8 +245,8 @@ function ActiveHarnessRow({ usage: h, now }: { usage: HarnessUsage; now: number 
 }
 
 function WindowRow({ window: w, now }: { window: UsageWindow; now: number }) {
-  const pct = w.used_percent != null ? Math.max(0, Math.min(100, w.used_percent)) : null;
-  const tone = barTone(pct);
+  const remaining = remainingPercent(w.used_percent);
+  const tone = barTone(remaining);
   const counts = formatWindowCounts(w);
   const reset = formatReset(w.resets_at, now);
   const exactReset = formatExactReset(w.resets_at);
@@ -260,9 +261,9 @@ function WindowRow({ window: w, now }: { window: UsageWindow; now: number }) {
           ) : (
             <>
               {counts ? <span className="text-muted">{counts}</span> : null}
-              {pct != null ? (
+              {remaining != null ? (
                 <span className={cx("font-medium", tone === "err" ? "text-err" : tone === "warn" ? "text-warn" : "text-fg")}>
-                  {formatPercent(pct)} used
+                  {formatPercent(remaining)} remaining
                 </span>
               ) : null}
             </>
@@ -275,13 +276,14 @@ function WindowRow({ window: w, now }: { window: UsageWindow; now: number }) {
         </div>
       </div>
 
-      {!w.unlimited && pct != null ? (
+      {!w.unlimited && remaining != null ? (
         <div
           role="progressbar"
           aria-label={w.group ? `${w.group} ${w.label}` : w.label}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={Math.round(pct)}
+          aria-valuenow={Math.round(remaining)}
+          aria-valuetext={`${formatPercent(remaining)} remaining`}
           className="h-1.5 w-full overflow-hidden rounded-full bg-fg/[0.08]"
         >
           <div
@@ -289,7 +291,7 @@ function WindowRow({ window: w, now }: { window: UsageWindow; now: number }) {
               "h-full rounded-full",
               tone === "err" ? "bg-err" : tone === "warn" ? "bg-warn" : "bg-fg",
             )}
-            style={{ width: `${pct}%` }}
+            style={{ width: `${remaining}%` }}
           />
         </div>
       ) : null}
