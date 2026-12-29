@@ -3,7 +3,7 @@
 //! Chrome is started with `--proxy-server` pointing here and `--proxy-bypass-list=<-loopback>`, so
 //! `localhost` goes through it too. The proxy resolves names itself and connects to the address it
 //! checked, so a name can't be made to point somewhere else in between (DNS rebinding). Allowed:
-//! this chat's port block on loopback (its dev server on `$PORT`), ports found open for chats of
+//! this chat's port range on loopback (`$TURNOUT_PORT_RANGE_START`–`$TURNOUT_PORT_RANGE_END`), ports found open for chats of
 //! its project on this node (a subagent's dev server), and public addresses.
 //! Refused: every other port of this computer (Turnout's tool server, databases, other projects),
 //! private networks, link-local and cloud metadata addresses, CGNAT, IPv6 ULA and link-local.

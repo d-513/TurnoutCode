@@ -12,7 +12,7 @@ const TOML: &str = r#"
 [[commands]]
 name = "hello"
 kind = "task"
-run = "echo hello-from-$TURNOUT_APP port=$PORT"
+run = "echo hello-from-$TURNOUT_APP port=$TURNOUT_PORT_RANGE_START"
 
 [[commands]]
 name = "serve"
@@ -20,7 +20,7 @@ run = "sleep 300"
 
 [[commands]]
 name = "web"
-run = "python3 -m http.server $PORT --bind 127.0.0.1"
+run = "python3 -m http.server $TURNOUT_PORT_RANGE_START --bind 127.0.0.1"
 "#;
 
 async fn project(hub: &Hub) -> String {

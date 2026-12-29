@@ -249,8 +249,7 @@ pub fn resolv_conf(host: &str) -> Option<String> {
 }
 
 /// A free port of the block `start..=end` for something the chat listens on outside it: from
-/// the top down, never `PORT`, `API_PORT`, `DB_PORT` (the first three) or the VNC port (the
-/// last), nor one in `taken`.
+/// the top down, leaving the first three ports and the VNC port (the last) free, nor one in `taken`.
 pub fn pick_port(start: u16, end: u16, taken: &HashSet<u16>) -> Option<u16> {
     (start + 3..end).rev().find(|p| !taken.contains(p))
 }

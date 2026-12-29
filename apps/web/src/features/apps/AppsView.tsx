@@ -257,8 +257,8 @@ function NoCommands({ projectId, branch }: { projectId: ProjectId; branch: strin
     <div className="grid gap-6 border-y border-line py-6 desk:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
       <EmptyState title={`Nothing to run on ${branch} yet`}>
         <p>
-          List the commands of your app in <code className="font-mono text-fg">.turnout.toml</code> at the branch's top folder. Each one runs in the background in the branch's folder, with ports of its own (
-          <code className="font-mono text-fg">$PORT</code>, <code className="font-mono text-fg">$API_PORT</code>, …), and its page opens from here.
+          List the commands of your app in <code className="font-mono text-fg">.turnout.toml</code> at the branch's top folder. Each one runs in the background in the branch's folder, with a port range of its own (
+          <code className="font-mono text-fg">$TURNOUT_PORT_RANGE_START</code>–<code className="font-mono text-fg">$TURNOUT_PORT_RANGE_END</code>), and its page opens from here.
         </p>
         <ul className="mt-4 flex flex-col gap-3">
           <li className="flex gap-2.5">

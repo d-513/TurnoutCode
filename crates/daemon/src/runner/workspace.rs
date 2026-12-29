@@ -1202,7 +1202,7 @@ pub(crate) mod tests {
             .unwrap();
         tokio::fs::write(
             dir.join(REPO_CONFIG_FILE),
-            "setup_cmd = \"echo $PORT > .setup-ran\"\n",
+            "setup_cmd = \"echo $TURNOUT_PORT_RANGE_START > .setup-ran\"\n",
         )
         .await
         .unwrap();
@@ -1417,7 +1417,7 @@ pub(crate) mod tests {
         );
         // setup_cmd sees the chat's variables, in a group of its own.
         let cfg = load_repo_config(&ws.path).await.unwrap();
-        let env = [("PORT".to_owned(), "20010".to_owned())];
+        let env = [("TURNOUT_PORT_RANGE_START".to_owned(), "20010".to_owned())];
         let mut group = None;
         run_setup_cmd(&ws.path, cfg.setup_cmd.as_deref().unwrap(), &env, |g| {
             group = Some(g)

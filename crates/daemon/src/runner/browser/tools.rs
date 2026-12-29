@@ -71,7 +71,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         tool(
             "browser_navigate",
-            "Open a page in this chat's own headless browser and get its snapshot (see browser_snapshot). The app you work on is at http://127.0.0.1:$PORT. url back, forward or reload goes through the history. Other ports of this computer and private networks are refused.",
+            "Open a page in this chat's own headless browser and get its snapshot (see browser_snapshot). The app you work on is on loopback in $TURNOUT_PORT_RANGE_START-$TURNOUT_PORT_RANGE_END. url back, forward or reload goes through the history. Other ports of this computer and private networks are refused.",
             json!({"url": text("http(s) URL, or back / forward / reload")}),
             &["url"],
         ),

@@ -111,6 +111,20 @@ describe("reduceServerEvent", () => {
     expect(s.prs.p1[0].ci_status).toBe("failure");
   });
 
+  it("commit_ci_updated merges commit CI snapshots per project", () => {
+    const ci = {
+      state: "failed" as const,
+      checks: [{ name: "build", state: "failed" as const, result: "failure", url: "https://example.test/1" }],
+      updated_at: 42,
+    };
+    const s = reduceServerEvent(initialState(), {
+      type: "commit_ci_updated",
+      project_id: "p1",
+      updates: [{ sha: "abc1234", ci }],
+    });
+    expect(s.commitCi.p1.abc1234).toEqual(ci);
+  });
+
   it("node_upserted / node_removed maintain the node list", () => {
     const a = node({ id: "n1", status: "offline" });
     let s = reduceServerEvent(initialState(), { type: "node_upserted", node: a });

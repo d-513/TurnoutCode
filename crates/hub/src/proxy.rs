@@ -650,7 +650,7 @@ fn no_preview_page(e: &ApiErr) -> Response {
             "Nothing is running yet".to_owned(),
             format!(
                 "This page shows whatever listens on port {port} in {branch}. Ask the agent to \
-                 start the dev server on $PORT, or do it in the terminal."
+                 start the dev server in $TURNOUT_PORT_RANGE_START-$TURNOUT_PORT_RANGE_END, or do it in the terminal."
             ),
         ),
         ApiErr::NodeOffline(m) => (

@@ -1,7 +1,8 @@
 // Status indicators shared by the dashboard, graph and session views. OWNER: W5 (design system).
 // A state is a word or a shape, never a coloured dot. Colour is for what needs the user: amber = waits for you
 // or is not committed, red = failed. Everything that is fine is ink or grey.
-import type { BlockStatus, BranchLane, NodeStatus, ProjectId, PullRequest, UncommittedInfo } from "../bindings";
+import type { BlockStatus, BranchLane, CommitCiState, NodeStatus, ProjectId, PullRequest, UncommittedInfo } from "../bindings";
+import { CHECK_STATE_LABEL } from "../lib/ci";
 import { prNumber, prWords } from "../lib/forge";
 import { relativeTime, STATUS_LABEL, STATUS_TONE, statusWord, type Tone } from "../lib/format";
 import { href } from "../lib/router";
@@ -100,6 +101,61 @@ export function NodeStatusBadge({ status }: { status: NodeStatus }) {
 }
 
 const CI_TEXT: Record<string, string> = { pending: "checks running", success: "checks passed", failure: "checks failed" };
+
+/**
+ * Commit-level CI/CD state as a crisp, non-spinning shape (DESIGN.md):
+ * passed = green check, failed = red cross, running = amber shunting bar,
+ * pending = amber queued square, cancelled = faint slash, neutral = quiet grey dot.
+ */
+export function CommitCiMark({
+  state,
+  label = false,
+  className,
+}: {
+  state: CommitCiState;
+  label?: boolean;
+  className?: string;
+}) {
+  const r = usePixelRatio();
+  const w = strokeWidth(1.5, r);
+  const at = (v: number) => lineAt(v, w, r);
+  const mark =
+    state === "passed" ? (
+      <EndMark kind="check" className="text-ok" />
+    ) : state === "failed" ? (
+      <EndMark kind="cross" className="text-err" />
+    ) : state === "running" ? (
+      <Spinner size={11} className="text-warn" />
+    ) : state === "pending" ? (
+      <span className="size-[7px] rounded-[2px] border-[1.5px] border-warn bg-bg" />
+    ) : state === "cancelled" ? (
+      <svg
+        aria-hidden
+        width={12}
+        height={12}
+        viewBox="0 0 12 12"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={w}
+        strokeLinecap="round"
+        className="shrink-0 text-faint"
+      >
+        <path d={`M${at(3)} ${at(9)}L${at(9)} ${at(3)}`} />
+      </svg>
+    ) : (
+      <span className="size-1.5 rounded-full bg-faint" />
+    );
+  return (
+    <span
+      role={label ? "img" : undefined}
+      aria-label={label ? CHECK_STATE_LABEL[state] : undefined}
+      data-ci-state={state}
+      className={cx("inline-flex size-3 shrink-0 items-center justify-center", className)}
+    >
+      {mark}
+    </span>
+  );
+}
 
 /** Result of the pull request's checks, as a shape. */
 export function CiMark({ pr }: { pr: PullRequest }) {

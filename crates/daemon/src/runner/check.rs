@@ -538,7 +538,7 @@ mod tests {
     async fn go(cmd: &str, limits: Limits) -> (Ran, String) {
         let dir = tempfile::tempdir().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let env = [("PORT".to_owned(), "10300".to_owned())];
+        let env = [("TURNOUT_PORT_RANGE_START".to_owned(), "10300".to_owned())];
         let ran = run(
             dir.path(),
             cmd,
@@ -557,7 +557,11 @@ mod tests {
 
     #[tokio::test]
     async fn passes_and_fails_with_its_output() {
-        let (ran, live) = go("echo port $PORT; echo oops >&2", Limits::default()).await;
+        let (ran, live) = go(
+            "echo port $TURNOUT_PORT_RANGE_START; echo oops >&2",
+            Limits::default(),
+        )
+        .await;
         assert_eq!(ran.state, CheckState::Passed);
         assert_eq!(ran.exit_code, Some(0));
         assert_eq!(ran.output, "port 10300\noops");

@@ -19,6 +19,7 @@ pub mod checks;
 pub mod codegraph;
 pub mod collab;
 pub mod commands;
+pub mod commit_ci;
 pub mod commits;
 pub mod credentials;
 pub mod dashboards;

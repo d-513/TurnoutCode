@@ -126,7 +126,7 @@ fn ports_outside_the_block_go_to_a_free_one_from_the_top() {
     assert_eq!(pick_port(20010, 20019, &none), Some(20018));
     let taken: HashSet<u16> = [20018, 20017].into();
     assert_eq!(pick_port(20010, 20019, &taken), Some(20016));
-    // Never PORT, API_PORT, DB_PORT or the VNC port.
+    // Never the first three ports of the range or the VNC port.
     let all: HashSet<u16> = (20013..=20018).collect();
     assert_eq!(pick_port(20010, 20019, &all), None);
 }

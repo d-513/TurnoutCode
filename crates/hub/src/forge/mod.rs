@@ -83,24 +83,43 @@ pub struct Pull {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckState {
     Pending,
+    Running,
     Passed,
     Failed,
+    Cancelled,
     /// Skipped, allowed to fail, neutral: doesn't count.
     Neutral,
 }
 
-/// One CI job or status of a commit.
+impl From<CheckState> for turnout_protocol::api::CommitCiState {
+    fn from(s: CheckState) -> Self {
+        match s {
+            CheckState::Pending => Self::Pending,
+            CheckState::Running => Self::Running,
+            CheckState::Passed => Self::Passed,
+            CheckState::Failed => Self::Failed,
+            CheckState::Cancelled => Self::Cancelled,
+            CheckState::Neutral => Self::Neutral,
+        }
+    }
+}
+
+/// One CI job, check run, pipeline or status of a commit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Check {
-    /// GitHub: check run (= Actions job); GitLab: job; Gitea: status.
+    /// GitHub: check run (= Actions job) or status id; GitLab: job or pipeline id; Gitea: status.
     pub id: i64,
     pub name: String,
     pub state: CheckState,
-    /// The forge's own word for it (`failure`, `failed`, `canceled`, …).
+    /// The forge's own word for it (`failure`, `failed`, `in_progress`, `canceled`, …).
     pub result: String,
     pub url: Option<String>,
     pub title: Option<String>,
     pub summary: Option<String>,
+    /// RFC 3339 timestamp when the check started, if reported by the forge.
+    pub started_at: Option<String>,
+    /// RFC 3339 timestamp when the check finished, if reported by the forge.
+    pub finished_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -68,7 +68,7 @@ fn text(apps: &Apps, id: RunId) -> String {
 const TOML: &str = r#"
 [[commands]]
 name = "hello"
-run = "echo \"port=$PORT api=$API_PORT app=$TURNOUT_APP\"; echo to-stderr >&2; printf '\\033[31mred\\033[0m\\n'; echo $FROM_CONFIG; pwd"
+run = "echo \"start=$TURNOUT_PORT_RANGE_START end=$TURNOUT_PORT_RANGE_END app=$TURNOUT_APP\"; echo to-stderr >&2; printf '\\033[31mred\\033[0m\\n'; echo $FROM_CONFIG; pwd"
 kind = "task"
 env = { FROM_CONFIG = "yes" }
 
@@ -99,15 +99,15 @@ async fn a_command_runs_in_its_folder_with_its_own_ports_and_both_streams_in_the
     let run = ended(&f.apps, run.id).await;
     assert_eq!((run.state, run.exit_code), (RunState::Exited, Some(0)));
     let out = text(&f.apps, run.id);
-    // A block of its own: `PORT` is the first, `API_PORT` the next.
+    // A block of its own: `TURNOUT_PORT_RANGE_START`..=`TURNOUT_PORT_RANGE_END`.
     let port: u16 = out
-        .split("port=")
+        .split("start=")
         .nth(1)
         .and_then(|s| s.split(' ').next())
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| panic!("no port in {out:?}"));
     assert!((20000..=32759).contains(&port), "{out}");
-    assert!(out.contains(&format!("api={}", port + 1)), "{out}");
+    assert!(out.contains(&format!("end={}", port + 9)), "{out}");
     assert!(out.contains("app=hello"), "{out}");
     assert!(out.contains("to-stderr"), "stderr is in it: {out}");
     assert!(
@@ -239,7 +239,7 @@ async fn a_stop_before_it_started_ends_it_too() {
 #[tokio::test]
 async fn a_listening_command_reports_its_port_under_the_owner_id() {
     let f = fixture(
-        "[[commands]]\nname = \"web\"\nrun = \"python3 -m http.server $PORT --bind 127.0.0.1\"\n",
+        "[[commands]]\nname = \"web\"\nrun = \"python3 -m http.server $TURNOUT_PORT_RANGE_START --bind 127.0.0.1\"\n",
     )
     .await;
     if std::process::Command::new("python3")

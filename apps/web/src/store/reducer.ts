@@ -9,6 +9,7 @@ import type {
   BranchLease,
   BranchSyncView,
   CodeGraphStatus,
+  CommitCi,
   PullRequest,
   LiveItem,
   Node,
@@ -74,6 +75,8 @@ export interface AppState {
   /** The end of the output of runs whose output a page shows (`lib/apps.ts::mergeOutput`). */
   appOutputs: Record<RunId, AppOutput>;
   prs: Record<ProjectId, PullRequest[]>;
+  /** Latest commit-level CI/CD snapshots pushed via `ServerEvent::CommitCiUpdated`. */
+  commitCi: Record<ProjectId, Record<string, CommitCi>>;
   /** When each project was last compared with its origin, as far as this window knows. */
   synced: Record<ProjectId, number>;
   notices: Notice[];
@@ -106,6 +109,7 @@ export const initialState = (token: string | null = null): AppState => ({
   sync: {},
   syncMode: "automatic",
   prs: {},
+  commitCi: {},
   synced: {},
   notices: [],
 });
@@ -358,6 +362,14 @@ export function reduceServerEvent(s: AppState, ev: ServerEvent): AppState {
           ]),
         ),
       };
+    }
+
+    case "commit_ci_updated": {
+      if (!ev.updates.length) return s;
+      const prev = s.commitCi[ev.project_id] ?? {};
+      const next = { ...prev };
+      for (const u of ev.updates) next[u.sha] = u.ci;
+      return { ...s, commitCi: { ...s.commitCi, [ev.project_id]: next } };
     }
 
     case "branches_changed":

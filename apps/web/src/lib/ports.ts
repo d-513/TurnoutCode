@@ -55,9 +55,6 @@ export function portsWords(ports: Pick<ChatPorts, "open">): string {
 
 /** What every process of the chat finds in its environment (`protocol::ports::block_env`), for the ports panel. */
 export const blockEnv = (p: Pick<ChatPorts, "start" | "end">): [string, number][] => [
-  ["PORT", p.start],
-  ["API_PORT", p.start + 1],
-  ["DB_PORT", p.start + 2],
   ["TURNOUT_PORT_RANGE_START", p.start],
   ["TURNOUT_PORT_RANGE_END", p.end],
 ];

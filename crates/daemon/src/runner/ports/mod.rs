@@ -1,7 +1,7 @@
 //! Ports of chats, managed by the node.
 //!
 //! **Blocks**: every chat on this node gets a block of [`BLOCK_SIZE`] ports from the node's pool
-//! ([`turnout_protocol::ports`]); its agent, terminals, setup and check get `PORT` and the rest from
+//! ([`turnout_protocol::ports`]); its agent, terminals, setup and check get `TURNOUT_PORT_RANGE_START` and `TURNOUT_PORT_RANGE_END` from
 //! it ([`Ports::env`]). Chats on one branch share the folder, not the ports. A block is the chat's
 //! while the chat is here or anything it started still listens; then it is free, and kept for
 //! the chat (`port_blocks.held = 0`) so that it gets the same ports back if nobody took them.
@@ -226,12 +226,8 @@ pub fn describe(ports: Option<&ChatPorts>) -> String {
         return "This chat has no ports on this node.".into();
     };
     let mut out = format!(
-        "This chat's ports: {}-{} ($PORT = {}, $API_PORT = {}, $DB_PORT = {}).",
-        p.start,
-        p.end,
-        p.start,
-        p.start + 1,
-        p.start + 2
+        "This chat's ports: {}-{} ($TURNOUT_PORT_RANGE_START = {}, $TURNOUT_PORT_RANGE_END = {}).",
+        p.start, p.end, p.start, p.end
     );
     if p.open.is_empty() {
         out.push_str(" Nothing of it listens.");

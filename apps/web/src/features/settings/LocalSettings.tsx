@@ -381,7 +381,7 @@ export function LocalNodeSettings() {
         </Group>
 
         {isMac() ? null : (
-          <Group id="local.ports" title="Ports" description="Every chat gets its own block of ports ($PORT and the nine after it).">
+          <Group id="local.ports" title="Ports" description="Every chat gets its own port range ($TURNOUT_PORT_RANGE_START–$TURNOUT_PORT_RANGE_END).">
             {role(
               "isolate_network",
               "A network of its own for each chat",

@@ -23,16 +23,11 @@ pub fn starts() -> impl Iterator<Item = u16> {
     (POOL_START..=POOL_END - (BLOCK_SIZE - 1)).step_by(usize::from(BLOCK_SIZE))
 }
 
-/// Variables of every process of a chat whose block starts at `start`: `PORT` (its dev server),
-/// `API_PORT` = `PORT + 1`, `DB_PORT` = `PORT + 2`, `TURNOUT_PORT_OFFSET` = `PORT`,
-/// and `TURNOUT_PORT_RANGE_START`/`_END` (the whole block).
+/// Variables of every process of a chat whose block starts at `start`:
+/// `TURNOUT_PORT_RANGE_START` and `TURNOUT_PORT_RANGE_END` (the whole block).
 pub fn block_env(start: u16) -> Vec<(String, String)> {
     let end = start + BLOCK_SIZE - 1;
     [
-        ("PORT", start),
-        ("API_PORT", start + 1),
-        ("DB_PORT", start + 2),
-        ("TURNOUT_PORT_OFFSET", start),
         ("TURNOUT_PORT_RANGE_START", start),
         ("TURNOUT_PORT_RANGE_END", end),
     ]
@@ -65,9 +60,9 @@ pub struct OpenPort {
 /// The ports of one chat on its node: the block Turnout gave it, and what is actually open.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct ChatPorts {
-    /// First port of the chat's block (`PORT`).
+    /// First port of the chat's block (`TURNOUT_PORT_RANGE_START`).
     pub start: u16,
-    /// Last port of the block, inclusive.
+    /// Last port of the block, inclusive (`TURNOUT_PORT_RANGE_END`).
     pub end: u16,
     /// Listening now, inside the block or not, lowest first.
     pub open: Vec<OpenPort>,
@@ -87,11 +82,12 @@ mod tests {
         assert_eq!(block(last).unwrap().end(), &POOL_END);
         assert_eq!(starts().count(), 1276);
         let env = block_env(20010);
-        let get = |k: &str| env.iter().find(|(n, _)| n == k).unwrap().1.clone();
         assert_eq!(
-            (get("PORT"), get("API_PORT")),
-            ("20010".into(), "20011".into())
+            env,
+            vec![
+                ("TURNOUT_PORT_RANGE_START".into(), "20010".into()),
+                ("TURNOUT_PORT_RANGE_END".into(), "20019".into()),
+            ]
         );
-        assert_eq!(get("TURNOUT_PORT_RANGE_END"), "20019");
     }
 }

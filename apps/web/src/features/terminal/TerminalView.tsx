@@ -302,7 +302,7 @@ function Tabs({
   );
 }
 
-/** "Ports :20900 python3": what listens in the terminal (it has a port block of its own, `$PORT`). */
+/** "Ports :20900 python3": what listens in the terminal (it has a port range of its own). */
 function Ports({ terminal, offline, projectName }: { terminal: Terminal; offline: boolean; projectName: string }) {
   const nodes = useApp((s) => s.nodes);
   const local = useLocalNodeId(nodes ?? []);

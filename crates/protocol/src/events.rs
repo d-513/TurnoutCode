@@ -153,6 +153,11 @@ pub enum ServerEvent {
     PrUpdated {
         pr: PullRequest,
     },
+    /// Commit-level CI/CD status changed for one or more commits of a project.
+    CommitCiUpdated {
+        project_id: ProjectId,
+        updates: Vec<crate::api::CommitCiUpdate>,
+    },
     /// Upstream fetch moved `origin/<branch>`; lanes should refresh behind/ahead counts.
     OriginUpdated {
         project_id: ProjectId,

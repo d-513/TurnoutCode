@@ -3,7 +3,7 @@
 
 use super::{
     Check, CheckState, Conditional, Forge, NewPull, Pull, RepoRef, ReviewComment, ReviewThread,
-    http::Http,
+    http::{Http, non_empty},
 };
 use serde::Deserialize;
 use turnout_protocol::model::{ForgeKind, PrState};
@@ -94,12 +94,16 @@ struct WireStatus {
     context: String,
     target_url: Option<String>,
     description: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
 }
 
 fn check_state(status: &str) -> CheckState {
     match status {
         "success" => CheckState::Passed,
         "error" | "failure" => CheckState::Failed,
+        "running" => CheckState::Running,
+        "cancelled" | "canceled" => CheckState::Cancelled,
         "warning" => CheckState::Neutral,
         _ => CheckState::Pending,
     }
@@ -177,14 +181,23 @@ impl Forge for Gitea {
                 c.statuses
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|s| Check {
-                        id: s.id,
-                        state: check_state(&s.status),
-                        result: s.status,
-                        name: s.context,
-                        url: s.target_url,
-                        title: s.description,
-                        summary: None,
+                    .map(|s| {
+                        let state = check_state(&s.status);
+                        let finished_at =
+                            (!matches!(state, CheckState::Pending | CheckState::Running))
+                                .then_some(non_empty(s.updated_at))
+                                .flatten();
+                        Check {
+                            id: s.id,
+                            state,
+                            result: s.status,
+                            name: s.context,
+                            url: non_empty(s.target_url),
+                            title: non_empty(s.description),
+                            summary: None,
+                            started_at: non_empty(s.created_at),
+                            finished_at,
+                        }
                     })
                     .collect()
             }))

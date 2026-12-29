@@ -125,15 +125,14 @@ pub struct CodeGraphRepoConfig {
 }
 
 /// One `[[commands]]` entry: a named command that runs in a branch's folder, in the folder's Nix
-/// environment, with a port block of its own (`$PORT`, `$API_PORT`, …). Only `name` and `run` are
-/// needed.
+/// environment, with a port block of its own (`$TURNOUT_PORT_RANGE_START`–`$TURNOUT_PORT_RANGE_END`).
+/// Only `name` and `run` are needed.
 ///
 /// ```toml
 /// [[commands]]
 /// name = "dev"
-/// run = "pnpm dev --port $PORT"
+/// run = "pnpm dev --port $TURNOUT_PORT_RANGE_START"
 /// cwd = "apps/web"
-/// env = { VITE_API = "http://localhost:$API_PORT" }
 /// description = "The web app"
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -141,8 +140,8 @@ pub struct CodeGraphRepoConfig {
 pub struct AppCommand {
     /// What it is called here, in the CLI and for agents: letters, digits, `.`, `_`, `-`. Unique.
     pub name: String,
-    /// The command line, run by `sh -c`. It may use `$PORT` and the other variables of the run's
-    /// port block (`protocol::ports::block_env`) and the `env` below.
+    /// The command line, run by `sh -c`. It may use `$TURNOUT_PORT_RANGE_START` /
+    /// `$TURNOUT_PORT_RANGE_END` (`protocol::ports::block_env`) and the `env` below.
     pub run: String,
     /// A long-running application that is stopped by hand (default), or a task that is over when
     /// the command ends.
@@ -154,7 +153,7 @@ pub struct AppCommand {
     /// More variables of its process. Not Turnout's own (`TURNOUT_*`).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// The port its page is served on, when it is not `$PORT` (a tool that insists on 5173):
+    /// The port its page is served on, when it is not `$TURNOUT_PORT_RANGE_START` (a tool that insists on 5173):
     /// the one the Application page opens first.
     #[serde(default)]
     pub port: Option<u16>,
@@ -387,9 +386,9 @@ include_ignored = [".env.local", ".env.test"]
             r#"
 [[commands]]
 name = "dev"
-run = "pnpm dev --port $PORT"
+run = "pnpm dev --port $TURNOUT_PORT_RANGE_START"
 cwd = "apps/web"
-env = { VITE_API = "http://localhost:$API_PORT" }
+env = { VITE_API = "http://localhost:$TURNOUT_PORT_RANGE_END" }
 port = 5173
 node = "laptop"
 
@@ -403,7 +402,10 @@ kind = "task"
         let dev = c.command("dev").unwrap();
         assert_eq!(dev.kind, CommandKind::Service);
         assert_eq!(dev.cwd.as_deref(), Some("apps/web"));
-        assert_eq!(dev.env["VITE_API"], "http://localhost:$API_PORT");
+        assert_eq!(
+            dev.env["VITE_API"],
+            "http://localhost:$TURNOUT_PORT_RANGE_END"
+        );
         assert_eq!(
             (dev.port, dev.node.as_deref()),
             (Some(5173), Some("laptop"))

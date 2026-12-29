@@ -187,15 +187,14 @@ export type AppChat = {
 
 /**
  *  One `[[commands]]` entry: a named command that runs in a branch's folder, in the folder's Nix
- *  environment, with a port block of its own (`$PORT`, `$API_PORT`, …). Only `name` and `run` are
- *  needed.
+ *  environment, with a port block of its own (`$TURNOUT_PORT_RANGE_START`–`$TURNOUT_PORT_RANGE_END`).
+ *  Only `name` and `run` are needed.
  * 
  *  ```toml
  *  [[commands]]
  *  name = "dev"
- *  run = "pnpm dev --port $PORT"
+ *  run = "pnpm dev --port $TURNOUT_PORT_RANGE_START"
  *  cwd = "apps/web"
- *  env = { VITE_API = "http://localhost:$API_PORT" }
  *  description = "The web app"
  *  ```
  */
@@ -203,8 +202,8 @@ export type AppCommand = {
 	/**  What it is called here, in the CLI and for agents: letters, digits, `.`, `_`, `-`. Unique. */
 	name: string,
 	/**
-	 *  The command line, run by `sh -c`. It may use `$PORT` and the other variables of the run's
-	 *  port block (`protocol::ports::block_env`) and the `env` below.
+	 *  The command line, run by `sh -c`. It may use `$TURNOUT_PORT_RANGE_START` /
+	 *  `$TURNOUT_PORT_RANGE_END` (`protocol::ports::block_env`) and the `env` below.
 	 */
 	run: string,
 	/**
@@ -217,7 +216,7 @@ export type AppCommand = {
 	/**  More variables of its process. Not Turnout's own (`TURNOUT_*`). */
 	env?: { [key in string]: string },
 	/**
-	 *  The port its page is served on, when it is not `$PORT` (a tool that insists on 5173):
+	 *  The port its page is served on, when it is not `$TURNOUT_PORT_RANGE_START` (a tool that insists on 5173):
 	 *  the one the Application page opens first.
 	 */
 	port?: number | null,
@@ -849,9 +848,9 @@ export type ChatMove = {
 
 /**  The ports of one chat on its node: the block Turnout gave it, and what is actually open. */
 export type ChatPorts = {
-	/**  First port of the chat's block (`PORT`). */
+	/**  First port of the chat's block (`TURNOUT_PORT_RANGE_START`). */
 	start: number,
-	/**  Last port of the block, inclusive. */
+	/**  Last port of the block, inclusive (`TURNOUT_PORT_RANGE_END`). */
 	end: number,
 	/**  Listening now, inside the block or not, lowest first. */
 	open: OpenPort[],
@@ -1055,6 +1054,39 @@ export type CommandKind =
 "service" | 
 /**  Runs and ends: a build, a seed, a migration. */
 "task";
+
+/**  Aggregated CI/CD summary and individual checks for a commit. */
+export type CommitCi = {
+	state: CommitCiState,
+	checks: CommitCiCheck[],
+	/**  When this CI snapshot was fetched from the forge (Unix ms). */
+	updated_at: number,
+};
+
+/**  One CI check run, commit status, or pipeline job of a commit. */
+export type CommitCiCheck = {
+	name: string,
+	state: CommitCiState,
+	/**  The forge's own word for it (`success`, `failure`, `in_progress`, `canceled`, …). */
+	result: string,
+	url?: string | null,
+	title?: string | null,
+	/**  RFC 3339 timestamp when the check started, if reported by the forge. */
+	started_at?: string | null,
+	/**  RFC 3339 timestamp when the check finished, if reported by the forge. */
+	finished_at?: string | null,
+};
+
+/**  Aggregated or per-check CI/CD state for a commit on GitHub, GitLab, or Gitea/Forgejo. */
+export type CommitCiState = "passed" | "failed" | "running" | "pending" | "cancelled" | 
+/**  Skipped, allowed to fail, or neutral. */
+"neutral";
+
+/**  One commit's updated CI snapshot, pushed via [`crate::events::ServerEvent::CommitCiUpdated`]. */
+export type CommitCiUpdate = {
+	sha: string,
+	ci: CommitCi,
+};
 
 /**
  *  `[commit]`: how the agent writes the commit messages Turnout suggests. Without it they follow
@@ -1627,6 +1659,8 @@ export type GraphCommit = {
 	subject: string,
 	/**  Commit time, Unix ms. */
 	at: number,
+	/**  CI/CD status and checks from the project's forge, if known. */
+	ci?: CommitCi | null,
 };
 
 /**  `POST /projects/{project_id}/graph/commits`: the commits of these lanes. */
@@ -2901,6 +2935,8 @@ export type ServerEvent =
 { type: "sandbox_backends_changed" } | 
 /**  What an agent offers as slash commands changed on a node: reload `GET /agent-commands`. */
 { type: "agent_commands_changed"; node_id: NodeId; harness: HarnessKind } | { type: "pr_updated"; pr: PullRequest } | 
+/**  Commit-level CI/CD status changed for one or more commits of a project. */
+{ type: "commit_ci_updated"; project_id: ProjectId; updates: CommitCiUpdate[] } | 
 /**  Upstream fetch moved `origin/<branch>`; lanes should refresh behind/ahead counts. */
 { type: "origin_updated"; project_id: ProjectId; branch: string; head: string } | 
 /**  Branches appeared, vanished or moved, or uncommitted work changed: reload the graph. */

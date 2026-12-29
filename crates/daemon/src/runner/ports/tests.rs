@@ -138,12 +138,23 @@ async fn a_chats_server_is_found_and_stopped() {
     let env = ports.env(chat);
     let port: u16 = env
         .iter()
-        .find(|(k, _)| k == "PORT")
+        .find(|(k, _)| k == "TURNOUT_PORT_RANGE_START")
         .unwrap()
         .1
         .parse()
         .unwrap();
-    assert_eq!(port, start);
+    let end: u16 = env
+        .iter()
+        .find(|(k, _)| k == "TURNOUT_PORT_RANGE_END")
+        .unwrap()
+        .1
+        .parse()
+        .unwrap();
+    assert_eq!((port, end), (start, start + BLOCK_SIZE - 1));
+    assert!(!env.iter().any(|(k, _)| matches!(
+        k.as_str(),
+        "PORT" | "API_PORT" | "DB_PORT" | "TURNOUT_PORT_OFFSET"
+    )));
 
     let tmp = tempfile::tempdir().unwrap();
     let argv = [
@@ -283,7 +294,9 @@ fn agents_read_their_ports() {
     });
     let text = describe(Some(&p));
     assert!(
-        text.starts_with("This chat's ports: 20010-20019 ($PORT = 20010"),
+        text.starts_with(
+            "This chat's ports: 20010-20019 ($TURNOUT_PORT_RANGE_START = 20010, $TURNOUT_PORT_RANGE_END = 20019)."
+        ),
         "{text}"
     );
     assert!(
