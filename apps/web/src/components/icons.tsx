@@ -157,12 +157,6 @@ export const IconStop = (p: P) => (
     <rect x="6" y="6" width="12" height="12" rx="1.5" />
   </Svg>
 );
-export const IconCamera = (p: P) => (
-  <Svg {...p}>
-    <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
-    <circle cx="12" cy="13" r="3.5" />
-  </Svg>
-);
 /** An image or screenshot shown inline in chat. */
 export const IconImage = (p: P) => (
   <Svg {...p}>

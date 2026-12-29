@@ -103,6 +103,8 @@ describe("RunSettings", () => {
     const modelBtn = screen.getByRole("button", { name: "Model: not set" });
     expect(modelBtn.textContent).toContain("Select a model");
     await userEvent.click(modelBtn);
+    expect(screen.getByText("Type a model name")).toBeTruthy();
+    expect(screen.queryByText(/create a branch/i)).toBeNull();
     expect(screen.queryByRole("option", { name: /^Default/i })).toBeNull();
     await userEvent.keyboard("default");
     expect(screen.queryByRole("option", { name: /Use default/i })).toBeNull();

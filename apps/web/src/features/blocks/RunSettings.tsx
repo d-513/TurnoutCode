@@ -341,6 +341,7 @@ function Panel({
             busy={busy === "model"}
             disabled={disabled}
             create={{
+              empty: "Type a model name",
               normalize: (raw) => {
                 const t = raw.trim();
                 return isDefaultModelId(t) ? "" : t;

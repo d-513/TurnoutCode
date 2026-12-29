@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BranchLane, CommitSuggestion } from "../../bindings";
-import { CommitButton, CommitWidget, forgetSuggestions } from "../commit/Commit";
+import { CommitWidget, forgetSuggestions } from "../commit/Commit";
 import { useBranchActions } from "../graph/branchActions";
 import { block, callBody, graph, lane, mockFetch, project } from "../../test/fixtures";
 
@@ -32,8 +32,8 @@ function later() {
 
 beforeEach(forgetSuggestions);
 
-describe("commit button", () => {
-  it("opens with the files, fills in the suggestion, and commits and pushes", async () => {
+describe("unified CommitWidget", () => {
+  it("opens inline with files, fills in the suggestion, commits and pushes without redirecting to Code, and links to inspect diffs", async () => {
     const s = later();
     const fetch = mockFetch({
       "GET /projects/p1/code/diff": () => diff,
@@ -41,34 +41,47 @@ describe("commit button", () => {
       "POST /projects/p1/code/commit": () => committed,
       "GET /projects/p1/graph": () => graph([]),
     });
-    render(<CommitButton project={project({ origin_url: "git@x:y.git" })} lane={lane({ dirty })} />);
-    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
-    expect(await screen.findByText("app.ts")).toBeTruthy();
-    expect(screen.getByText("2 files")).toBeTruthy();
-    expect(screen.getByText("Writing a suggestion")).toBeTruthy();
+    location.hash = "#/blocks/b1";
+    render(<CommitWidget project={project({ origin_url: "git@x:y.git" })} lane={lane({ dirty })} dirty={dirty} projectId="p1" branch="main" />);
+    const trigger = screen.getByTestId("uncommitted");
+    expect(trigger.textContent).toContain("2 uncommitted");
+    expect(trigger.textContent).toContain("Commit");
+    await userEvent.click(trigger);
+    expect(location.hash).toBe("#/blocks/b1");
+
+    const dialog = await screen.findByRole("dialog", { name: "Commit on main" });
+    expect(within(dialog).getByRole("link", { name: "Inspect diff" }).getAttribute("href")).toBe("#/projects/p1/code?branch=main&view=changes");
+    expect(await within(dialog).findByText("app.ts")).toBeTruthy();
+    expect(within(dialog).getByText("2 files")).toBeTruthy();
+    expect(within(dialog).getByText("Writing a suggestion")).toBeTruthy();
+
     s.give({ message: "Explain the app", agent: "claude_code", groups: [] });
-    const box = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+    const box = within(dialog).getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
     await waitFor(() => expect(box.value).toBe("Explain the app"));
-    expect(screen.getByText("Suggested by Claude Code")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Commit and push" }));
+    expect(within(dialog).getByText("Suggested by Claude Code")).toBeTruthy();
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Commit and push" }));
     await waitFor(() => expect(callBody(fetch, "POST /projects/p1/code/commit")).toEqual({ branch: "main", message: "Explain the app", push: true }));
+    expect(location.hash).toBe("#/blocks/b1");
+    expect(screen.queryByRole("dialog", { name: "Commit on main" })).toBeNull();
   });
 
-  it("never replaces what the user typed", async () => {
+  it("never replaces what the user typed and omits push without origin", async () => {
     const s = later();
     mockFetch({
       "GET /projects/p1/code/diff": () => diff,
       "POST /projects/p1/code/commit/suggest": () => s.res,
     });
-    render(<CommitButton project={project({ origin_url: null })} lane={lane({ dirty })} />);
-    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
-    const box = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+    render(<CommitWidget project={project({ origin_url: null })} lane={lane({ dirty })} dirty={dirty} projectId="p1" branch="main" />);
+    await userEvent.click(screen.getByTestId("uncommitted"));
+    const dialog = await screen.findByRole("dialog", { name: "Commit on main" });
+    const box = within(dialog).getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
     await userEvent.type(box, "Mine");
     s.give({ message: "Update app.ts and README.md", agent: null, groups: [] });
-    expect(await screen.findByText("Suggested from the changed files")).toBeTruthy();
+    expect(await within(dialog).findByText("Suggested from the changed files")).toBeTruthy();
     expect(box.value).toBe("Mine");
-    expect(screen.queryByRole("button", { name: "Commit and push" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Use the suggestion" }));
+    expect(within(dialog).queryByRole("button", { name: "Commit and push" })).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Use the suggestion" }));
     expect(box.value).toBe("Update app.ts and README.md");
   });
 
@@ -82,8 +95,8 @@ describe("commit button", () => {
       "POST /projects/p1/code/commit/suggest": () => ({ message: "Fix the counter and explain the app", agent: "codex", groups }),
       "POST /projects/p1/blocks": (b) => block({ ...(b as object), id: "split-1" }),
     });
-    render(<CommitButton project={project()} lane={lane({ branch: "feat/c", dirty })} />);
-    await userEvent.click(screen.getByRole("button", { name: "Commit" }));
+    render(<CommitWidget project={project()} lane={lane({ branch: "feat/c", dirty })} dirty={dirty} projectId="p1" branch="feat/c" />);
+    await userEvent.click(screen.getByTestId("uncommitted"));
     await userEvent.click(await screen.findByRole("button", { name: "Split into 2 commits" }));
     await waitFor(() => expect(location.hash).toBe("#/blocks/split-1"));
     const req = callBody(fetch, "POST /projects/p1/blocks") as { branch: string; harness: string; parent_branch: null; prompt: string; title: string };
@@ -102,51 +115,43 @@ describe("commit button", () => {
       "GET /projects/p1/graph": () => graph([]),
     });
     const working = lane({ dirty, blocks: [block({ status: "running" })] });
-    const { rerender } = render(<CommitButton project={project()} lane={working} />);
-    await userEvent.click(screen.getByRole("button", { name: "Commit after this turn" }));
-    expect(screen.getByText(/The commit is made when its turn ends/)).toBeTruthy();
-    const box = screen.getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
+    const { rerender } = render(<CommitWidget project={project()} lane={working} dirty={dirty} projectId="p1" branch="main" />);
+    const trigger = screen.getByTestId("uncommitted");
+    expect(trigger.textContent).toContain("Commit after turn");
+    await userEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "Commit on main" });
+    expect(within(dialog).getByText(/The commit is made when its turn ends/)).toBeTruthy();
+    const box = within(dialog).getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
     await waitFor(() => expect(box.value).toBe("Tidy"));
-    await userEvent.click(screen.getAllByRole("button", { name: "Commit after this turn" }).at(-1)!);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Commit after this turn" }));
     await waitFor(() => expect(callBody(fetch, "POST /projects/p1/code/commit")).toEqual({ branch: "main", message: "Tidy", push: false }));
-    rerender(<CommitButton project={project()} lane={{ ...working, pending_commit: { message: "Tidy", push: false, queued_at: 0 } }} />);
+    rerender(
+      <CommitWidget
+        project={project()}
+        lane={{ ...working, pending_commit: { message: "Tidy", push: false, queued_at: 0 } }}
+        dirty={dirty}
+        projectId="p1"
+        branch="main"
+      />,
+    );
     expect(screen.getByText("Commits after this turn")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(fetch.mock.calls.some(([u, i]) => String(u).includes("/code/commit?branch=main") && i?.method === "DELETE")).toBe(true));
   });
 
-  it("is nothing without uncommitted work", () => {
-    render(<CommitButton project={project()} lane={lane()} />);
-    expect(screen.queryByRole("button")).toBeNull();
+  it("shows an unfinished label in compact sizes when there are 0 changed files", () => {
+    const unfinishedOnly = { files: 0, node_name: "laptop", node_online: true, synced_at: 5, unfinished: { kind: "merge" as const, theirs: "main", conflicts: [] } };
+    const { rerender } = render(
+      <CommitWidget project={project()} lane={lane({ dirty: unfinishedOnly })} dirty={unfinishedOnly} projectId="p1" branch="feat/m" size="label" />,
+    );
+    expect(screen.getByTestId("uncommitted").textContent).toBe("Unfinished merge");
+    rerender(<CommitWidget project={project()} lane={lane({ dirty: unfinishedOnly })} dirty={unfinishedOnly} projectId="p1" branch="feat/m" size="count" />);
+    expect(screen.getByTestId("uncommitted").textContent).toBe("merge");
   });
-});
 
-describe("unified CommitWidget", () => {
-  it("combines uncommitted count and quick-commit in one widget without redirecting to Code, while still linking to inspect diffs", async () => {
-    const fetch = mockFetch({
-      "GET /projects/p1/code/diff": () => diff,
-      "POST /projects/p1/code/commit/suggest": () => ({ message: "Add quick commit", agent: "claude_code", groups: [] }),
-      "POST /projects/p1/code/commit": () => committed,
-      "GET /projects/p1/graph": () => graph([]),
-    });
-    location.hash = "#/blocks/b1";
-    render(<CommitWidget project={project({ origin_url: "git@x:y.git" })} lane={lane({ branch: "feat/u", dirty })} dirty={dirty} projectId="p1" branch="feat/u" />);
-    const trigger = screen.getByTestId("uncommitted");
-    expect(trigger.textContent).toContain("2 uncommitted");
-    expect(trigger.textContent).toContain("Commit");
-    await userEvent.click(trigger);
-    expect(location.hash).toBe("#/blocks/b1");
-
-    const dialog = await screen.findByRole("dialog", { name: "Commit on feat/u" });
-    expect(within(dialog).getByRole("link", { name: "Inspect diff" }).getAttribute("href")).toBe("#/projects/p1/code?branch=feat%2Fu&view=changes");
-    const box = within(dialog).getByRole("textbox", { name: "Commit message" }) as HTMLTextAreaElement;
-    await waitFor(() => expect(box.value).toBe("Add quick commit"));
-    expect(await within(dialog).findByText("app.ts")).toBeTruthy();
-
-    await userEvent.click(within(dialog).getByRole("button", { name: "Commit" }));
-    await waitFor(() => expect(callBody(fetch, "POST /projects/p1/code/commit")).toEqual({ branch: "feat/u", message: "Add quick commit", push: false }));
-    expect(location.hash).toBe("#/blocks/b1");
-    expect(screen.queryByRole("dialog", { name: "Commit on feat/u" })).toBeNull();
+  it("is nothing without uncommitted work", () => {
+    render(<CommitWidget project={project()} lane={lane()} dirty={null} projectId="p1" branch="main" />);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 

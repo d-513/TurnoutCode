@@ -202,7 +202,7 @@ export function Picker<T extends string>({
   display?: ReactNode;
   searchable?: boolean;
   placeholder?: string;
-  create?: { label: (name: string) => ReactNode; normalize: (raw: string) => string; onCreate: (name: string) => void };
+  create?: { label: (name: string) => ReactNode; normalize: (raw: string) => string; onCreate: (name: string) => void; empty?: string };
   disabled?: boolean;
   /** Applying the choice: locked, with a spinner. */
   busy?: boolean;
@@ -379,7 +379,7 @@ export function Picker<T extends string>({
                   <span className="min-w-0 truncate">{create!.label(newName)}</span>
                 </div>
               ) : null}
-              {!count ? <p className="px-2 py-1.5 text-xs text-faint">{create ? "Type a name to create a branch" : "Nothing found"}</p> : null}
+              {!count ? <p className="px-2 py-1.5 text-xs text-faint">{create ? (create.empty ?? "Type a name to create a branch") : "Nothing found"}</p> : null}
             </div>
           </div>
         </Popover>

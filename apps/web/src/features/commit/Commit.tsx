@@ -415,7 +415,15 @@ export function CommitWidget({
           )}
         >
           <IconUncommitted size={12} className="shrink-0" />
-          {size === "count" ? <span className="tabular-nums">{filesCount}</span> : <span className="whitespace-nowrap">{filesCount} uncommitted</span>}
+          {filesCount > 0 ? (
+            size === "count" ? (
+              <span className="tabular-nums">{filesCount}</span>
+            ) : (
+              <span className="whitespace-nowrap">{filesCount} uncommitted</span>
+            )
+          ) : unfinished ? (
+            <span className="whitespace-nowrap">{size === "count" ? UNFINISHED[unfinished.kind].what : `Unfinished ${UNFINISHED[unfinished.kind].what}`}</span>
+          ) : null}
           {!online ? (
             <span className="inline-flex shrink-0 items-center gap-1">
               <IconAlert size={11} />
@@ -554,33 +562,6 @@ export function CommitDialog({ project, lane, onClose }: { project: Project; lan
         />
       </div>
     </Modal>
-  );
-}
-
-/**
- * Next to uncommitted work: opens the dialog. Once a commit waits for an agent's turn it says so, and can
- * be called off.
- */
-export function CommitButton({ project, lane, className }: { project: Project | undefined; lane: BranchLane | undefined; className?: string }) {
-  const [open, setOpen] = useState(false);
-  const offline = useHubLink().state === "offline";
-  if (!project || !lane) return null;
-  if (lane.pending_commit) return <PendingCommitNote projectId={project.id} branch={lane.branch} pending={lane.pending_commit} className={className} />;
-  if (!canCommit(lane)) return null;
-  return (
-    <>
-      <button
-        type="button"
-        className={cx(link, "inline-flex items-center gap-1 font-medium text-fg", className)}
-        disabled={offline}
-        title={offline ? NEEDS_HUB : undefined}
-        onClick={() => setOpen(true)}
-      >
-        <IconCommit size={14} className="shrink-0" />
-        {agentAtWork(lane) ? "Commit after this turn" : "Commit"}
-      </button>
-      {open ? <CommitDialog project={project} lane={lane} onClose={() => setOpen(false)} /> : null}
-    </>
   );
 }
 
