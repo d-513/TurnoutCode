@@ -8,17 +8,21 @@
 use super::atspi::{self, A11y};
 use super::snapshot::{self, Entry, Snap, View};
 use super::sway::Window;
-use super::{Desktop, HEADER, keys, wl};
+use super::{Desktop, HEADER, keys, tool_defs, wl};
 use crate::runner::browser::snapshot::{Model, diff, parse_ref};
 use crate::runner::tools::Content;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use turnout_protocol::ids::BlockId;
+use turnout_protocol::{desktop::DesktopMode, ids::BlockId};
 
 pub fn is_tool(name: &str) -> bool {
-    name.starts_with("desktop_")
+    tool_defs::is_tool(name)
+}
+
+pub fn definitions() -> Vec<Value> {
+    tool_defs::definitions()
 }
 
 /// Screenshots for a model: the longest side and the most pixels.
@@ -53,164 +57,24 @@ impl Reply {
     }
 }
 
-pub fn definitions() -> Vec<Value> {
-    let text = |d: &str| json!({"type": "string", "description": d});
-    let flag = |d: &str| json!({"type": "boolean", "description": d});
-    let int = |d: &str| json!({"type": "integer", "description": d});
-    let num = |d: &str| json!({"type": "number", "description": d});
-    let r = text("A ref like e12, from desktop_snapshot");
-    let point = json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[x, y] in screen pixels"});
-    let region = json!({"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "[x, y, width, height] in screen pixels"});
-    let mods = json!({"type": "array", "items": {"type": "string", "enum": ["ctrl", "shift", "alt", "super"]}, "description": "Modifiers held meanwhile"});
-    let button = json!({"type": "string", "enum": ["left", "right", "middle"]});
-    let tool = |name: &str, description: &str, props: Value, required: &[&str]| {
-        json!({
-            "name": name,
-            "description": description,
-            "inputSchema": {"type": "object", "properties": props, "required": required, "additionalProperties": false},
-        })
-    };
-    let changes = "Returns what changed in the windows (+ new, - gone, ~ changed lines).";
-    vec![
-        tool(
-            "desktop_windows",
-            "This chat's own invisible screen (1280x800), where GUI apps you start from your terminal open (WAYLAND_DISPLAY is set; X11 apps need DISPLAY, said here). Starts the screen if it isn't running. Lists its windows: id, app, title, pid, size, focused, and whether its accessibility tree is readable.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "desktop_snapshot",
-            "The windows as text: every control with role, name, state, value and a ref (e12) for the other tools; cut at 12 KB. Read this before screenshots and act on refs. Apps that publish no tree (canvas, games, Electron without --force-renderer-accessibility) say so: use coordinates then.",
-            json!({
-                "window": int("Only this window (id from desktop_windows)"),
-                "ref": r,
-                "find": text("Only lines containing this text, with what they are in"),
-                "filter": json!({"type": "string", "enum": ["interactive", "all"], "description": "interactive: only controls and headings; all: hidden objects too"}),
-                "full": flag("Not cut at 12 KB"),
-            }),
-            &[],
-        ),
-        tool(
-            "desktop_screenshot",
-            "A JPEG of the screen, a window or a region; the user sees it in the chat too. x,y of the other tools are pixels of the whole-screen screenshot. desktop_snapshot is cheaper for reading.",
-            json!({"window": int("Only this window"), "region": region}),
-            &[],
-        ),
-        tool(
-            "desktop_zoom",
-            "A region at full resolution, scaled up, for small text and icons.",
-            json!({"region": region}),
-            &["region"],
-        ),
-        tool(
-            "desktop_click",
-            &format!(
-                "Click a ref or a point. A ref with an action (a button, a check box) is pressed through accessibility, no pointer; with `pointer`, a right or a double click, the pointer clicks its centre. {changes}"
-            ),
-            json!({"ref": r, "x": num("Screen x"), "y": num("Screen y"), "button": button, "count": int("2 for a double click"), "modifiers": mods, "pointer": flag("Click with the pointer even if the ref has an action")}),
-            &[],
-        ),
-        tool(
-            "desktop_type",
-            &format!(
-                "Type text, any Unicode, into the focused element or the given ref (focused first). {changes}"
-            ),
-            json!({"text": text("What to type; \\n is Enter"), "ref": r, "clear": flag("Replace what is in the field"), "submit": flag("Press Enter afterwards")}),
-            &["text"],
-        ),
-        tool(
-            "desktop_key",
-            &format!(
-                "Press keys: ctrl+s, ctrl+shift+p, Return, Escape, Tab, alt+F4, Down, a single character. {changes}"
-            ),
-            json!({"keys": text("The key, modifiers joined by +"), "repeat": int("How many times (default 1)")}),
-            &["keys"],
-        ),
-        tool(
-            "desktop_set",
-            &format!(
-                "Set a control through accessibility and read it back: a text field's text, a slider's or spin button's number, a check box's or switch's true/false. {changes}"
-            ),
-            json!({"ref": r, "value": text("The text, number or true/false")}),
-            &["ref", "value"],
-        ),
-        tool(
-            "desktop_scroll",
-            &format!(
-                "Turn the wheel over a ref or a point (default: the screen's middle). {changes}"
-            ),
-            json!({"ref": r, "x": num("Screen x"), "y": num("Screen y"), "direction": json!({"type": "string", "enum": ["up", "down", "left", "right"]}), "amount": int("Wheel clicks (default 3)")}),
-            &["direction"],
-        ),
-        tool(
-            "desktop_drag",
-            &format!("Press, move and release: drags, selections, canvas work. {changes}"),
-            json!({"from": point.clone(), "to": point, "button": button.clone(), "modifiers": mods, "steps": int("Moves in between (default 12)")}),
-            &["from", "to"],
-        ),
-        tool(
-            "desktop_mouse",
-            "One pointer event: move, down or up at a point (for what click and drag can't do).",
-            json!({"action": json!({"type": "string", "enum": ["move", "down", "up"]}), "x": num("Screen x"), "y": num("Screen y"), "button": button}),
-            &["action", "x", "y"],
-        ),
-        tool(
-            "desktop_window",
-            "Focus, move, resize, maximize (fill the screen) or close a window.",
-            json!({"id": int("Window id from desktop_windows"), "action": json!({"type": "string", "enum": ["focus", "move", "resize", "maximize", "close"]}), "x": int("move: left edge"), "y": int("move: top edge"), "width": int("resize"), "height": int("resize")}),
-            &["id", "action"],
-        ),
-        tool(
-            "desktop_clipboard",
-            "Read or write the screen's own clipboard (never the user's).",
-            json!({"write": text("Text to put on it; leave out to read it")}),
-            &[],
-        ),
-        tool(
-            "desktop_wait",
-            &format!(
-                "Wait until the screen is idle (nothing changes for 250 ms), a text or window appears, a text is gone, or anything changes; 30 seconds at most. {changes}"
-            ),
-            json!({"for": json!({"type": "string", "enum": ["idle", "text", "window", "gone", "change"]}), "value": text("The text or window title (for text, window, gone)"), "timeout_ms": int("At most this long")}),
-            &["for"],
-        ),
-        tool(
-            "desktop_batch",
-            "Up to 20 actions in a row (click, type, key, set, scroll, drag, mouse, window), stopping at the first that fails, then one observation: the changes (default), a screenshot or nothing.",
-            json!({
-                "steps": {"type": "array", "maxItems": BATCH_MAX, "items": {"type": "object", "description": "{\"tool\": \"click\", ...its arguments}"}},
-                "observe": json!({"type": "string", "enum": ["diff", "screenshot", "none"]}),
-            }),
-            &["steps"],
-        ),
-        tool(
-            "desktop_resize",
-            "Change the screen's size: a phone-sized screen, or HiDPI with scale 2. Windows keep their size.",
-            json!({"width": int("Pixels"), "height": int("Pixels"), "scale": int("1 or 2")}),
-            &["width", "height"],
-        ),
-        tool(
-            "desktop_close",
-            "End this chat's screen and every app on it.",
-            json!({}),
-            &[],
-        ),
-    ]
-}
-
 impl crate::runner::Runner {
-    /// A `desktop_*` tool. Screenshots are shown in the chat too.
+    /// A `desktop_*` tool, dispatched to either Isolated Sway (`DesktopMode::Isolated`) or the
+    /// user's real Host Session (`DesktopMode::Host`). Screenshots are shown in the chat too.
     pub async fn desktop_tool(
         &self,
         chat: BlockId,
         name: &str,
         args: &Value,
     ) -> anyhow::Result<Vec<Content>> {
+        let mode = self.chat_desktop_mode(chat);
         if name == "desktop_close" {
-            let had = self.desktops.get(chat).is_some();
+            let had_iso = self.desktops.get(chat).is_some();
+            let had_host = self.desktops.host.get(chat).is_some();
             self.desktops.close(chat);
             return Ok(vec![Content::Text(
-                if had {
+                if had_host {
+                    "Host desktop session released."
+                } else if had_iso {
                     "The screen is closed, with every app on it."
                 } else {
                     "There was no screen."
@@ -218,18 +82,32 @@ impl crate::runner::Runner {
                 .into(),
             )]);
         }
-        self.working(chat)?;
-        let d = self
-            .desktops
-            .get_or_start(chat, self.ports.env(chat))
-            .await?;
-        d.touch();
-        let reply = call(&d, name, args).await?;
-        d.touch();
-        if let Some(jpeg) = reply.shot {
-            self.show_screenshot(chat, jpeg, "Screen".into()).await;
+        match mode {
+            DesktopMode::Off => anyhow::bail!("Computer use is disabled for this chat."),
+            DesktopMode::Host => {
+                self.working(chat)?;
+                let session = self.desktops.host.get_or_start(chat).await?;
+                let (content, shot) = session.call(name, args).await?;
+                if let Some(jpeg) = shot {
+                    self.show_screenshot(chat, jpeg, "Host screen".into()).await;
+                }
+                Ok(content)
+            }
+            DesktopMode::Isolated => {
+                self.working(chat)?;
+                let d = self
+                    .desktops
+                    .get_or_start(chat, self.ports.env(chat))
+                    .await?;
+                d.touch();
+                let reply = call(&d, name, args).await?;
+                d.touch();
+                if let Some(jpeg) = reply.shot {
+                    self.show_screenshot(chat, jpeg, "Screen".into()).await;
+                }
+                Ok(reply.content)
+            }
         }
-        Ok(reply.content)
     }
 }
 

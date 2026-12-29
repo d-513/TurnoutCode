@@ -529,7 +529,7 @@ impl Scheduler {
                 model: (harness == b.harness).then(|| b.model.clone()).flatten(),
                 effort,
                 use_browser: Some(b.use_browser),
-                use_desktop: Some(b.use_desktop),
+                desktop_mode: Some(b.desktop_mode),
                 target_node_id: Some(target),
                 sandbox_backend_id: None,
                 prompt: None,

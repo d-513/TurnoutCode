@@ -39,7 +39,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures::{SinkExt, StreamExt};
+use futures::{FutureExt, SinkExt, StreamExt};
 use serde::Deserialize;
 use sqlx::Row;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -223,7 +223,80 @@ async fn vnc_ws(
     let (send, recv) = open(&state, node_id, StreamHeader::Vnc { block_id }).await?;
     Ok(ws
         .protocols(["binary"])
-        .on_upgrade(move |socket| bridge(socket, send, recv, None)))
+        .write_buffer_size(256 * 1024)
+        .max_write_buffer_size(2 * 1024 * 1024)
+        .on_upgrade(move |socket| vnc_bridge(socket, send, recv)))
+}
+
+/// Target coalescing chunk size for RFB framebuffer bursts from the node to noVNC.
+const VNC_CHUNK_CAP: usize = 128 * 1024;
+
+/// High-throughput, low-latency binary WebSocket <-> iroh bridge tuned for RFB/VNC streams:
+/// uses a 128 KiB reusable `BytesMut` with zero-copy `freeze()` and coalesces back-to-back
+/// ready QUIC packets into one WebSocket binary frame before flushing.
+async fn vnc_bridge(
+    socket: WebSocket,
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let up = async {
+        while let Some(Ok(msg)) = ws_rx.next().await {
+            let bytes: Bytes = match msg {
+                Message::Binary(b) => b,
+                Message::Text(t) => Bytes::copy_from_slice(t.as_str().as_bytes()),
+                Message::Close(_) => break,
+                Message::Ping(_) | Message::Pong(_) => continue,
+            };
+            if AsyncWriteExt::write_all(&mut send, &bytes).await.is_err() {
+                break;
+            }
+        }
+        let _ = send.finish();
+    };
+    let down = async {
+        let mut buf = bytes::BytesMut::with_capacity(VNC_CHUNK_CAP);
+        loop {
+            if buf.capacity() < VNC_CHUNK_CAP {
+                buf.reserve(VNC_CHUNK_CAP - buf.len());
+            }
+            match AsyncReadExt::read_buf(&mut recv, &mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            // Coalesce immediately available QUIC chunks of the same RFB framebuffer update into
+            // a single WebSocket binary frame, avoiding per-packet TCP flush overhead.
+            let mut eof = false;
+            for _ in 0..16 {
+                if buf.len() >= VNC_CHUNK_CAP {
+                    break;
+                }
+                match AsyncReadExt::read_buf(&mut recv, &mut buf).now_or_never() {
+                    Some(Ok(0)) | Some(Err(_)) => {
+                        eof = true;
+                        break;
+                    }
+                    Some(Ok(_)) => continue,
+                    None => break,
+                }
+            }
+            if ws_tx
+                .send(Message::Binary(buf.split().freeze()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            if eof {
+                break;
+            }
+        }
+        let _ = ws_tx.send(Message::Close(None)).await;
+    };
+    tokio::select! {
+        _ = up => {}
+        _ = down => {}
+    }
 }
 
 /// The user watches a chat's browser: JPEG frames down as binary messages, `BrowserViewMsg` as

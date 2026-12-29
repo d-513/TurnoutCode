@@ -7,18 +7,26 @@ import { node } from "../../test/fixtures";
 afterEach(cleanup);
 
 describe("Capabilities inside RunSettings", () => {
-  it("stows capabilities inside the agent selector, toggles them, shows availability notes, and resets to project defaults", async () => {
+  it("stows capabilities inside the agent selector, switches mutually exclusive desktop modes, shows Host safety note, and resets to project defaults", async () => {
     const onChange = vi.fn();
     const onReset = vi.fn();
     const macNode = node({
       name: "macbook",
       capabilities: {
-        runner: { os: "macos", arch: "aarch64", harnesses: ["claude_code"], git_version: "2.47", gui: false },
+        runner: {
+          os: "macos",
+          arch: "aarch64",
+          harnesses: ["claude_code"],
+          git_version: "2.47",
+          gui: false,
+          host_gui: true,
+          host_gui_backend: "macos",
+        },
         built_in: [],
         build: null,
       },
     });
-    render(
+    const { rerender } = render(
       <RunSettings
         harness="claude_code"
         onHarness={vi.fn()}
@@ -30,8 +38,8 @@ describe("Capabilities inside RunSettings", () => {
         onAccess={vi.fn()}
         models={[]}
         capabilities={{
-          values: { browser: true, desktop: true },
-          defaults: { browser: true, desktop: false },
+          values: { browser: true, desktop: "isolated" },
+          defaults: { browser: true, desktop: "off" },
           onChange,
           onReset,
           context: { node: macNode },
@@ -54,8 +62,33 @@ describe("Capabilities inside RunSettings", () => {
     await userEvent.click(within(dialog).getByRole("switch", { name: "Headless browser" }));
     expect(onChange).toHaveBeenCalledWith("browser", false);
 
-    await userEvent.click(within(dialog).getByRole("switch", { name: "Virtual screen" }));
-    expect(onChange).toHaveBeenCalledWith("desktop", false);
+    // Switch mutually exclusive desktop mode to Host session.
+    const deskGroup = within(dialog).getByRole("radiogroup", { name: "Desktop screen" });
+    await userEvent.click(within(deskGroup).getByRole("radio", { name: "Host session" }));
+    expect(onChange).toHaveBeenCalledWith("desktop", "host");
+
+    rerender(
+      <RunSettings
+        harness="claude_code"
+        onHarness={vi.fn()}
+        effort={null}
+        onEffort={vi.fn()}
+        access="auto"
+        usualAccess="auto"
+        accessOptions={ACCESS}
+        onAccess={vi.fn()}
+        models={[]}
+        capabilities={{
+          values: { browser: true, desktop: "host" },
+          defaults: { browser: true, desktop: "off" },
+          onChange,
+          onReset,
+          context: { node: macNode },
+          scopeNote: "Defaults from api",
+        }}
+      />,
+    );
+    expect(within(dialog).getByRole("note").textContent).toContain("Pause agent");
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Use project defaults" }));
     expect(onReset).toHaveBeenCalledOnce();

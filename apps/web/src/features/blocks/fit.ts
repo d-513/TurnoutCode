@@ -14,17 +14,27 @@ export function fitSize(box: { width: number; height: number }, frame: { width: 
 /** How it is shown now: "Fit, 64%", or "Actual size". */
 export const zoomWords = (zoom: Zoom, scale: number) => (zoom === "actual" ? "Actual size" : `Fit, ${Math.round(scale * 100)}%`);
 
-/** The content box of an element, followed as it changes. */
+/** The content box of an element, followed as it changes (rAF-throttled to avoid resize thrash). */
 export function useBox(el: HTMLElement | null): { width: number; height: number } {
   const [box, setBox] = useState({ width: 0, height: 0 });
   useEffect(() => {
     if (!el) return;
-    const read = () => setBox((b) => (b.width === el.clientWidth && b.height === el.clientHeight ? b : { width: el.clientWidth, height: el.clientHeight }));
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      setBox((b) => (b.width === el.clientWidth && b.height === el.clientHeight ? b : { width: el.clientWidth, height: el.clientHeight }));
+    };
     read();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(read);
+    const ro = new ResizeObserver(() => {
+      if (frame) return;
+      frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(read) : (read(), 0);
+    });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (frame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+    };
   }, [el]);
   return box;
 }

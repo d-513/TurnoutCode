@@ -394,9 +394,9 @@ pub struct CreateProjectRequest {
     /// Default for new chats: allow Turnout's built-in headless browser (`None` = `true`).
     #[serde(default)]
     pub default_use_browser: Option<bool>,
-    /// Default for new chats: allow Turnout's isolated virtual screen (`None` = `false`, opt-in).
+    /// Default for new chats: desktop CUA mode (`None` = `off`, opt-in).
     #[serde(default)]
-    pub default_use_desktop: Option<bool>,
+    pub default_desktop_mode: Option<crate::desktop::DesktopMode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -416,9 +416,9 @@ pub struct CreateBlockRequest {
     /// Allow Turnout's built-in browser (`browser_*`); `None` = project's `default_use_browser`.
     #[serde(default)]
     pub use_browser: Option<bool>,
-    /// Allow Turnout's isolated virtual screen (`desktop_*`); `None` = project's `default_use_desktop`.
+    /// Desktop CUA mode (`off`, `isolated`, or `host`); `None` = project's `default_desktop_mode`.
     #[serde(default)]
-    pub use_desktop: Option<bool>,
+    pub desktop_mode: Option<crate::desktop::DesktopMode>,
     /// `None` = let the scheduler pick (or resolve `sandbox_backend_id`).
     pub target_node_id: Option<NodeId>,
     /// Optional sandbox provider to run this chat on: resolves to the project's sandbox on that
@@ -476,7 +476,7 @@ pub struct UpdateBlockRequest {
     #[serde(default)]
     pub use_browser: Option<bool>,
     #[serde(default)]
-    pub use_desktop: Option<bool>,
+    pub desktop_mode: Option<crate::desktop::DesktopMode>,
     /// `Some(true)` pins the chat, `Some(false)` unpins it, `None` leaves it unchanged.
     #[serde(default)]
     pub pinned: Option<bool>,
@@ -962,9 +962,9 @@ pub struct UpdateProjectRequest {
     /// Default for new chats: allow Turnout's built-in browser (`None` = unchanged).
     #[serde(default)]
     pub default_use_browser: Option<bool>,
-    /// Default for new chats: allow Turnout's isolated virtual screen (`None` = unchanged).
+    /// Default for new chats: desktop CUA mode (`None` = unchanged).
     #[serde(default)]
-    pub default_use_desktop: Option<bool>,
+    pub default_desktop_mode: Option<crate::desktop::DesktopMode>,
     /// Toggle native Code Graph indexing for this project (disabled by default).
     #[serde(default)]
     pub codegraph_enabled: Option<bool>,

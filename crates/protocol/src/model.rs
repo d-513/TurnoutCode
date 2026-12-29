@@ -278,10 +278,10 @@ pub struct Project {
     /// Default for new chats: allow Turnout's built-in headless browser (`browser_*`).
     #[serde(default = "default_true")]
     pub default_use_browser: bool,
-    /// Default for new chats: allow Turnout's isolated virtual screen (`desktop_*`).
-    /// Opt-in (`false`) by default.
+    /// Default for new chats: desktop CUA mode (`off`, `isolated`, or `host`).
+    /// Opt-in (`off`) by default.
     #[serde(default)]
-    pub default_use_desktop: bool,
+    pub default_desktop_mode: crate::desktop::DesktopMode,
     #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
 }
@@ -306,8 +306,15 @@ pub struct RunnerCapabilities {
     /// Harness CLIs detected on `$PATH`.
     pub harnesses: Vec<HarnessKind>,
     pub git_version: Option<String>,
-    /// Headless GUI stack (Xvfb/Weston + WayVNC) available.
+    /// Isolated headless GUI stack (Sway + WayVNC) available.
     pub gui: bool,
+    /// Host / user-session CUA available (Linux X11/Wayland or macOS Aqua with permissions).
+    #[serde(default)]
+    pub host_gui: bool,
+    /// Host CUA backend identifier (`"macos"`, `"linux_wayland"`, `"linux_x11"`), when available
+    /// or partially detected.
+    #[serde(default)]
+    pub host_gui_backend: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -387,9 +394,9 @@ pub struct Block {
     /// Allow this chat's agent to use Turnout's built-in browser (`browser_*`).
     #[serde(default = "default_true")]
     pub use_browser: bool,
-    /// Allow this chat's agent to use Turnout's virtual screen (`desktop_*`, sway).
-    #[serde(default = "default_true")]
-    pub use_desktop: bool,
+    /// Desktop CUA mode for this chat (`off`, `isolated`, or `host`).
+    #[serde(default)]
+    pub desktop_mode: crate::desktop::DesktopMode,
     #[specta(type = specta_typescript::Number)]
     pub files_changed: i64,
     #[specta(type = specta_typescript::Number)]

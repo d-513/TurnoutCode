@@ -815,7 +815,7 @@ pub enum HubRequest {
         model: Option<String>,
         effort: Option<Effort>,
         use_browser: bool,
-        use_desktop: bool,
+        desktop_mode: crate::desktop::DesktopMode,
     },
     /// The chat leaves this node or branch, or goes back to an earlier message: end its agent
     /// without reporting an outcome and sync the branch. Answered when both are done.
@@ -944,7 +944,7 @@ pub enum DaemonResponse {
         ok: bool,
         output: String,
     },
-    NodeConfig(Json<crate::api::NodeConfigView>),
+    NodeConfig(Box<Json<crate::api::NodeConfigView>>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

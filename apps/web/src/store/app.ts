@@ -260,10 +260,10 @@ export async function setProjectOrigin(id: ProjectId, origin_url: string | null)
   return p;
 }
 
-/** Update per-project default capabilities for new chats (`default_use_browser`, `default_use_desktop`). */
+/** Update per-project default capabilities for new chats (`default_use_browser`, `default_desktop_mode`). */
 export async function updateProjectCapabilities(
   id: ProjectId,
-  patch: { default_use_browser?: boolean; default_use_desktop?: boolean },
+  patch: { default_use_browser?: boolean; default_desktop_mode?: "off" | "isolated" | "host" },
 ) {
   const p = await api.updateProject(id, patch);
   set((s) => ({ ...s, projects: (s.projects ?? []).map((x) => (x.id === id ? p : x)) }));

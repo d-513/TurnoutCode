@@ -1,14 +1,14 @@
-# Computer use: a screen per chat
+# Computer use: isolated virtual screens & host session CUA
 
-**BUILT (2026-12-20), with the differences listed in [As built](#as-built); AGENTS.md §5.19 is the map.** Not built: `desktop_record`,
-`marks` on screenshots, per-window capture, the node settings `desktop` / `desktop_limit` / `desktop_gpu` / `desktop_tools` (environment variables
-instead), socket activation, the phone's tap-to-take, the toolkit test table beyond GTK3.
+**BUILT (2026-12-20, extended 2026-12-29 with mutually exclusive Host Session CUA on Linux & macOS and VNC viewer performance upgrades).** Not built: `desktop_record`,
+`marks` on screenshots, per-window capture, socket activation, the phone's tap-to-take, the toolkit test table beyond GTK3.
 
-An agent building a desktop app (GTK, Qt, Electron, Tauri, a game) can run it, see it and use it the way a person would, on **its own invisible
-screen**. Nothing appears on the user's desktop, nothing touches their windows, clipboard or keyboard. The user can watch any chat's screen live in the
-chat and take over mouse and keyboard; the agent waits while they drive.
+Turnout provides **two mutually exclusive Computer Use (CUA) modes** per chat (`DesktopMode`: `off` | `isolated` | `host`, defaulting to `off`), sharing the same 17 `desktop_*` MCP tools:
 
-The screen is **opt-in by default** (`projects.default_use_desktop = 0`, `projects.default_use_browser = 1`). Users can enable or disable it per project (Project Settings → Default capabilities, or `.turnout.toml` `[capabilities]`) and override it per chat at any time from the composer's Capabilities popover (`CapabilitiesButton`). When disabled for a chat, `desktop_*` tools are not listed or callable, `session::app_env` is not injected (while `child_env` still strips host display variables), and any open screen is closed immediately. When enabled, it starts at the agent's first `desktop_*` call, never before, so a chat that never needs it costs nothing.
+1. **Isolated virtual screen (`isolated`)** — an invisible, private headless Sway desktop per chat (Linux & Linux sandboxes). Nothing appears on the user's desktop, nothing touches their windows, clipboard or keyboard. The user can watch live in the chat and take over mouse and keyboard; the agent waits while they drive.
+2. **Host / user session (`host`)** — controls the user's **real desktop session** on **Linux** (Wayland & X11) and **macOS** (Aqua), one chat at a time, with honest permission/tool diagnostics, Retina/HiDPI automatic coordinate mapping, an emergency-stop **Pause agent** toggle (`taken_over`), and live viewing over the same RFB channel (`rfb_server.rs`).
+
+Both modes are **opt-in by default** (`projects.default_desktop_mode = 'off'`, `projects.default_use_browser = 1`). Users can pick `off`, `isolated`, or `host` per project (Project Settings → Default capabilities, or `.turnout.toml` `[capabilities] desktop = "off" | "isolated" | "host"`) and override it per chat at any time from the agent selector's Capabilities section. When `off`, `desktop_*` tools are not listed or callable, `child_env` strips host display variables, and any open screen is closed immediately. Switching between `isolated` and `host` immediately closes the previous mode's screen and refreshes the agent's environment. Only `host` mode passes real display/session environment variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, etc.) into chat processes.
 
 Research behind this: three reports of 2026-12-19 (tool design across Anthropic, OpenAI, Gemini, UI-TARS, Agent S, UFO2, OSWorld and ScreenSpot;
 headless Wayland compositors **run on this machine**; a survey of Turnout's own code). Sources are linked where a decision depends on them.
@@ -131,6 +131,27 @@ Rules (all copied from what already works in `browser/` or from the research):
   gets it back).
 * While taken over, `desktop_*` actions wait (≤ 60 s) and then say "the user is using the screen". Screenshots and snapshots still work.
 * **Web**: `blocks/DesktopPanel.tsx` like `BrowserPanel.tsx`: a "Screen" pane beside the chat (`?side=screen`) or full size (`#/blocks/:id/screen`), with noVNC (`@novnc/novnc`, **lazily loaded**, view-only until "Take over", scaled to fit, whole-pixel at 1:1). In view-only mode (`!taken`), the panel forces a visible browser cursor (`crosshair` when open, `default` otherwise — overriding noVNC's `cursor: none`) and lets the user click-and-drag directly on the canvas to capture a region screenshot (or click **Screenshot** for the full screen) in both `fit` and `actual` zoom modes, with inline **Copy PNG**, **Save PNG**, and **Attach to chat** actions. When taken over, `showDotCursor` stays on so the pointer remains visible even when the server renders the cursor into the framebuffer. Window list as text buttons that focus a window.
+
+## Host / User Session CUA (`DesktopMode::Host`)
+
+Opt-in second CUA mode (`runner/desktop/{host,host_linux,host_macos,coords,macos_keys,rfb_server}.rs`) that drives the user's real desktop session on both **Linux** and **macOS**:
+
+| Platform | Screen capture | Input injection | Windows & UI tree | Permissions & diagnostics |
+|---|---|---|---|---|
+| **Linux (Wayland)** | Native `ext-image-copy-capture` (Sway/Hyprland/labwc/Niri) → `grim` → `spectacle` → `gnome-screenshot` → `org.freedesktop.portal.Screenshot` (D-Bus) | Native `zwlr_virtual_pointer` / `zwp_virtual_keyboard` → `ydotool` → `xdotool` (XWayland) → `wtype` | `swaymsg`, `hyprctl`, session AT-SPI2 bus (`zbus`) | Checks active `WAYLAND_DISPLAY`, capture backend, input backend, and AT-SPI2 bus in `Settings → This computer` |
+| **Linux (X11)** | `maim` → `scrot` → ImageMagick `import` → `ffmpeg -f x11grab` | `xdotool` → `ydotool` | `wmctrl`, `xdotool`, session AT-SPI2 bus | Checks active `DISPLAY`, capture tool, input tool, and AT-SPI2 |
+| **macOS (Aqua)** | `/usr/sbin/screencapture -x -C -t png` (ScreenCaptureKit-backed on macOS 14–26, zero deprecated `CGWindowListCreateImage` link symbols, includes cursor) | Native `CoreGraphics` `CGEvent` FFI (`CGEventCreateMouseEvent`, proper `*MouseDragged` events for drags, `CGEventCreateScrollWheelEvent`, `CGEventCreateKeyboardEvent` + `macos_keys`, `CGEventKeyboardSetUnicodeString` for arbitrary Unicode) | JXA (`osascript -l JavaScript`) via `CoreGraphics` + `NSRunningApplication` + `System Events` AXUIElement tree; `pbcopy`/`pbpaste` clipboard | Live macOS TCC checks via `AXIsProcessTrusted()` (Accessibility) and `CGPreflightScreenCaptureAccess()` (Screen Recording) |
+
+* **HiDPI / Retina coordinate mapping (`coords.rs::CoordTransform`)**: Tracks physical capture size, logical OS display points (`CGDisplayBounds` vs `CGDisplayCopyDisplayMode` pixel size on macOS), and model-downscaled screenshot dimensions separately, mapping model `(x, y)` cleanly to logical input points and physical crop/zoom rectangles without 2x offset drift.
+* **Single owner & emergency stop**: `HostManager` enforces at most one active chat controlling the host desktop at a time. Clicking **Pause agent** (`POST /blocks/{id}/desktop/take { taken: true }`) immediately blocks all agent input tools while keeping read-only screenshots/snapshots working. Kill switch: `TURNOUT_HOST_DESKTOP=off`.
+* **Live viewer streaming (`rfb_server.rs`)**: Streams Host CUA over the existing `StreamHeader::Vnc` / noVNC viewer using an embedded pure-Rust RFB 3.8 server with **Tight JPEG** (`encoding = 7`, sub-encoding `0x90`, honoring noVNC `qualityLevel`) + **64×64 dirty-tile diffing** (0 bytes/sec on idle screens, tiny bounding rects on local changes).
+
+## VNC viewer performance pipeline
+
+End-to-end tuning across daemon, Hub proxy, and web viewer:
+1. **Daemon (`linux.rs` & `view.rs`)**: Launches `wayvnc` with `--max-fps=60 --disable-resizing --log-level=error` (up from 30 FPS default). Downlink relay (`wayvnc` → QUIC) uses a reusable **128 KiB** buffer (16x larger than `tokio::io::copy`'s 8 KiB default). Uplink RFB `Filter` uses `bytes::BytesMut` + reusable output buffers (`feed_into`) for zero per-message heap allocations on 60–120 Hz pointer/key events.
+2. **Hub proxy (`proxy.rs::vnc_bridge`)**: Dedicated VNC bridge with **128 KiB `BytesMut`** + zero-copy `freeze()`, immediate QUIC packet coalescing (`now_or_never` drain up to 128 KiB so one framebuffer update becomes one WebSocket binary frame instead of many small TCP flushes), and tuned WebSocket buffers (`write_buffer_size = 256 KiB`, `max_write_buffer_size = 2 MiB`).
+3. **Web viewer (`DesktopPanel.tsx`, `desktopView.ts`, `fit.ts`)**: Persisted quality presets (`Balanced` q=6/c=2 default, `Crisp` q=9/c=1, `Fast` q=3/c=4) applied live without reconnecting (~40% lower bandwidth than the previous hardcoded q=8), rAF-throttled `ResizeObserver` (`useBox`) and drag-selection updates with cached bounding rects (no synchronous reflow per pointermove), and one-click **Reconnect** on disconnect.
 
 ## macOS research and architecture
 

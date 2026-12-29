@@ -22,7 +22,7 @@ import { CapabilityList } from "./Capabilities";
 
 export type CapabilitiesConfig = {
   values: CapabilityValues;
-  onChange: (key: CapabilityKey, enabled: boolean) => void;
+  onChange: <K extends CapabilityKey>(key: K, value: CapabilityValues[K]) => void;
   defaults?: CapabilityValues;
   onReset?: () => void;
   context?: CapabilityContext;

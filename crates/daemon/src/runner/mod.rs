@@ -90,8 +90,8 @@ pub struct BlockState {
     pub reviewer: bool,
     /// Allow this chat's agent to use Turnout's built-in browser (`browser_*`).
     pub use_browser: bool,
-    /// Allow this chat's agent to use Turnout's virtual screen (`desktop_*`, sway).
-    pub use_desktop: bool,
+    /// Mutually exclusive desktop CUA mode (`off`, `isolated`, or `host`).
+    pub desktop_mode: turnout_protocol::desktop::DesktopMode,
     /// Whether Code Graph is enabled for this chat's project (gates `code_*` MCP tools).
     pub codegraph_enabled: bool,
 }
@@ -662,14 +662,15 @@ impl Runner {
             .is_none_or(|b| b.use_browser)
     }
 
-    /// Whether this chat may use Turnout's virtual screen (`desktop_*`, sway / macOS VM).
-    /// Fail-closed (`false`) if the chat hasn't opted in.
-    pub(super) fn chat_allows_desktop(&self, id: BlockId) -> bool {
+    /// Desktop CUA mode for this chat (`off`, `isolated`, or `host`). Fail-closed (`Off`).
+    pub(super) fn chat_desktop_mode(&self, id: BlockId) -> turnout_protocol::desktop::DesktopMode {
         self.blocks
             .lock()
             .unwrap()
             .get(&id)
-            .is_some_and(|b| b.use_desktop)
+            .map_or(turnout_protocol::desktop::DesktopMode::Off, |b| {
+                b.desktop_mode
+            })
     }
 
     /// Whether this chat's project has Code Graph enabled (`code_*` tools).
@@ -683,24 +684,22 @@ impl Runner {
 
     /// Variables of a chat's processes: its folder's, its ports, and its credentials.
     fn chat_env(&self, id: BlockId, ws: &WorkspaceInfo) -> Vec<(String, String)> {
-        self.chat_env_for(id, ws, self.chat_allows_desktop(id))
+        self.chat_env_for(id, ws, self.chat_desktop_mode(id))
     }
 
     fn chat_env_for(
         &self,
         id: BlockId,
         ws: &WorkspaceInfo,
-        use_desktop: bool,
+        desktop_mode: turnout_protocol::desktop::DesktopMode,
     ) -> Vec<(String, String)> {
         // The folder's own tools first: what a chat gets by name wins.
         let mut env = self.nix.vars(&ws.path);
         env.extend(ws.env());
         env.extend(self.ports.env(id));
         env.extend(self.credentials.env(id));
-        // GUI apps open on the chat's own screen, never on the user's.
-        if use_desktop {
-            env.extend(self.desktops.env(id));
-        }
+        // Off: host display vars stay stripped. Isolated: private Sway paths. Host: explicit host display env.
+        env.extend(self.desktops.env(id, desktop_mode));
         // Where to post to dashboards, for every agent whatever it supports.
         env.extend(self.dashboards.env(id, self.tools.port()));
         env
@@ -844,24 +843,25 @@ impl Runner {
             model: block.model.clone(),
             effort: block.effort,
         };
-        let tools_changed = self
+        let (tools_changed, desktop_mode_changed) = self
             .blocks
             .lock()
             .unwrap()
             .get_mut(&block.id)
-            .is_some_and(|b| {
+            .map_or((false, false), |b| {
+                let dm_changed = b.desktop_mode != block.desktop_mode;
                 let changed = b.use_browser != block.use_browser
-                    || b.use_desktop != block.use_desktop
+                    || dm_changed
                     || b.codegraph_enabled != spec.codegraph_enabled;
                 b.use_browser = block.use_browser;
-                b.use_desktop = block.use_desktop;
+                b.desktop_mode = block.desktop_mode;
                 b.codegraph_enabled = spec.codegraph_enabled;
-                changed
+                (changed, dm_changed)
             });
         if !block.use_browser {
             self.browsers.close(block.id, true);
         }
-        if !block.use_desktop {
+        if !block.desktop_mode.is_enabled() || desktop_mode_changed {
             self.desktops.close(block.id);
         }
         self.configure(block.id, config.clone());
@@ -937,7 +937,7 @@ impl Runner {
             harness: block.harness,
             config,
             cwd: ws.path.clone(),
-            env: self.chat_env_for(block.id, &ws, block.use_desktop),
+            env: self.chat_env_for(block.id, &ws, block.desktop_mode),
             profile,
             input,
             command: None,
@@ -963,7 +963,7 @@ impl Runner {
                 acp: acp_start.clone(),
                 reviewer: block.reviewer,
                 use_browser: block.use_browser,
-                use_desktop: block.use_desktop,
+                desktop_mode: block.desktop_mode,
                 codegraph_enabled: spec.codegraph_enabled,
             },
         );
@@ -1404,18 +1404,12 @@ impl Runner {
                 taken,
                 focus,
             } => {
-                let Some(d) = self.desktops.get(block_id) else {
-                    let why = anyhow::anyhow!("the chat has no screen");
-                    return Err(rpc_err(codes::NOT_FOUND, why));
-                };
-                if let Some(id) = focus
-                    && let Err(e) = d.focus_window(id).await
-                {
-                    return Err(rpc_err(codes::NOT_FOUND, e));
-                }
-                d.set_taken(taken).await;
-                d.touch();
-                Ok(DaemonResponse::Desktop(d.state()))
+                let state = self
+                    .desktops
+                    .take(block_id, taken, focus)
+                    .await
+                    .map_err(|e| rpc_err(codes::NOT_FOUND, e))?;
+                Ok(DaemonResponse::Desktop(state))
             }
             HubRequest::StopPort { block_id, port } => {
                 if !self.ports.stop(block_id, port).await {
@@ -1753,20 +1747,21 @@ impl Runner {
                 model,
                 effort,
                 use_browser,
-                use_desktop,
+                desktop_mode,
             } => {
                 // Without one, the next `StartBlock` brings it.
                 let mut tools_changed = false;
+                let mut desktop_changed = false;
                 let config = self
                     .blocks
                     .lock()
                     .unwrap()
                     .get_mut(&block_id)
                     .and_then(|b| {
-                        tools_changed =
-                            b.use_browser != use_browser || b.use_desktop != use_desktop;
+                        desktop_changed = b.desktop_mode != desktop_mode;
+                        tools_changed = b.use_browser != use_browser || desktop_changed;
                         b.use_browser = use_browser;
-                        b.use_desktop = use_desktop;
+                        b.desktop_mode = desktop_mode;
                         (b.acp.harness == harness).then_some(AgentConfig {
                             permission_mode,
                             model,
@@ -1777,7 +1772,7 @@ impl Runner {
                 if !use_browser {
                     self.browsers.close(block_id, true);
                 }
-                if !use_desktop {
+                if !desktop_mode.is_enabled() || desktop_changed {
                     self.desktops.close(block_id);
                 }
                 if let Some(config) = config {

@@ -1,15 +1,19 @@
-// Extensible per-chat & per-project agent capability definitions (browser, virtual screen, and future CUA).
+// Extensible per-chat & per-project agent capability definitions (headless browser + mutually
+// exclusive desktop CUA: off | isolated | host).
 // Pure + tested: used by Capabilities UI, ChatComposer, Composer, and Project Settings.
-import type { Node, Project, SandboxBackend } from "../bindings";
+import type { DesktopMode, Node, Project, SandboxBackend } from "../bindings";
 
 export type CapabilityKey = "browser" | "desktop";
 
-export type CapabilityValues = Record<CapabilityKey, boolean>;
+export type CapabilityValues = {
+  browser: boolean;
+  desktop: DesktopMode;
+};
 
 export type CapabilityContext = {
   /** Selected or active node, if known. */
   node?: Node | null;
-  /** Selected sandbox provider for a new chat (sandboxes include both browser and Sway screen). */
+  /** Selected sandbox provider for a new chat (sandboxes include browser + isolated Linux screen). */
   sandboxBackend?: SandboxBackend | null;
   /** All known nodes (used when no specific node is chosen yet). */
   nodes?: Node[];
@@ -21,105 +25,154 @@ export type CapabilityAvailability = {
   note?: string;
 };
 
-export type CapabilityDef = {
-  key: CapabilityKey;
+export type DesktopModeOption = {
+  value: DesktopMode;
   label: string;
   shortLabel: string;
-  /** Accessibility name for its switch control. */
-  switchLabel: string;
   description: string;
-  /** Default when creating a brand-new project. */
-  projectDefault: boolean;
-  availability: (ctx: CapabilityContext) => CapabilityAvailability;
 };
 
-function desktopAvailability(ctx: CapabilityContext): CapabilityAvailability {
+export const DESKTOP_MODE_OPTIONS: DesktopModeOption[] = [
+  {
+    value: "off",
+    label: "Off",
+    shortLabel: "Off",
+    description: "No desktop tools. Host display variables stay stripped from chat processes.",
+  },
+  {
+    value: "isolated",
+    label: "Isolated",
+    shortLabel: "Screen",
+    description: "Private headless Sway desktop per chat with live view and take-over. Never touches your desktop.",
+  },
+  {
+    value: "host",
+    label: "Host session",
+    shortLabel: "Host desktop",
+    description: "Controls your real desktop session (mouse, keyboard, windows, clipboard) on Linux or macOS.",
+  },
+];
+
+export function hostBackendLabel(backend?: string | null): string {
+  switch (backend) {
+    case "macos":
+      return "macOS Aqua";
+    case "linux_wayland":
+      return "Linux Wayland";
+    case "linux_x11":
+      return "Linux X11";
+    default:
+      return "Host session";
+  }
+}
+
+export function desktopModeAvailability(mode: DesktopMode, ctx?: CapabilityContext): CapabilityAvailability {
+  if (mode === "off") return { available: true };
+  if (!ctx) return { available: true };
+
+  if (mode === "isolated") {
+    if (ctx.sandboxBackend) {
+      return {
+        available: true,
+        note: `${ctx.sandboxBackend.name} sandboxes include an isolated Linux screen.`,
+      };
+    }
+    if (ctx.node) {
+      const r = ctx.node.capabilities.runner;
+      if (!r) return { available: false, note: `${ctx.node.name} does not run chats.` };
+      if (r.gui) {
+        return {
+          available: true,
+          note: r.os === "macos" ? `Isolated macOS VM on ${ctx.node.name}.` : `Isolated Sway screen on ${ctx.node.name}.`,
+        };
+      }
+      if (r.os === "macos") {
+        return {
+          available: false,
+          note: `Unavailable directly on ${ctx.node.name} (macOS). Use Host session for your Mac's desktop, or a Podman/Docker sandbox or Tart VM for isolation.`,
+        };
+      }
+      return {
+        available: false,
+        note: `Unavailable on ${ctx.node.name} (Sway screen tools not installed or disabled).`,
+      };
+    }
+    const runners = (ctx.nodes ?? []).filter((n) => n.status === "online" && n.capabilities.runner);
+    if (!runners.length) return { available: true };
+    if (runners.some((n) => n.capabilities.runner?.gui)) return { available: true };
+    return {
+      available: false,
+      note: "No online computer currently advertises an isolated virtual screen (use a sandbox or install Sway tools).",
+    };
+  }
+
+  // mode === "host"
   if (ctx.sandboxBackend) {
     return {
-      available: true,
-      note: `${ctx.sandboxBackend.name} sandboxes include an isolated Linux screen.`,
+      available: false,
+      note: `${ctx.sandboxBackend.name} sandboxes have no host user session; choose Isolated instead.`,
     };
   }
   if (ctx.node) {
     const r = ctx.node.capabilities.runner;
     if (!r) return { available: false, note: `${ctx.node.name} does not run chats.` };
-    if (r.gui) {
+    if (r.host_gui) {
       return {
         available: true,
-        note: r.os === "macos" ? `Isolated macOS VM on ${ctx.node.name}.` : `Isolated Sway screen on ${ctx.node.name}.`,
+        note: `Ready on ${ctx.node.name} (${hostBackendLabel(r.host_gui_backend)}). Only one chat can control it at a time.`,
       };
     }
     if (r.os === "macos") {
       return {
         available: false,
-        note: `Unavailable directly on ${ctx.node.name} (macOS). Run in a Podman/Docker sandbox or configure a Tart VM.`,
+        note: `Grant Accessibility and Screen Recording permissions on ${ctx.node.name} (Settings → This computer) to enable Host session.`,
       };
     }
     return {
       available: false,
-      note: `Unavailable on ${ctx.node.name} (screen tools not installed or disabled).`,
+      note: `Unavailable on ${ctx.node.name} (requires an active graphical session with screen capture and input tools).`,
     };
   }
   const runners = (ctx.nodes ?? []).filter((n) => n.status === "online" && n.capabilities.runner);
   if (!runners.length) return { available: true };
-  if (runners.some((n) => n.capabilities.runner?.gui)) return { available: true };
+  if (runners.some((n) => n.capabilities.runner?.host_gui)) return { available: true };
   return {
     available: false,
-    note: "No online computer currently advertises a virtual screen (use a sandbox node or install screen tools).",
+    note: "No online computer currently has Host session control ready (check permissions/tools in Settings → This computer).",
   };
 }
 
-/**
- * Ordered registry of agent capabilities. Add future CUA permissions (clipboard, host apps,
- * recording, etc.) here so every composer and project-settings surface picks them up automatically.
- */
-export const CAPABILITIES: CapabilityDef[] = [
-  {
-    key: "browser",
-    label: "Headless browser",
-    shortLabel: "Browser",
-    switchLabel: "Headless browser",
-    description: "Open pages, inspect accessibility trees, and test local dev servers in an isolated browser.",
-    projectDefault: true,
-    availability: () => ({ available: true }),
-  },
-  {
-    key: "desktop",
-    label: "Virtual screen",
-    shortLabel: "Screen",
-    switchLabel: "Virtual screen",
-    description: "Opt-in isolated desktop for GUI apps with live view and take-over. Off by default.",
-    projectDefault: false,
-    availability: desktopAvailability,
-  },
-];
-
 export const DEFAULT_PROJECT_CAPABILITIES: CapabilityValues = {
   browser: true,
-  desktop: false,
+  desktop: "off",
 };
 
 /** Effective defaults for new chats in `project`. */
-export function projectCapabilityDefaults(project?: Pick<Project, "default_use_browser" | "default_use_desktop"> | null): CapabilityValues {
+export function projectCapabilityDefaults(
+  project?: Pick<Project, "default_use_browser" | "default_desktop_mode"> | null,
+): CapabilityValues {
   return {
     browser: project?.default_use_browser ?? DEFAULT_PROJECT_CAPABILITIES.browser,
-    desktop: project?.default_use_desktop ?? DEFAULT_PROJECT_CAPABILITIES.desktop,
+    desktop: project?.default_desktop_mode ?? DEFAULT_PROJECT_CAPABILITIES.desktop,
   };
 }
 
 /** True when `a` and `b` differ on any capability. */
 export function capabilitiesDiffer(a: CapabilityValues, b: CapabilityValues): boolean {
-  return CAPABILITIES.some((c) => a[c.key] !== b[c.key]);
+  return a.browser !== b.browser || a.desktop !== b.desktop;
 }
 
-/** Compact label for the composer trigger button (e.g. "Browser", "Browser, Screen", "No tools"). */
+/** Compact label for the composer trigger button (e.g. "Browser", "Browser, Screen", "Browser, Host desktop", "No tools"). */
 export function capabilitiesButtonLabel(values: CapabilityValues): string {
-  const active = CAPABILITIES.filter((c) => values[c.key]).map((c) => c.shortLabel);
+  const active: string[] = [];
+  if (values.browser) active.push("Browser");
+  if (values.desktop === "isolated") active.push("Screen");
+  else if (values.desktop === "host") active.push("Host desktop");
   if (!active.length) return "No tools";
   return active.join(", ");
 }
 
 /** Count of enabled capabilities. */
 export function enabledCapabilityCount(values: CapabilityValues): number {
-  return CAPABILITIES.reduce((n, c) => n + (values[c.key] ? 1 : 0), 0);
+  return (values.browser ? 1 : 0) + (values.desktop !== "off" ? 1 : 0);
 }

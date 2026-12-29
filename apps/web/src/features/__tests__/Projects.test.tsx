@@ -90,7 +90,12 @@ describe("ProjectSettingsView", () => {
     let refuse = true;
     const fetch = mockFetch({
       "PATCH /projects/p1": (b) => {
-        const patch = b as { name?: string; origin_url?: string | null; default_use_browser?: boolean; default_use_desktop?: boolean };
+        const patch = b as {
+          name?: string;
+          origin_url?: string | null;
+          default_use_browser?: boolean;
+          default_desktop_mode?: "off" | "isolated" | "host";
+        };
         if (patch.origin_url && refuse) {
           refuse = false;
           return new Response(JSON.stringify({ code: "bad_request", message: "can't reach it: Permission denied (publickey)" }), { status: 400 });
@@ -101,7 +106,7 @@ describe("ProjectSettingsView", () => {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
           ...(patch.origin_url !== undefined ? { origin_url: patch.origin_url, repo: null, forge: null } : {}),
           ...(patch.default_use_browser !== undefined ? { default_use_browser: patch.default_use_browser } : {}),
-          ...(patch.default_use_desktop !== undefined ? { default_use_desktop: patch.default_use_desktop } : {}),
+          ...(patch.default_desktop_mode !== undefined ? { default_desktop_mode: patch.default_desktop_mode } : {}),
         };
       },
     });
@@ -125,12 +130,13 @@ describe("ProjectSettingsView", () => {
     await userEvent.click(within(origin.closest("form")!).getByRole("button", { name: "Remove origin" }));
     await waitFor(() => expect(appStore.get().projects?.[0].origin_url).toBeNull());
 
-    await userEvent.click(screen.getByRole("switch", { name: "Virtual screen" }));
-    await waitFor(() => expect(appStore.get().projects?.[0].default_use_desktop).toBe(true));
+    const deskGroup = screen.getByRole("radiogroup", { name: "Desktop screen" });
+    await userEvent.click(within(deskGroup).getByRole("radio", { name: "Isolated" }));
+    await waitFor(() => expect(appStore.get().projects?.[0].default_desktop_mode).toBe("isolated"));
     const patches = fetch.mock.calls.filter(([u, i]) => String(u).endsWith("/projects/p1") && i?.method === "PATCH");
     expect(JSON.parse(String(patches.at(-1)![1]!.body))).toEqual({
       default_use_browser: true,
-      default_use_desktop: true,
+      default_desktop_mode: "isolated",
     });
   });
 

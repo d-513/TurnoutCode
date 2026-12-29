@@ -1223,7 +1223,7 @@ pub(crate) mod tests {
             repo: None,
             default_branch: "main".into(),
             default_use_browser: true,
-            default_use_desktop: false,
+            default_desktop_mode: turnout_protocol::desktop::DesktopMode::Off,
             created_at: 0,
         }
     }

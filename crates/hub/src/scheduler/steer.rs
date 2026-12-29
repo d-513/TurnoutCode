@@ -216,7 +216,7 @@ mod tests {
             repo: None,
             default_branch: "main".into(),
             default_use_browser: true,
-            default_use_desktop: false,
+            default_desktop_mode: turnout_protocol::desktop::DesktopMode::Off,
             created_at: now,
         };
         db::projects::insert(&db, admin, &project).await.unwrap();
@@ -249,7 +249,7 @@ mod tests {
             status: BlockStatus::Running,
             target_node_id: Some(node.id),
             use_browser: true,
-            use_desktop: false,
+            desktop_mode: turnout_protocol::desktop::DesktopMode::Off,
             files_changed: 0,
             lines_added: 0,
             lines_deleted: 0,

@@ -113,6 +113,35 @@ struct Capture {
 
 type Job = Box<dyn FnOnce(&mut Ctx) + Send>;
 
+/// Read-only probe checking whether a Wayland compositor at `socket` advertises all required
+/// capture and virtual-input globals, without creating any virtual devices, uploading a keymap,
+/// or spawning an event thread.
+pub fn probe_globals(socket: &Path) -> bool {
+    let Ok(stream) = UnixStream::connect(socket) else {
+        return false;
+    };
+    let Ok(conn) = Connection::from_socket(stream) else {
+        return false;
+    };
+    let Ok((globals, _queue)) = registry_queue_init::<State>(&conn) else {
+        return false;
+    };
+    const REQUIRED: &[&str] = &[
+        "wl_seat",
+        "wl_output",
+        "wl_shm",
+        "zwlr_virtual_pointer_manager_v1",
+        "zwp_virtual_keyboard_manager_v1",
+        "ext_image_copy_capture_manager_v1",
+        "ext_output_image_capture_source_manager_v1",
+    ];
+    globals.contents().with_list(|list| {
+        REQUIRED
+            .iter()
+            .all(|req| list.iter().any(|g| g.interface == *req))
+    })
+}
+
 /// The connection; dropping it ends its thread.
 pub struct Wl {
     jobs: mpsc::Sender<Job>,

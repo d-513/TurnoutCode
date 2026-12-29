@@ -228,9 +228,10 @@ async fn rpc(State(s): State<Arc<Shared>>, headers: HeaderMap, Json(req): Json<V
             let browser = r
                 .as_ref()
                 .is_some_and(|r| r.chat_allows_browser(chat) && r.browsers.found().is_some());
-            let desktop = r
-                .as_ref()
-                .is_some_and(|r| r.chat_allows_desktop(chat) && r.desktops.available());
+            let desktop = r.as_ref().is_some_and(|r| {
+                let mode = r.chat_desktop_mode(chat);
+                mode.is_enabled() && r.desktops.available_for(mode)
+            });
             let codegraph = r.as_ref().is_some_and(|r| r.chat_codegraph_enabled(chat));
             Ok(json!({ "tools": tools(ask, browser, desktop, codegraph) }))
         }
@@ -472,8 +473,8 @@ async fn call(
     }
     if super::desktop::tools::is_tool(name) {
         anyhow::ensure!(
-            r.chat_allows_desktop(chat),
-            "The virtual screen is disabled for this chat."
+            r.chat_desktop_mode(chat).is_enabled(),
+            "Computer use (desktop screen) is disabled for this chat."
         );
         return r.desktop_tool(chat, name, args).await;
     }
@@ -503,11 +504,8 @@ async fn call_text(
             } else {
                 "Browser: disabled for this chat.".into()
             };
-            let desktop = if r.chat_allows_desktop(chat) {
-                r.desktops.describe(chat)
-            } else {
-                "Screen: disabled for this chat.".into()
-            };
+            let mode = r.chat_desktop_mode(chat);
+            let desktop = r.desktops.describe(chat, mode);
             let bg = r.bg.describe_active(chat);
             let mut out = format!("{s}{browser}\n{desktop}\n{ports}\n");
             if !bg.is_empty() {
@@ -727,8 +725,7 @@ mod tests {
         let without = tools(false, false, false, false).as_array().unwrap().len();
         let with = tools(false, false, true, false);
         let with = with.as_array().unwrap();
-        let expected = if cfg!(target_os = "linux") { 17 } else { 0 };
-        assert_eq!(with.len(), without + expected);
+        assert_eq!(with.len(), without + 17);
         for t in with {
             let lazy = t["name"].as_str().unwrap().starts_with("desktop_");
             assert_eq!(t.get("_meta").is_none(), lazy, "{}", t["name"]);

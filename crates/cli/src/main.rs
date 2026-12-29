@@ -461,7 +461,7 @@ pub fn create_block_request(a: &CreateBlockArgs) -> CreateBlockRequest {
         model: None,
         effort: None,
         use_browser: None,
-        use_desktop: None,
+        desktop_mode: None,
         target_node_id: a.node,
         sandbox_backend_id: None,
         prompt: a.prompt.clone(),
@@ -507,7 +507,7 @@ pub fn merge_request(src: &Block, harness: Option<HarnessKind>) -> CreateBlockRe
         model: None,
         effort: None,
         use_browser: None,
-        use_desktop: None,
+        desktop_mode: None,
         target_node_id: None,
         sandbox_backend_id: None,
         prompt: Some(format!(
@@ -575,7 +575,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     origin_url: origin,
                     default_branch,
                     default_use_browser: None,
-                    default_use_desktop: None,
+                    default_desktop_mode: None,
                 };
                 let p: Project = c.post(routes::PROJECTS, &req).await?;
                 emit(json, &p, |p| output::project(p, now))?;
@@ -1123,7 +1123,7 @@ mod tests {
             model: None,
             effort: None,
             use_browser: true,
-            use_desktop: true,
+            desktop_mode: turnout_protocol::desktop::DesktopMode::Isolated,
             target_node_id: None,
             files_changed: 0,
             lines_added: 0,

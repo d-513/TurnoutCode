@@ -650,7 +650,7 @@ mod tests {
             model: None,
             effort: None,
             use_browser: true,
-            use_desktop: true,
+            desktop_mode: turnout_protocol::desktop::DesktopMode::Isolated,
             files_changed: 0,
             lines_added: 0,
             lines_deleted: 0,

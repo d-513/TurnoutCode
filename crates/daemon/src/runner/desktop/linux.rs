@@ -1,7 +1,8 @@
 //! Linux virtual screen backend: private headless sway + wayvnc + D-Bus + AT-SPI2.
 
 use super::{
-    CAP, DesktopStatusInfo, IDLE, SIZE, WAIT, atspi, session, snapshot, sway, tools, turned_off, wl,
+    CAP, DesktopStatusInfo, IDLE, SIZE, WAIT, atspi, host, session, snapshot, sway, tools,
+    turned_off, wl,
 };
 use crate::hub_client::HubLink;
 use session::{Paths, Programs};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use turnout_protocol::{
-    desktop::{DesktopState, DesktopWindow},
+    desktop::{DesktopMode, DesktopState, DesktopWindow},
     ids::BlockId,
     rpc::DaemonEvent,
 };
@@ -23,7 +24,7 @@ const VNC_LINGER: Duration = Duration::from_secs(30);
 /// Set in every program of a screen: whose it is (leftovers are found by it).
 pub(crate) const OWNER_VAR: &str = "TURNOUT_DESKTOP_OF";
 
-/// The screens of this node's chats.
+/// The screens of this node's chats (both isolated Sway screens and the single Host session).
 pub struct Desktops {
     programs: Result<Programs, String>,
     off: bool,
@@ -36,6 +37,8 @@ pub struct Desktops {
     slots: Arc<Semaphore>,
     open: Mutex<HashMap<BlockId, Arc<Desktop>>>,
     starting: Mutex<HashMap<BlockId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Host / user-session CUA manager (`DesktopMode::Host`).
+    pub host: host::HostManager,
 }
 
 /// Where the screens' sockets go: `<runtime_dir>/desktop`, unless that is too long for the
@@ -64,12 +67,14 @@ pub fn programs() -> Result<Programs, String> {
 
 /// Human-readable availability for Settings → This computer.
 pub fn desktop_status() -> DesktopStatusInfo {
+    let host_info = host::host_status();
     if turned_off() {
         return DesktopStatusInfo {
             available: false,
             backend: "none".into(),
             summary: "Turned off".into(),
             detail: "Virtual screens are disabled on this node (TURNOUT_DESKTOP=off).".into(),
+            host: host_info,
         };
     }
     match programs() {
@@ -92,6 +97,7 @@ pub fn desktop_status() -> DesktopStatusInfo {
                     ""
                 },
             ),
+            host: host_info,
         },
         Err(missing) => DesktopStatusInfo {
             available: false,
@@ -100,6 +106,7 @@ pub fn desktop_status() -> DesktopStatusInfo {
             detail: format!(
                 "Install {missing} (or set TURNOUT_DESKTOP_TOOLS) to enable isolated virtual screens on this node."
             ),
+            host: host_info,
         },
     }
 }
@@ -123,11 +130,12 @@ impl Desktops {
             off: turned_off(),
             rt_root,
             state_root,
-            link,
+            link: link.clone(),
             groups: ports,
             slots: Arc::new(Semaphore::new(CAP)),
             open: Default::default(),
             starting: Default::default(),
+            host: host::HostManager::new(link),
         });
         let weak = Arc::downgrade(&this);
         tokio::spawn(async move {
@@ -145,36 +153,52 @@ impl Desktops {
                 for d in all {
                     d.shutdown().await;
                 }
+                this.host.shutdown_all().await;
             }
         });
         this
     }
 
-    /// The node can give chats a screen.
+    /// The node can give chats an isolated virtual screen.
     pub fn available(&self) -> bool {
         !self.off && self.programs.is_ok()
     }
 
-    /// One line for `status`.
-    pub fn describe(&self, chat: BlockId) -> String {
-        if self.off {
-            return "Screen: turned off on this node (TURNOUT_DESKTOP=off), so there are no desktop_* tools.".into();
+    /// Whether this node can serve `desktop_*` tools for `mode`.
+    pub fn available_for(&self, mode: DesktopMode) -> bool {
+        match mode {
+            DesktopMode::Off => false,
+            DesktopMode::Isolated => self.available(),
+            DesktopMode::Host => self.host.available(),
         }
-        match (&self.programs, self.get(chat)) {
-            (Err(missing), _) => format!(
-                "Screen: none on this node ({missing} missing), so there are no desktop_* tools."
-            ),
-            (Ok(_), Some(d)) => {
-                let s = d.state();
-                format!(
-                    "Screen: {}x{}, {} window{}; GUI apps you start open there.",
-                    s.width,
-                    s.height,
-                    s.windows.len(),
-                    if s.windows.len() == 1 { "" } else { "s" }
-                )
+    }
+
+    /// One line for `status`.
+    pub fn describe(&self, chat: BlockId, mode: DesktopMode) -> String {
+        match mode {
+            DesktopMode::Off => "Screen: disabled for this chat.".into(),
+            DesktopMode::Host => self.host.describe(chat),
+            DesktopMode::Isolated => {
+                if self.off {
+                    return "Screen: turned off on this node (TURNOUT_DESKTOP=off), so there are no desktop_* tools.".into();
+                }
+                match (&self.programs, self.get(chat)) {
+                    (Err(missing), _) => format!(
+                        "Screen: none on this node ({missing} missing), so there are no desktop_* tools."
+                    ),
+                    (Ok(_), Some(d)) => {
+                        let s = d.state();
+                        format!(
+                            "Screen: {}x{}, {} window{}; GUI apps you start open there.",
+                            s.width,
+                            s.height,
+                            s.windows.len(),
+                            if s.windows.len() == 1 { "" } else { "s" }
+                        )
+                    }
+                    (Ok(_), None) => "Screen: not started; any desktop_* tool starts it, then GUI apps you start open there.".into(),
+                }
             }
-            (Ok(_), None) => "Screen: not started; any desktop_* tool starts it, then GUI apps you start open there.".into(),
         }
     }
 
@@ -185,20 +209,55 @@ impl Desktops {
         }
     }
 
-    /// Variables for the chat's processes: GUI apps open on its screen (none when screens are
-    /// off or the programs are missing; the user's display never reaches them either way).
-    pub fn env(&self, chat: BlockId) -> Vec<(String, String)> {
-        if !self.available() {
-            return vec![];
+    /// Variables for the chat's processes:
+    /// - `Off`: empty (host display vars remain stripped by `child_env`).
+    /// - `Isolated`: private Sway socket/bus paths (host display vars remain stripped).
+    /// - `Host`: explicitly passes the user's real display/session env vars from the daemon.
+    pub fn env(&self, chat: BlockId, mode: DesktopMode) -> Vec<(String, String)> {
+        match mode {
+            DesktopMode::Off => vec![],
+            DesktopMode::Host => host::host_session_env(),
+            DesktopMode::Isolated => {
+                if !self.available() {
+                    return vec![];
+                }
+                let p = self.paths(chat);
+                let mut env = session::app_env(&p);
+                if let Some(d) = self.get(chat)
+                    && let Some(display) = &d.display
+                {
+                    env.push(("DISPLAY".into(), display.clone()));
+                }
+                env
+            }
         }
-        let p = self.paths(chat);
-        let mut env = session::app_env(&p);
-        if let Some(d) = self.get(chat)
-            && let Some(display) = &d.display
-        {
-            env.push(("DISPLAY".into(), display.clone()));
+    }
+
+    /// Handle `DesktopTake` (take over / pause agent, plus optional window focus) for whichever
+    /// mode (isolated or host) is currently active on `chat`.
+    pub async fn take(
+        &self,
+        chat: BlockId,
+        taken: bool,
+        focus: Option<i64>,
+    ) -> anyhow::Result<DesktopState> {
+        if let Some(h) = self.host.get(chat) {
+            if let Some(id) = focus {
+                h.focus_window(id).await?;
+            }
+            h.set_taken(taken).await;
+            h.touch();
+            return Ok(h.state());
         }
-        env
+        let Some(d) = self.get(chat) else {
+            anyhow::bail!("the chat has no screen");
+        };
+        if let Some(id) = focus {
+            d.focus_window(id).await?;
+        }
+        d.set_taken(taken).await;
+        d.touch();
+        Ok(d.state())
     }
 
     pub fn get(&self, chat: BlockId) -> Option<Arc<Desktop>> {
@@ -210,8 +269,9 @@ impl Desktops {
         Some(d)
     }
 
-    /// Close a chat's screen and everything on it.
+    /// Close a chat's screen (isolated or host) and everything on it.
     pub fn close(&self, chat: BlockId) {
+        self.host.close(chat);
         self.starting.lock().unwrap().remove(&chat);
         if let Some(d) = self.open.lock().unwrap().remove(&chat) {
             tokio::spawn(async move { d.shutdown().await });
@@ -241,6 +301,7 @@ impl Desktops {
         for d in all.into_iter().filter(|d| !d.is_closed()) {
             d.announce().await;
         }
+        self.host.report_all().await;
     }
 
     /// The chat's screen, started if needed. `env`: the chat's own variables (its ports, which
@@ -261,11 +322,11 @@ impl Desktops {
         if let Some(d) = self.get(chat) {
             return Ok(d);
         }
-        anyhow::ensure!(!self.off, "{}", self.describe(chat));
+        anyhow::ensure!(!self.off, "{}", self.describe(chat, DesktopMode::Isolated));
         let programs = self
             .programs
             .clone()
-            .map_err(|_| anyhow::anyhow!("{}", self.describe(chat)))?;
+            .map_err(|_| anyhow::anyhow!("{}", self.describe(chat, DesktopMode::Isolated)))?;
         let slot = match self.slots.clone().try_acquire_owned() {
             Ok(s) => s,
             Err(_) => tokio::time::timeout(WAIT, self.slots.clone().acquire_owned())
@@ -368,6 +429,7 @@ impl Desktop {
         let state_dir = paths.home.parent().unwrap_or(&paths.home).to_owned();
         let (w, h) = SIZE;
         let initial_state = DesktopState {
+            mode: DesktopMode::Isolated,
             width: w,
             height: h,
             scale: 1,
@@ -559,6 +621,7 @@ impl Desktop {
             viewers: Mutex::new(0),
             vnc_gen: AtomicU64::new(0),
             state: Mutex::new(DesktopState {
+                mode: DesktopMode::Isolated,
                 width: w,
                 height: h,
                 scale: 1,
@@ -758,6 +821,9 @@ impl Desktop {
             s(&self.programs.wayvnc),
             "--config=/dev/null".into(),
             "--render-cursor".into(),
+            "--max-fps=60".into(),
+            "--disable-resizing".into(),
+            "--log-level=error".into(),
             format!("--socket={}", s(&self.paths.rt.join("vnc-ctl"))),
             "--output=HEADLESS-1".into(),
             "--unix-socket".into(),

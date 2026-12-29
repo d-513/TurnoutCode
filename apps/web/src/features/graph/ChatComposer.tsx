@@ -84,7 +84,7 @@ export function chatRequest(o: {
   model?: string | null;
   effort?: Effort | null;
   useBrowser?: boolean | null;
-  useDesktop?: boolean | null;
+  desktopMode?: "off" | "isolated" | "host" | null;
   /** Make it a task. */
   task?: TaskSpec | null;
 }): CreateBlockRequest {
@@ -97,7 +97,7 @@ export function chatRequest(o: {
     model: o.model?.trim() || null,
     effort: o.effort && EFFORTS[o.harness].includes(o.effort) ? o.effort : null,
     use_browser: o.useBrowser ?? null,
-    use_desktop: o.useDesktop ?? null,
+    desktop_mode: o.desktopMode ?? null,
     target_node_id: o.machine || null,
     sandbox_backend_id: o.sandboxBackendId || null,
     prompt: o.prompt.trim() || null,
@@ -117,7 +117,7 @@ function stepTitle(s: { step: StepKind; step_input: StepInput } | null | undefin
 }
 
 // Agent, model, access and node stay as last chosen: most people use the same ones all day.
-// Per-chat capabilities default from each project's settings (`default_use_browser`, `default_use_desktop`).
+// Per-chat capabilities default from each project's settings (`default_use_browser`, `default_desktop_mode`).
 // `node`: encoded NodeTarget (`any`, `node:<id>`, `backend:<id>`), or "" = never chosen (this computer).
 type Remembered = { harness: HarnessKind; model: string; permission: PermissionMode | ""; effort: Effort | ""; node: string };
 const REMEMBER_KEY = "turnout.composer.v1";
@@ -198,7 +198,7 @@ export function ChatComposer({
   const [branch, setBranch] = useState(initialBranch);
   const [base, setBase] = useState(initialBranch);
   const [{ harness, model, permission, effort, node }, setSettings] = useState(remembered);
-  const projectDefaults = useMemo(() => projectCapabilityDefaults(project), [project.default_use_browser, project.default_use_desktop]);
+  const projectDefaults = useMemo(() => projectCapabilityDefaults(project), [project.default_use_browser, project.default_desktop_mode]);
   const [capOverrides, setCapOverrides] = useState<Partial<CapabilityValues>>({});
   useEffect(() => {
     setCapOverrides({});
@@ -328,7 +328,7 @@ export function ChatComposer({
       model: model || null,
       effort: effort || null,
       useBrowser: capabilities.browser,
-      useDesktop: capabilities.desktop,
+      desktopMode: capabilities.desktop,
       task: spec,
     });
     try {
@@ -502,7 +502,7 @@ export function ChatComposer({
             capabilities={{
               values: capabilities,
               defaults: projectDefaults,
-              onChange: (cap, enabled) => setCapOverrides((prev) => ({ ...prev, [cap]: enabled })),
+              onChange: (cap, value) => setCapOverrides((prev) => ({ ...prev, [cap]: value })),
               onReset: () => setCapOverrides({}),
               context: {
                 node: nodeId ? nodes.find((n) => n.id === nodeId) ?? null : null,

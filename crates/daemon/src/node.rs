@@ -199,11 +199,13 @@ impl HubHandler for Node {
                 .and_then(|h| agent_config::read_entry(&h, harness, kind, &name))
                 .map(DaemonResponse::AgentEntry)
                 .map_err(|e| rpc_err(codes::NOT_FOUND, e)),
-            HubRequest::GetNodeConfig => Ok(DaemonResponse::NodeConfig(Json(self.settings.get()))),
+            HubRequest::GetNodeConfig => Ok(DaemonResponse::NodeConfig(Box::new(Json(
+                self.settings.get(),
+            )))),
             HubRequest::UpdateNodeConfig { req: Json(req) } => self
                 .settings
                 .update(&req)
-                .map(|v| DaemonResponse::NodeConfig(Json(v)))
+                .map(|v| DaemonResponse::NodeConfig(Box::new(Json(v))))
                 .map_err(|e| rpc_err(codes::REJECTED, e)),
             other => match &self.runner {
                 Some(r) => r.handle(other).await,

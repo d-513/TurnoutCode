@@ -231,7 +231,7 @@ impl H {
             repo: None,
             default_branch: "main".into(),
             default_use_browser: true,
-            default_use_desktop: false,
+            default_desktop_mode: turnout_protocol::desktop::DesktopMode::Off,
             created_at: now_ms(),
         };
         db::projects::insert(&self.state.db, self.admin_id, &p)
@@ -379,7 +379,7 @@ fn nb(project: ProjectId, branch: &str, target: Option<NodeId>, deps: Vec<Depend
         model: None,
         effort: None,
         use_browser: None,
-        use_desktop: None,
+        desktop_mode: None,
         target_node_id: target,
         sandbox_backend_id: None,
         prompt: Some("do it".into()),
@@ -413,6 +413,8 @@ fn runner_caps() -> NodeCapabilities {
             harnesses: vec![HarnessKind::ClaudeCode, HarnessKind::Codex],
             git_version: Some("2.47".into()),
             gui: false,
+            host_gui: false,
+            host_gui_backend: None,
         }),
         built_in: vec![],
     }
@@ -5342,7 +5344,7 @@ async fn model_and_tool_toggles_over_the_api() {
                 "model": " claude-opus-4-6 ",
                 "effort": null,
                 "use_browser": false,
-                "use_desktop": false,
+                "desktop_mode": "off",
                 "target_node_id": n,
                 "prompt": "hi",
                 "depends_on": []
@@ -5352,26 +5354,26 @@ async fn model_and_tool_toggles_over_the_api() {
     assert_eq!(st, 200, "{created}");
     assert_eq!(created["model"], "claude-opus-4-6");
     assert_eq!(created["use_browser"], false);
-    assert_eq!(created["use_desktop"], false);
+    assert_eq!(created["desktop_mode"], "off");
     h.mock.take();
 
     let path = format!("/blocks/{}", created["id"].as_str().unwrap());
     let (st, r) = srv
         .patch(
             &path,
-            json!({"model": "claude-sonnet-4-6", "use_browser": true, "use_desktop": true}),
+            json!({"model": "claude-sonnet-4-6", "use_browser": true, "desktop_mode": "isolated"}),
         )
         .await;
     assert_eq!(st, 200, "{r}");
     assert_eq!(r["model"], "claude-sonnet-4-6");
     assert_eq!(r["use_browser"], true);
-    assert_eq!(r["use_desktop"], true);
+    assert_eq!(r["desktop_mode"], "isolated");
     assert!(h.mock.take().iter().any(|(_, r)| matches!(
         r,
         HubRequest::ConfigureBlock {
             model: Some(m),
             use_browser: true,
-            use_desktop: true,
+            desktop_mode: turnout_protocol::desktop::DesktopMode::Isolated,
             ..
         } if m == "claude-sonnet-4-6"
     )));

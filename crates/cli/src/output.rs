@@ -768,7 +768,7 @@ mod tests {
             model: None,
             effort: None,
             use_browser: true,
-            use_desktop: true,
+            desktop_mode: turnout_protocol::desktop::DesktopMode::Isolated,
             files_changed: 3,
             lines_added: 10,
             lines_deleted: 2,

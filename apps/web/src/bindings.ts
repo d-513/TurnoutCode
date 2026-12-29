@@ -413,8 +413,8 @@ export type Block = {
 	effort?: Effort | null,
 	/**  Allow this chat's agent to use Turnout's built-in browser (`browser_*`). */
 	use_browser?: boolean,
-	/**  Allow this chat's agent to use Turnout's virtual screen (`desktop_*`, sway). */
-	use_desktop?: boolean,
+	/**  Desktop CUA mode for this chat (`off`, `isolated`, or `host`). */
+	desktop_mode?: DesktopMode,
 	files_changed: number,
 	lines_added: number,
 	lines_deleted: number,
@@ -782,14 +782,14 @@ export type CallDashboardRequest = {
  *  ```toml
  *  [capabilities]
  *  browser = true
- *  desktop = true
+ *  desktop = "isolated" # "off" | "isolated" | "host"
  *  ```
  */
 export type CapabilitiesConfig = {
 	/**  Whether chats in this repo use Turnout's headless browser by default. */
 	browser?: boolean | null,
-	/**  Whether chats in this repo use Turnout's isolated virtual screen by default. */
-	desktop?: boolean | null,
+	/**  Default desktop CUA mode (`"off"`, `"isolated"`, or `"host"`). */
+	desktop?: DesktopMode | null,
 };
 
 /**
@@ -1148,8 +1148,8 @@ export type CreateBlockRequest = {
 	effort?: Effort | null,
 	/**  Allow Turnout's built-in browser (`browser_*`); `None` = project's `default_use_browser`. */
 	use_browser?: boolean | null,
-	/**  Allow Turnout's isolated virtual screen (`desktop_*`); `None` = project's `default_use_desktop`. */
-	use_desktop?: boolean | null,
+	/**  Desktop CUA mode (`off`, `isolated`, or `host`); `None` = project's `default_desktop_mode`. */
+	desktop_mode?: DesktopMode | null,
 	/**  `None` = let the scheduler pick (or resolve `sandbox_backend_id`). */
 	target_node_id?: NodeId | null,
 	/**
@@ -1192,8 +1192,8 @@ export type CreateProjectRequest = {
 	default_branch?: string | null,
 	/**  Default for new chats: allow Turnout's built-in headless browser (`None` = `true`). */
 	default_use_browser?: boolean | null,
-	/**  Default for new chats: allow Turnout's isolated virtual screen (`None` = `false`, opt-in). */
-	default_use_desktop?: boolean | null,
+	/**  Default for new chats: desktop CUA mode (`None` = `off`, opt-in). */
+	default_desktop_mode?: DesktopMode | null,
 };
 
 export type CreateSandboxBackendRequest = {
@@ -1398,34 +1398,58 @@ export type DependsOn = {
 	require_approval: boolean,
 };
 
+/**  Mutually exclusive desktop CUA mode for a chat or project default. */
+export type DesktopMode = 
+/**  Disabled: no `desktop_*` tools, host display variables stripped. */
+"off" | 
+/**  Private headless Sway virtual screen isolated per chat (Linux & Linux sandboxes). */
+"isolated" | 
+/**  User's real desktop session on the node (Linux X11/Wayland & macOS Aqua). */
+"host";
+
+/**  One permission or capability check for Host Session CUA. */
+export type DesktopPermission = {
+	name: string,
+	granted: boolean,
+	detail: string,
+};
+
 /**  What the chat's screen shows now. `None` where an `Option<DesktopState>` is = no screen. */
 export type DesktopState = {
+	/**  Which desktop mode owns this screen (`isolated` or `host`). */
+	mode?: DesktopMode,
 	width: number,
 	height: number,
 	scale: number,
 	/**  Its windows, topmost last. */
 	windows: DesktopWindow[],
-	/**  The user has taken over: the agent's input waits. */
+	/**
+	 *  Isolated: the user has taken over mouse/keyboard (agent waits).
+	 *  Host: agent paused / emergency stop (agent input blocked while user keeps control).
+	 */
 	taken_over: boolean,
 };
 
 /**
- *  Structured availability of isolated virtual screens on a node (`Settings → This computer`
- *  and remote node configuration).
+ *  Structured availability of computer use (isolated virtual screen + host user session) on a
+ *  node (`Settings → This computer` and remote node configuration).
  */
 export type DesktopStatusInfo = {
+	/**  Isolated virtual screen (Sway) availability. */
 	available: boolean,
 	/**  `"sway"` or `"none"`. */
 	backend: string,
-	/**  Short one-line label for Settings. */
+	/**  Short one-line label for isolated virtual screens. */
 	summary: string,
-	/**  Clear explanation of how it works here or what is needed. */
+	/**  Clear explanation of how isolated screens work here or what is needed. */
 	detail: string,
+	/**  Host / user-session CUA availability and permission status. */
+	host?: HostDesktopStatusInfo,
 };
 
 /**
- *  `POST /blocks/{id}/desktop/take`: take the screen over (`true`) or give it back. Answer:
- *  [`DesktopState`].
+ *  `POST /blocks/{id}/desktop/take`: take the screen over (`true`) / pause host CUA, or give it
+ *  back / resume. Answer: [`DesktopState`].
  */
 export type DesktopTakeRequest = {
 	taken: boolean,
@@ -1434,9 +1458,9 @@ export type DesktopTakeRequest = {
 };
 
 export type DesktopWindow = {
-	/**  Sway's container id (what `desktop_window` and the panel's focus use). */
+	/**  Window identifier (Sway container id, X11 window id, Hyprland handle, or macOS CGWindowID). */
 	id: number,
-	/**  Wayland `app_id`, or the X11 class. */
+	/**  Wayland `app_id`, X11 class, or macOS app name. */
 	app: string,
 	title: string,
 	focused: boolean,
@@ -1746,6 +1770,23 @@ export type HelperAgent = {
 	harness?: HarnessKind | null,
 	model?: string | null,
 	effort?: Effort | null,
+};
+
+/**  Structured availability of Host / User Session CUA on a node. */
+export type HostDesktopStatusInfo = {
+	/**  True when capture and input control are both ready on this host session. */
+	available: boolean,
+	/**  `"macos"`, `"linux_wayland"`, `"linux_x11"`, or `"none"`. */
+	backend: string,
+	/**  Short one-line label for Settings & Capabilities. */
+	summary: string,
+	/**  Clear explanation of what works here or which permission / tool is missing. */
+	detail: string,
+	/**
+	 *  Individual permission / tool checks (e.g. macOS Accessibility & Screen Recording,
+	 *  Linux display session, capture backend, input backend, AT-SPI2).
+	 */
+	permissions?: DesktopPermission[],
 };
 
 /**
@@ -2431,10 +2472,10 @@ export type Project = {
 	/**  Default for new chats: allow Turnout's built-in headless browser (`browser_*`). */
 	default_use_browser?: boolean,
 	/**
-	 *  Default for new chats: allow Turnout's isolated virtual screen (`desktop_*`).
-	 *  Opt-in (`false`) by default.
+	 *  Default for new chats: desktop CUA mode (`off`, `isolated`, or `host`).
+	 *  Opt-in (`off`) by default.
 	 */
-	default_use_desktop?: boolean,
+	default_desktop_mode?: DesktopMode,
 	created_at: number,
 };
 
@@ -2723,8 +2764,15 @@ export type RunnerCapabilities = {
 	/**  Harness CLIs detected on `$PATH`. */
 	harnesses: HarnessKind[],
 	git_version?: string | null,
-	/**  Headless GUI stack (Xvfb/Weston + WayVNC) available. */
+	/**  Isolated headless GUI stack (Sway + WayVNC) available. */
 	gui: boolean,
+	/**  Host / user-session CUA available (Linux X11/Wayland or macOS Aqua with permissions). */
+	host_gui?: boolean,
+	/**
+	 *  Host CUA backend identifier (`"macos"`, `"linux_wayland"`, `"linux_x11"`), when available
+	 *  or partially detected.
+	 */
+	host_gui_backend?: string | null,
 };
 
 export type SandboxBackend = {
@@ -3437,7 +3485,7 @@ export type UpdateBlockRequest = {
 	/**  Outer `None` (absent) = unchanged, `null` = back to the agent's default. */
 	effort?: Effort | null,
 	use_browser?: boolean | null,
-	use_desktop?: boolean | null,
+	desktop_mode?: DesktopMode | null,
 	/**  `Some(true)` pins the chat, `Some(false)` unpins it, `None` leaves it unchanged. */
 	pinned?: boolean | null,
 };
@@ -3522,8 +3570,8 @@ export type UpdateProjectRequest = {
 	origin_url?: string | null,
 	/**  Default for new chats: allow Turnout's built-in browser (`None` = unchanged). */
 	default_use_browser?: boolean | null,
-	/**  Default for new chats: allow Turnout's isolated virtual screen (`None` = unchanged). */
-	default_use_desktop?: boolean | null,
+	/**  Default for new chats: desktop CUA mode (`None` = unchanged). */
+	default_desktop_mode?: DesktopMode | null,
 	/**  Toggle native Code Graph indexing for this project (disabled by default). */
 	codegraph_enabled?: boolean | null,
 };

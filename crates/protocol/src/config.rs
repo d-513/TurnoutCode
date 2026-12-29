@@ -269,15 +269,15 @@ pub enum CommitStyle {
 /// ```toml
 /// [capabilities]
 /// browser = true
-/// desktop = true
+/// desktop = "isolated" # "off" | "isolated" | "host"
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(default, deny_unknown_fields)]
 pub struct CapabilitiesConfig {
     /// Whether chats in this repo use Turnout's headless browser by default.
     pub browser: Option<bool>,
-    /// Whether chats in this repo use Turnout's isolated virtual screen by default.
-    pub desktop: Option<bool>,
+    /// Default desktop CUA mode (`"off"`, `"isolated"`, or `"host"`).
+    pub desktop: Option<crate::desktop::DesktopMode>,
 }
 
 impl RepoConfig {
@@ -375,9 +375,18 @@ include_ignored = [".env.local", ".env.test"]
     #[test]
     fn parses_the_capabilities_table() {
         let c =
-            RepoConfig::from_toml_str("[capabilities]\nbrowser = false\ndesktop = true\n").unwrap();
+            RepoConfig::from_toml_str("[capabilities]\nbrowser = false\ndesktop = \"isolated\"\n")
+                .unwrap();
         assert_eq!(c.capabilities.browser, Some(false));
-        assert_eq!(c.capabilities.desktop, Some(true));
+        assert_eq!(
+            c.capabilities.desktop,
+            Some(crate::desktop::DesktopMode::Isolated)
+        );
+        let h = RepoConfig::from_toml_str("[capabilities]\ndesktop = \"host\"\n").unwrap();
+        assert_eq!(
+            h.capabilities.desktop,
+            Some(crate::desktop::DesktopMode::Host)
+        );
         assert!(RepoConfig::from_toml_str("[capabilities]\nunknown = true\n").is_err());
     }
 

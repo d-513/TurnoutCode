@@ -123,7 +123,7 @@ async fn codegraph_opt_in_uncommitted_indexing_multibranch_overlay_and_clear() {
             origin_url: Some(repo.path().display().to_string()),
             default_branch: Some("main".into()),
             default_use_browser: None,
-            default_use_desktop: None,
+            default_desktop_mode: None,
         })
         .send()
         .await
@@ -171,7 +171,7 @@ async fn codegraph_opt_in_uncommitted_indexing_multibranch_overlay_and_clear() {
             name: None,
             origin_url: None,
             default_use_browser: None,
-            default_use_desktop: None,
+            default_desktop_mode: None,
             codegraph_enabled: Some(true),
         })
         .send()
@@ -685,7 +685,7 @@ async fn codegraph_strict_multi_user_isolation() {
             origin_url: Some(repo_a.path().display().to_string()),
             default_branch: Some("main".into()),
             default_use_browser: None,
-            default_use_desktop: None,
+            default_desktop_mode: None,
         })
         .send()
         .await

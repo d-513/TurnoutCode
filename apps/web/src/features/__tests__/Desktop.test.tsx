@@ -17,6 +17,7 @@ class FakeRfb extends EventTarget {
   resizeSession = true;
   background = "";
   qualityLevel = 6;
+  compressionLevel = 2;
   disconnected = false;
   focused = 0;
   canvas: HTMLCanvasElement;
@@ -43,6 +44,7 @@ class FakeRfb extends EventTarget {
 vi.mock("@novnc/novnc", () => ({ default: FakeRfb }));
 
 const state = (o: Partial<DesktopState> = {}): DesktopState => ({
+  mode: "isolated",
   width: 1280,
   height: 800,
   scale: 1,
@@ -102,8 +104,33 @@ describe("DesktopPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Notes" }));
     expect(JSON.parse(String(calls.mock.calls.at(-1)![1]!.body))).toEqual({ taken: true, focus: 5 });
 
+    // Quality preset updates live on the RFB instance without reconnecting.
+    expect(r.qualityLevel).toBe(6);
+    expect(r.compressionLevel).toBe(2);
+    await userEvent.click(screen.getByRole("button", { name: "Balanced" }));
+    expect(r.qualityLevel).toBe(9);
+    expect(r.compressionLevel).toBe(1);
+    expect(made).toHaveLength(1);
+
     unmount();
     expect(r.disconnected).toBe(true);
+  });
+
+  it("shows Host session badge and Pause/Resume agent emergency stop controls in host mode", async () => {
+    const calls = mockFetch({
+      "POST /blocks/b1/desktop/take": (body) => state({ mode: "host", taken_over: (body as { taken: boolean }).taken }),
+    });
+    const { rerender } = render(<DesktopPanel blockId="b1" projectId="p1" desktop={state({ mode: "host" })} />);
+    await vi.waitFor(() => expect(made).toHaveLength(1));
+    expect(screen.getByText("Host session")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Pause agent" }));
+    const take = calls.mock.calls.find(([u]) => String(u).includes("/desktop/take"))!;
+    expect(JSON.parse(String(take[1]!.body))).toEqual({ taken: true, focus: null });
+
+    rerender(<DesktopPanel blockId="b1" projectId="p1" desktop={state({ mode: "host", taken_over: true })} />);
+    expect(screen.getByRole("button", { name: "Resume agent" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Agent paused");
   });
 
   it("supports dragging a region screenshot when view-only, full screenshot, Esc cancel, and attaching to chat", async () => {
