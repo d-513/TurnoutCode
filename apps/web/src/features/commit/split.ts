@@ -1,5 +1,6 @@
 // "Split into N commits": a chat on the branch that commits the uncommitted work as several commits.
 import type { BranchLane, CommitGroup, CreateBlockRequest, HarnessKind } from "../../bindings";
+import { DEFAULT_EFFORT } from "../../lib/format";
 
 /** What the agent is told: the commits, in order, and that the code stays as it is. */
 export function splitPrompt(groups: CommitGroup[]): string {
@@ -22,7 +23,7 @@ export function splitRequest(lane: BranchLane, groups: CommitGroup[], agent: Har
     parent_branch: null,
     harness: agent ?? last?.harness ?? "claude_code",
     permission_mode: null,
-    effort: null,
+    effort: last?.effort ?? DEFAULT_EFFORT,
     target_node_id: null,
     prompt: splitPrompt(groups),
     attachments: [],

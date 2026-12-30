@@ -419,11 +419,9 @@ impl Scheduler {
                 .map_or_else(|| "Subagent".into(), |l| truncate(l, 60))
         });
         let effort = match arg(args, "effort") {
-            Some(e) => Some(
-                Effort::from_str(&e)
-                    .map_err(|_| ApiErr::BadRequest(format!("{e:?} is not an effort")))?,
-            ),
-            None => None,
+            Some(e) => Effort::from_str(&e)
+                .map_err(|_| ApiErr::BadRequest(format!("{e:?} is not an effort")))?,
+            None => b.effort,
         };
 
         // Branch and node. A branch is on one node at a time.
@@ -527,7 +525,7 @@ impl Scheduler {
                 harness,
                 permission_mode: Some(b.permission_mode),
                 model: (harness == b.harness).then(|| b.model.clone()).flatten(),
-                effort,
+                effort: Some(effort),
                 use_browser: Some(b.use_browser),
                 desktop_mode: Some(b.desktop_mode),
                 target_node_id: Some(target),

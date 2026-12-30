@@ -149,6 +149,58 @@ string_enum!(
     /// effort or thinking level; not all of them know every step.
     Effort { Low = "low", Medium = "medium", High = "high", Xhigh = "xhigh", Max = "max" }
 );
+
+impl HarnessKind {
+    /// Effort levels this agent supports over ACP, weakest first (empty when none).
+    pub const fn efforts(self) -> &'static [Effort] {
+        match self {
+            Self::ClaudeCode => &[
+                Effort::Low,
+                Effort::Medium,
+                Effort::High,
+                Effort::Xhigh,
+                Effort::Max,
+            ],
+            Self::Codex | Self::Antigravity | Self::Grok => {
+                &[Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]
+            }
+            Self::Opencode => &[Effort::Low, Effort::Medium, Effort::High, Effort::Max],
+            Self::Kimi | Self::Copilot | Self::Qwen => &[],
+        }
+    }
+}
+
+impl Effort {
+    /// Default explicit effort for new chats (Turnout never delegates effort to a harness "default").
+    pub const DEFAULT: Self = Self::High;
+
+    /// Nearest supported effort in `allowed`: exact match, else nearest below, else nearest above.
+    /// Returns `self` unchanged when `allowed` is empty.
+    pub fn nearest_in(self, allowed: &[Self]) -> Self {
+        if allowed.is_empty() || allowed.contains(&self) {
+            return self;
+        }
+        let at = Self::ALL.iter().position(|e| *e == self).unwrap_or(0);
+        let (below, above) = Self::ALL.split_at(at + 1);
+        below
+            .iter()
+            .rev()
+            .chain(above)
+            .copied()
+            .find(|e| allowed.contains(e))
+            .unwrap_or(Self::DEFAULT)
+    }
+
+    pub fn nearest_for(self, harness: HarnessKind) -> Self {
+        self.nearest_in(harness.efforts())
+    }
+}
+
+impl Default for Effort {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 string_enum!(
     /// What an answer to an agent's request means, whatever the agent calls it (ACP `PermissionOptionKind`).
     ApprovalKind {
@@ -389,8 +441,9 @@ pub struct Block {
     /// `None` = the agent's default.
     #[serde(default)]
     pub model: Option<String>,
-    /// `None` = the agent's default.
-    pub effort: Option<Effort>,
+    /// How hard the agent thinks. Always explicit; defaults to [`Effort::DEFAULT`].
+    #[serde(default)]
+    pub effort: Effort,
     /// Allow this chat's agent to use Turnout's built-in browser (`browser_*`).
     #[serde(default = "default_true")]
     pub use_browser: bool,

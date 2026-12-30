@@ -1,6 +1,6 @@
 // How the agent works on a message: which agent, model, how hard it thinks, how far it may go,
 // and (for a new chat) where it runs.
-// Effort always has its own quiet picker right beside the agent button ("High", "Default"), direct
+// Effort always has its own quiet picker right beside the agent button ("High"), direct
 // in the message bar and not duplicated inside the panel; only an agent without effort steps has none.
 // Shared by both message bars (`Composer`, `ChatComposer`). Choices apply at once; the panel stays open for the next.
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -141,9 +141,8 @@ export function RunSettings({
   autoSelectModel?: boolean;
   /** Node whose reported models are preferred for this chat. */
   nodeId?: NodeId | null;
-  /** `null`: the agent's own default. */
-  effort: Effort | null;
-  onEffort: (e: Effort | null) => void;
+  effort: Effort;
+  onEffort: (e: Effort) => void;
   access: string;
   accessOptions: AccessChoice[];
   /** The access nobody needs to be told about; the button names any other. */
@@ -185,26 +184,24 @@ export function RunSettings({
     capabilities && capabilities.defaults && capabilitiesDiffer(capabilities.values, capabilities.defaults)
       ? capabilitiesButtonLabel(capabilities.values)
       : null;
-  const { agent, facts } = runSummary({ harness, model: modelLabel, effort, access, usualAccess, accessOptions, node: node?.named, capabilities: capSummary });
-  // Effort has its own picker right beside the button, so the button doesn't say it again.
+  // Effort has its own picker right beside the button (or the agent has no effort steps), so the agent button doesn't repeat it.
+  const { agent, facts } = runSummary({ harness, model: modelLabel, access, usualAccess, accessOptions, node: node?.named, capabilities: capSummary });
   const efforts = EFFORTS[harness];
   const own = efforts.length > 0;
-  const rest = own ? runSummary({ harness, model: modelLabel, access, usualAccess, accessOptions, node: node?.named, capabilities: capSummary }).facts : facts;
+  const shownEfforts = own && !efforts.includes(effort) ? [...efforts, effort] : efforts;
+  const rest = facts;
   const panelBusy = (busy && busy !== "effort") || !!capabilities?.busy;
   return (
     // Takes the room the other controls leave and says the facts only if they fit.
     <div className="@container flex min-w-0 flex-1 items-center justify-end gap-0.5">
       {own ? (
         <span className="contents">
-          <Picker<Effort | "">
+          <Picker<Effort>
             label="Effort"
-            value={effort ?? ""}
-            options={[
-              { value: "", label: "Default effort", hint: `What ${harnessLabel(harness)} is set to` },
-              ...efforts.map((e) => ({ value: e as Effort | "", label: EFFORT_LABEL[e] })),
-            ]}
-            display={effort ? EFFORT_LABEL[effort] : "Default"}
-            onChange={(v) => onEffort(v || null)}
+            value={effort}
+            options={shownEfforts.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))}
+            display={EFFORT_LABEL[effort]}
+            onChange={onEffort}
             busy={busy === "effort"}
             disabled={disabled}
           />

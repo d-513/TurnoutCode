@@ -386,7 +386,7 @@ pub async fn ask(a: &Asked, prompt: String) -> anyhow::Result<String> {
             permission_mode: PermissionMode::Ask,
             step: None,
             model: None,
-            effort: None,
+            effort: a.effort.unwrap_or(Effort::Low),
         },
         cwd: cwd.clone(),
         env: vec![],

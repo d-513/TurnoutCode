@@ -92,10 +92,9 @@ export function pickAgent(word: string): HarnessKind | null {
   return starts.length === 1 ? starts[0].kind : null;
 }
 
-/** An effort step of `harness` from what the user typed; `null` is the agent's default (`default`, `auto`). `undefined`: none of them. */
-export function pickEffort(word: string, harness: HarnessKind): Effort | null | undefined {
+/** An effort step of `harness` from what the user typed; `undefined` if none matches. */
+export function pickEffort(word: string, harness: HarnessKind): Effort | undefined {
   const w = plain(word);
-  if (w === "default" || w === "auto") return null;
   return EFFORTS[harness].find((e) => plain(e) === w);
 }
 
@@ -106,7 +105,7 @@ export type RunContext = {
   clear?: () => Promise<unknown>;
   stop?: () => Promise<unknown>;
   setAgent: (h: HarnessKind) => Promise<unknown> | void;
-  setEffort: (e: Effort | null) => Promise<unknown> | void;
+  setEffort: (e: Effort) => Promise<unknown> | void;
 };
 
 /** `rest`: what the user wrote after it, which goes on as the message (`/clear start with the tests`). */
@@ -140,7 +139,7 @@ export async function runCommand(c: { name: Runs; args: string }, ctx: RunContex
       const steps = EFFORTS[ctx.harness];
       if (!steps.length) return { ok: false, message: "This agent has no effort levels" };
       const e = pickEffort(word, ctx.harness);
-      if (e === undefined) return { ok: false, message: word ? `No effort level “${word}”. Try ${steps.join(", ")} or default` : `Say how hard: ${steps.join(", ")} or default` };
+      if (e === undefined) return { ok: false, message: word ? `No effort level “${word}”. Try ${steps.join(", ")}` : `Say how hard: ${steps.join(", ")}` };
       await ctx.setEffort(e);
       return { ok: true, rest: c.args.slice(word.length).trim() };
     }

@@ -653,7 +653,7 @@ pub struct App {
     /// Defaults used when creating a chat directly from the empty composer.
     pub default_harness: HarnessKind,
     pub default_model: Option<String>,
-    pub default_effort: Option<Effort>,
+    pub default_effort: Effort,
     pub default_permission: PermissionMode,
     pub default_node_id: Option<NodeId>,
 
@@ -702,7 +702,7 @@ impl App {
             agent_models: Vec::new(),
             default_harness: HarnessKind::ClaudeCode,
             default_model: None,
-            default_effort: None,
+            default_effort: Effort::DEFAULT,
             default_permission: PermissionMode::Auto,
             default_node_id: None,
             composer: ComposerState::default(),
@@ -756,7 +756,7 @@ impl App {
             .unwrap_or(self.default_model.as_deref())
     }
 
-    pub fn current_effort(&self) -> Option<Effort> {
+    pub fn current_effort(&self) -> Effort {
         self.active_block()
             .map(|b| b.effort)
             .unwrap_or(self.default_effort)
@@ -1536,20 +1536,17 @@ impl App {
             }
             PickerKind::Effort => {
                 let cur = self.current_effort();
-                let mut list = vec![PickerItem {
-                    id: "__default__".into(),
-                    label: "Default".into(),
-                    detail: "Agent default effort".into(),
-                    active: cur.is_none(),
-                }];
-                for &e in Effort::ALL {
-                    list.push(PickerItem {
+                let steps = self.current_harness().efforts();
+                let steps = if steps.is_empty() { Effort::ALL } else { steps };
+                let list = steps
+                    .iter()
+                    .map(|&e| PickerItem {
                         id: e.as_str().into(),
                         label: e.as_str().into(),
                         detail: String::new(),
-                        active: cur == Some(e),
-                    });
-                }
+                        active: cur == e,
+                    })
+                    .collect();
                 ("Reasoning Effort".into(), list)
             }
             PickerKind::Permission => {
@@ -2588,7 +2585,7 @@ impl App {
                                 harness,
                                 permission_mode: Some(perm),
                                 model: self.default_model.clone(),
-                                effort: self.default_effort,
+                                effort: Some(self.default_effort.nearest_for(harness)),
                                 use_browser: None,
                                 desktop_mode: None,
                                 target_node_id,
@@ -2801,12 +2798,9 @@ impl App {
                 return self.set_model(Some(id.to_owned()));
             }
             PickerKind::Effort => {
-                let effort = if id == "__default__" {
-                    None
-                } else {
-                    pick_effort(id).flatten()
-                };
-                return self.set_effort(effort);
+                if let Some(effort) = pick_effort(id) {
+                    return self.set_effort(effort);
+                }
             }
             PickerKind::Permission => {
                 if let Some(p) = pick_permission(id) {
@@ -2858,6 +2852,7 @@ impl App {
 
     fn set_harness(&mut self, harness: HarnessKind) -> Vec<Effect> {
         self.default_harness = harness;
+        self.default_effort = self.default_effort.nearest_for(harness);
         self.set_notice(format!("Agent -> {}", harness_label(harness)), false);
         let mut effects = vec![Effect::LoadAgentMeta {
             harness,
@@ -2895,12 +2890,9 @@ impl App {
         }
     }
 
-    fn set_effort(&mut self, effort: Option<Effort>) -> Vec<Effect> {
+    fn set_effort(&mut self, effort: Effort) -> Vec<Effect> {
         self.default_effort = effort;
-        self.set_notice(
-            format!("Effort -> {}", effort.map_or("default", |e| e.as_str())),
-            false,
-        );
+        self.set_notice(format!("Effort -> {effort}"), false);
         if let Some(bid) = self.active_block_id {
             vec![Effect::UpdateBlock {
                 block_id: bid,
@@ -3019,9 +3011,7 @@ impl App {
                     self.set_effort(eff)
                 } else {
                     self.set_notice(
-                        format!(
-                            "Unknown effort {arg:?} (try low, medium, high, xhigh, max, default)"
-                        ),
+                        format!("Unknown effort {arg:?} (try low, medium, high, xhigh, max)"),
                         true,
                     );
                     vec![]
@@ -3138,7 +3128,7 @@ impl App {
             harness: self.default_harness,
             permission_mode: Some(self.default_permission),
             model: self.default_model.clone(),
-            effort: self.default_effort,
+            effort: Some(self.default_effort.nearest_for(self.default_harness)),
             use_browser: None,
             desktop_mode: None,
             target_node_id: self.default_node_id,
@@ -3243,7 +3233,7 @@ mod tests {
             permission_mode: PermissionMode::Auto,
             target_node_id: None,
             model: None,
-            effort: None,
+            effort: Effort::DEFAULT,
             use_browser: true,
             desktop_mode: turnout_protocol::desktop::DesktopMode::Off,
             files_changed: 0,

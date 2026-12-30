@@ -510,7 +510,7 @@ mod tests {
                     permission_mode: PermissionMode::Auto,
                     step: None,
                     model: None,
-                    effort: None,
+                    effort: turnout_protocol::model::Effort::DEFAULT,
                 },
                 cwd: self.dir.path().into(),
                 env: vec![],

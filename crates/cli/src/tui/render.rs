@@ -1237,7 +1237,8 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, app: &App) {
     if let Some(model) = app.current_model() {
         left.push(Span::styled(format!(" ({model})"), MUTED));
     }
-    if let Some(eff) = app.current_effort() {
+    if !app.current_harness().efforts().is_empty() {
+        let eff = app.current_effort();
         left.push(Span::styled(format!(" · effort:{eff}"), MUTED));
     }
     left.push(Span::styled(
@@ -1875,7 +1876,7 @@ mod tests {
             permission_mode: PermissionMode::Auto,
             target_node_id: None,
             model: Some("sonnet".into()),
-            effort: Some(turnout_protocol::model::Effort::High),
+            effort: turnout_protocol::model::Effort::High,
             use_browser: true,
             desktop_mode: turnout_protocol::desktop::DesktopMode::Off,
             files_changed: 3,

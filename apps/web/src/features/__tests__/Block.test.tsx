@@ -267,13 +267,13 @@ describe("BlockView", () => {
     expect(await screen.findByText("Codex took over")).toBeTruthy();
   });
 
-  it("changes the effort directly in the bar, back to the agent's default too", async () => {
+  it("changes the effort directly in the bar with explicit levels only", async () => {
     const { fetch } = setup({ effort: "high" });
     render(<BlockView blockId="b1" tab="session" />);
     await screen.findByText("Add login");
     expect(screen.getByRole("button", { name: "Effort: High" })).toBeTruthy();
-    await pick("Effort", /^Default effort/);
-    expect(callBody(fetch, "PATCH /blocks/b1")).toEqual({ effort: null });
+    await pick("Effort", "Medium");
+    expect(callBody(fetch, "PATCH /blocks/b1")).toEqual({ effort: "medium" });
   });
 
   it("moves to another branch from its menu: at once when nothing is at stake, else it asks before stopping the agent", async () => {

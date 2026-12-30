@@ -32,6 +32,7 @@ export const block = (o: Partial<Block> = {}): Block => ({
   permission_mode: "auto",
   target_node_id: null,
   model: null,
+  effort: "high",
   use_browser: true,
   desktop_mode: "off",
   files_changed: 2,

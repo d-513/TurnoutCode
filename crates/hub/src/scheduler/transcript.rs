@@ -648,7 +648,7 @@ mod tests {
             permission_mode: PermissionMode::Auto,
             target_node_id: None,
             model: None,
-            effort: None,
+            effort: turnout_protocol::model::Effort::DEFAULT,
             use_browser: true,
             desktop_mode: turnout_protocol::desktop::DesktopMode::Isolated,
             files_changed: 0,

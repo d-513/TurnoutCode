@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ACCESS, RunSettings, runSummary } from "./RunSettings";
-import { pick } from "../../test/fixtures";
 
 const ACCESS_NEW = [{ value: "", label: "Default", hint: "Decided by the Hub." }, ...ACCESS];
 
@@ -29,7 +28,7 @@ function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
         { id: "claude-sonnet-4-6", name: "Sonnet 4.6", description: "Balanced" },
         { id: "claude-opus-4-6", name: "Opus 4.6", description: "Most capable" },
       ]}
-      effort={null}
+      effort="high"
       onEffort={on.onEffort}
       access=""
       accessOptions={ACCESS_NEW}
@@ -42,12 +41,12 @@ function setup(patch: Partial<Parameters<typeof RunSettings>[0]> = {}) {
 }
 
 describe("RunSettings", () => {
-  it("keeps effort directly in the bar beside the agent, and never duplicates it inside the panel", async () => {
+  it("keeps effort directly in the bar beside the agent, never offers Default effort, and never duplicates it inside the panel", async () => {
     const on = setup({ effort: "high" });
     expect(screen.getByRole("button", { name: "Effort: High" }).parentElement!.className).not.toContain("hidden");
-    await pick("Effort", /^Default effort/);
-    expect(on.onEffort).toHaveBeenCalledWith(null);
-    await pick("Effort", "Max");
+    await userEvent.click(screen.getByRole("button", { name: "Effort: High" }));
+    expect(screen.queryByRole("option", { name: /default/i })).toBeNull();
+    await userEvent.click(screen.getByRole("option", { name: "Max" }));
     expect(on.onEffort).toHaveBeenCalledWith("max");
     // The agent's button doesn't say the effort again.
     const agent = screen.getByRole("button", { name: /^Agent and how it works/ });

@@ -6,7 +6,7 @@ import { useHubLink } from "../../api/hub";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { Block, BlockDetail, HarnessKind, Node, PermissionMode, UpdateBlockRequest } from "../../bindings";
 import { blockAction, clearChat, forceUnlock, notify, sendPrompt, steerMessage, updateBlock, useApp } from "../../store/app";
-import { harnessLabel } from "../../lib/format";
+import { harnessLabel, resolveEffort } from "../../lib/format";
 import { pickable } from "../../lib/graph";
 import { withQuotes } from "../../lib/timeline";
 import { Button, cx, IconButton, Modal } from "../../components/ui";
@@ -346,7 +346,7 @@ function HowItWorks({ block: b, nodeId, capabilities }: { block: Block; nodeId: 
       model={b.model ?? null}
       onModel={(model) => void change("model", { model }, "Switch model")}
       nodeId={nodeId}
-      effort={b.effort ?? null}
+      effort={resolveEffort(b.harness, b.effort)}
       onEffort={(effort) => void change("effort", { effort }, "Change effort")}
       access={b.permission_mode}
       accessOptions={ACCESS}

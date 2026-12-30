@@ -5301,6 +5301,7 @@ async fn effort_over_the_api() {
     let n = h.runner("laptop").await;
     let p = h.project().await;
     let b = h.new_block(p, "main", Some(n)).await;
+    assert_eq!(b.effort, Effort::DEFAULT);
     h.mock.take();
     // Also while the agent works; the node hears about it right away.
     let path = format!("/blocks/{}", b.id);
@@ -5309,14 +5310,21 @@ async fn effort_over_the_api() {
     assert!(h.mock.take().iter().any(|(_, r)| matches!(
         r,
         HubRequest::ConfigureBlock {
-            effort: Some(Effort::Xhigh),
+            effort: Effort::Xhigh,
             ..
         }
     )));
     let (_, r) = srv.patch(&path, json!({"title": "x"})).await;
     assert_eq!(r["effort"], "xhigh", "unchanged when not mentioned");
     let (_, r) = srv.patch(&path, json!({"effort": null})).await;
-    assert_eq!(r["effort"], Value::Null);
+    assert_eq!(r["effort"], "xhigh", "effort cannot be cleared to null");
+    let (_, r) = srv.patch(&path, json!({"effort": "max"})).await;
+    assert_eq!(r["effort"], "max");
+    let (_, r) = srv.patch(&path, json!({"harness": "codex"})).await;
+    assert_eq!(
+        r["effort"], "xhigh",
+        "switching harness clamps effort to nearest supported step"
+    );
     let (st, _) = srv
         .post(
             &format!("{path}/actions"),

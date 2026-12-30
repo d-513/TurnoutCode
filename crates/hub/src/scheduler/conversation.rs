@@ -282,6 +282,10 @@ impl Scheduler {
             if req.model.is_none() {
                 b.model = None;
             }
+            // Clamp effort to the new agent's nearest step unless an explicit effort came along.
+            if req.effort.is_none() {
+                b.effort = b.effort.nearest_for(h);
+            }
             touched = true;
         }
         if let Some(m) = req.permission_mode {

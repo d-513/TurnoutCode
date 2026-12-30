@@ -73,10 +73,10 @@ describe("parsing", () => {
     expect(pickAgent("g")).toBeNull(); // GitHub Copilot and Grok Build
     expect(pickAgent("nope")).toBeNull();
   });
-  it("finds the effort steps an agent has", () => {
+  it("finds the effort steps an agent has and rejects default", () => {
     expect(pickEffort("HIGH", "codex")).toBe("high");
     expect(pickEffort("max", "codex")).toBeUndefined();
-    expect(pickEffort("default", "codex")).toBeNull();
+    expect(pickEffort("default", "codex")).toBeUndefined();
     expect(pickEffort("high", "kimi")).toBeUndefined();
   });
 });
@@ -112,8 +112,7 @@ describe("running", () => {
     expect(c.setAgent).toHaveBeenLastCalledWith("codex");
     expect(await runCommand({ name: "effort", args: "xhigh go" }, c)).toEqual({ ok: true, rest: "go" });
     expect(c.setEffort).toHaveBeenLastCalledWith("xhigh");
-    expect(await runCommand({ name: "effort", args: "default" }, c)).toEqual({ ok: true, rest: "" });
-    expect(c.setEffort).toHaveBeenLastCalledWith(null);
+    expect(await runCommand({ name: "effort", args: "default" }, c)).toMatchObject({ ok: false });
     expect(await runCommand({ name: "effort", args: "high" }, { ...c, harness: "kimi" })).toEqual({ ok: false, message: "This agent has no effort levels" });
   });
 });

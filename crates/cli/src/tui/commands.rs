@@ -367,17 +367,13 @@ pub fn pick_harness(word: &str) -> Option<HarnessKind> {
     (starts.len() == 1).then(|| starts[0])
 }
 
-/// Parse an effort level (`low`..`max`), or `Some(None)` for `default`/`auto`. `None` = invalid.
-pub fn pick_effort(word: &str) -> Option<Option<Effort>> {
+/// Parse an effort level (`low`..`max`). `None` = invalid.
+pub fn pick_effort(word: &str) -> Option<Effort> {
     let w = plain_key(word);
-    if matches!(w.as_str(), "default" | "auto" | "none" | "reset") {
-        return Some(None);
-    }
     Effort::ALL
         .iter()
         .copied()
         .find(|e| plain_key(e.as_str()) == w)
-        .map(Some)
 }
 
 pub fn pick_permission(word: &str) -> Option<PermissionMode> {
@@ -455,8 +451,8 @@ mod tests {
         assert_eq!(parse_builtin("/quit", &list), Some(ParsedSlash::Quit));
         assert_eq!(pick_harness("claude"), Some(HarnessKind::ClaudeCode));
         assert_eq!(pick_harness("OpenCode"), Some(HarnessKind::Opencode));
-        assert_eq!(pick_effort("high"), Some(Some(Effort::High)));
-        assert_eq!(pick_effort("default"), Some(None));
+        assert_eq!(pick_effort("high"), Some(Effort::High));
+        assert_eq!(pick_effort("default"), None);
         assert_eq!(pick_permission("bypass"), Some(PermissionMode::Bypass));
     }
 }

@@ -30,7 +30,7 @@ describe("Capabilities inside RunSettings", () => {
       <RunSettings
         harness="claude_code"
         onHarness={vi.fn()}
-        effort={null}
+        effort="high"
         onEffort={vi.fn()}
         access="auto"
         usualAccess="auto"
@@ -71,7 +71,7 @@ describe("Capabilities inside RunSettings", () => {
       <RunSettings
         harness="claude_code"
         onHarness={vi.fn()}
-        effort={null}
+        effort="high"
         onEffort={vi.fn()}
         access="auto"
         usualAccess="auto"

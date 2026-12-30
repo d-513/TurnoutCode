@@ -9,7 +9,7 @@ import { pickable } from "../../lib/graph";
 import type { BranchLane, CreateBlockRequest, Effort, HarnessKind, Node, PermissionMode, Project, StepInput, StepKind, TaskSpec } from "../../bindings";
 import { api, errorMessage } from "../../api/client";
 import { createBlock, useApp } from "../../store/app";
-import { EFFORTS, HARNESSES, harnessLabel, relativeTime } from "../../lib/format";
+import { ALL_EFFORTS, DEFAULT_EFFORT, HARNESSES, harnessLabel, relativeTime, resolveEffort } from "../../lib/format";
 import { useLocalNodeId } from "../../lib/localNode";
 import { navigate } from "../../lib/router";
 import { Button, cx, IconButton } from "../../components/ui";
@@ -96,7 +96,7 @@ export function chatRequest(o: {
     harness: o.harness,
     permission_mode: o.permission ?? null,
     model: o.model?.trim() || null,
-    effort: o.effort && EFFORTS[o.harness].includes(o.effort) ? o.effort : null,
+    effort: resolveEffort(o.harness, o.effort),
     use_browser: o.useBrowser ?? null,
     desktop_mode: o.desktopMode ?? null,
     target_node_id: o.machine || null,
@@ -120,16 +120,17 @@ function stepTitle(s: { step: StepKind; step_input: StepInput } | null | undefin
 // Agent, model, access and node stay as last chosen: most people use the same ones all day.
 // Per-chat capabilities default from each project's settings (`default_use_browser`, `default_desktop_mode`).
 // `node`: encoded NodeTarget (`any`, `node:<id>`, `backend:<id>`), or "" = never chosen (this computer).
-type Remembered = { harness: HarnessKind; model: string; permission: PermissionMode | ""; effort: Effort | ""; node: string };
+type Remembered = { harness: HarnessKind; model: string; permission: PermissionMode | ""; effort: Effort; node: string };
 const REMEMBER_KEY = "turnout.composer.v1";
 
 function remembered(): Remembered {
-  const fallback: Remembered = { harness: "claude_code", model: "", permission: "", effort: "", node: "" };
+  const fallback: Remembered = { harness: "claude_code", model: "", permission: "", effort: DEFAULT_EFFORT, node: "" };
   try {
     const v = { ...fallback, ...(JSON.parse(localStorage.getItem(REMEMBER_KEY) ?? "{}") as Partial<Remembered>) };
     if (!HARNESSES.some((h) => h.kind === v.harness)) v.harness = fallback.harness;
     if (!NEW_ACCESS.some((a) => a.value === v.permission)) v.permission = "";
     if (typeof v.model !== "string" || isDefaultModelId(v.model)) v.model = "";
+    if (!ALL_EFFORTS.includes(v.effort)) v.effort = DEFAULT_EFFORT;
     return v;
   } catch {
     return fallback;
@@ -296,8 +297,8 @@ export function ChatComposer({
     if (own) {
       const context = {
         harness,
-        setAgent: (h: HarnessKind) => remember({ harness: h }),
-        setEffort: (e: Effort | null) => remember({ effort: e ?? "" }),
+        setAgent: (h: HarnessKind) => remember({ harness: h, ...(h !== harness ? { model: "", effort: resolveEffort(h, effort) } : {}) }),
+        setEffort: (e: Effort) => remember({ effort: e }),
       };
       const ran = await runCommand(own, context);
       if (!ran.ok) {
@@ -329,7 +330,7 @@ export function ChatComposer({
       step: step ? stepRequest(step, plan) : null,
       permission: permission || null,
       model: model || null,
-      effort: effort || null,
+      effort: resolveEffort(harness, effort),
       useBrowser: capabilities.browser,
       desktopMode: capabilities.desktop,
       task: spec,
@@ -474,14 +475,14 @@ export function ChatComposer({
           />
           <RunSettings
             harness={harness}
-            onHarness={(v) => remember({ harness: v, ...(v !== harness ? { model: "" } : {}) })}
+            onHarness={(v) => remember({ harness: v, ...(v !== harness ? { model: "", effort: resolveEffort(v, effort) } : {}) })}
             agentNote={(h) => (has(h) ? undefined : nodeId ? "Not installed on the chosen node." : "Not installed on any online node.")}
             model={model || null}
             onModel={(v) => remember({ model: v ?? "" })}
             autoSelectModel
             nodeId={nodeId || null}
-            effort={EFFORTS[harness].includes(effort as Effort) ? (effort as Effort) : null}
-            onEffort={(v) => remember({ effort: v ?? "" })}
+            effort={resolveEffort(harness, effort)}
+            onEffort={(v) => remember({ effort: v })}
             access={permission}
             accessOptions={NEW_ACCESS}
             onAccess={(v) => remember({ permission: v as PermissionMode | "" })}

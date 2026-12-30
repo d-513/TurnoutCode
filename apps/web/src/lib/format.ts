@@ -16,6 +16,8 @@ export function harnessLabel(h: HarnessKind): string {
   return HARNESSES.find((x) => x.kind === h)?.label ?? h;
 }
 
+export const ALL_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+export const DEFAULT_EFFORT: Effort = "high";
 export const EFFORT_LABEL: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 
 /** Effort steps each agent has, weakest first. Its model may have fewer: the daemon then takes the nearest one and says so. */
@@ -31,11 +33,19 @@ export const EFFORTS: Record<HarnessKind, Effort[]> = {
   qwen: [],
 };
 
-/** Choices for an effort picker; `""` = the agent's default. */
-export function effortOptions(h: HarnessKind, current?: Effort | null): { value: Effort | ""; label: string; hint?: string }[] {
-  // Kept from another agent: still shown, since it is still what is asked for.
-  const steps = current && EFFORTS[h].length && !EFFORTS[h].includes(current) ? [...EFFORTS[h], current] : EFFORTS[h];
-  return [{ value: "", label: "Default effort", hint: `What ${harnessLabel(h)} is set to` }, ...steps.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))];
+/** Resolve an effort for `h`: exact match, else nearest step (below first, then above), else `DEFAULT_EFFORT`. */
+export function resolveEffort(h: HarnessKind, effort?: Effort | null): Effort {
+  const want: Effort = effort && ALL_EFFORTS.includes(effort) ? effort : DEFAULT_EFFORT;
+  const allowed = EFFORTS[h];
+  if (!allowed.length || allowed.includes(want)) return want;
+  const at = ALL_EFFORTS.indexOf(want);
+  for (let i = at - 1; i >= 0; i--) {
+    if (allowed.includes(ALL_EFFORTS[i])) return ALL_EFFORTS[i];
+  }
+  for (let i = at + 1; i < ALL_EFFORTS.length; i++) {
+    if (allowed.includes(ALL_EFFORTS[i])) return ALL_EFFORTS[i];
+  }
+  return DEFAULT_EFFORT;
 }
 
 

@@ -707,7 +707,7 @@ pub struct AgentConfig {
     pub step: Option<StepKind>,
     /// `None` = the agent's default model.
     pub model: Option<String>,
-    pub effort: Option<Effort>,
+    pub effort: Effort,
 }
 
 impl AgentConfig {
@@ -1900,15 +1900,11 @@ async fn run_session(
                 .await
                 .map_err(internal)?;
             let mut modes = session.modes;
-            // What "default" means for this agent, for going back to it.
+            // What "default" means for this agent's model, for going back to it.
             let default_model = model_opt
                 .as_ref()
                 .map(|o| o.current.clone())
                 .filter(|s| !s.is_empty());
-            let default_effort = effort.as_ref().map(|o| {
-                let named = o.values.iter().find(|v| *v == "default");
-                named.unwrap_or(&o.current).clone()
-            });
             // Applied before the next prompt.
             let mut config = Some(start.config.clone());
             let mut current = start.config.clone();
@@ -2109,20 +2105,22 @@ async fn run_session(
                         }
                         (None, None) => {}
                     }
-                    let want = match (&effort, c.effort) {
-                        (Some(o), Some(e)) => nearest_effort(&o.values, e).cloned(),
-                        (Some(_), None) => default_effort.clone(),
-                        (None, _) => None,
-                    };
-                    if let Some(e) = c.effort
-                        && want.as_deref() != Some(e.as_str())
-                    {
+                    let want = effort
+                        .as_ref()
+                        .and_then(|o| nearest_effort(&o.values, c.effort))
+                        .cloned();
+                    if effort.is_some() && want.as_deref() != Some(c.effort.as_str()) {
                         let title = match &want {
                             Some(w) => {
-                                format!("This model has no effort level {e}, so it uses {w}")
+                                format!(
+                                    "This model has no effort level {}, so it uses {w}",
+                                    c.effort
+                                )
                             }
-                            None => "This agent has no effort levels here, so it uses its default"
-                                .into(),
+                            None => format!(
+                                "This model has no matching effort level for {}",
+                                c.effort
+                            ),
                         };
                         emitter.note("effort", &title, true, String::new()).await;
                     }
@@ -2505,7 +2503,7 @@ mod tests {
                 permission_mode: PermissionMode::Auto,
                 step: None,
                 model: None,
-                effort: None,
+                effort: Effort::DEFAULT,
             },
             cwd: PathBuf::from("/tmp"),
             env: vec![],

@@ -419,7 +419,8 @@ pub struct CreateBlockRequest {
     /// `None` = the agent's default.
     #[serde(default)]
     pub model: Option<String>,
-    /// `None` = the agent's default.
+    /// Effort level; `None` / omitted picks [`Effort::DEFAULT`].
+    #[serde(default)]
     pub effort: Option<Effort>,
     /// Allow Turnout's built-in browser (`browser_*`); `None` = project's `default_use_browser`.
     #[serde(default)]
@@ -473,14 +474,9 @@ pub struct UpdateBlockRequest {
     )]
     #[specta(optional, type = Option<String>)]
     pub model: Option<Option<String>>,
-    /// Outer `None` (absent) = unchanged, `null` = back to the agent's default.
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[specta(optional, type = Option<Effort>)]
-    pub effort: Option<Option<Effort>>,
+    /// Change how hard the agent thinks; `None` / omitted leaves it unchanged.
+    #[serde(default)]
+    pub effort: Option<Effort>,
     #[serde(default)]
     pub use_browser: Option<bool>,
     #[serde(default)]

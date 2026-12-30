@@ -821,7 +821,7 @@ pub enum HubRequest {
         harness: HarnessKind,
         permission_mode: PermissionMode,
         model: Option<String>,
-        effort: Option<Effort>,
+        effort: Effort,
         use_browser: bool,
         desktop_mode: crate::desktop::DesktopMode,
     },

@@ -374,7 +374,7 @@ A tool call with an empty title is still being written. A WS client that falls b
   `withLive`) keep after the turn like a check; the adapter's later `terminal_exit` (or the session's end) makes it `completed`. Claude's turns
   without a prompt (after such a command) are flushed at their `usage_update` with a cost.
 * Approvals: `ApprovalReq.options` are the agent's own `ApprovalOption {id, name, kind}`; CLI approve/reject pick the fitting kind (`ops.rs::resolve`).
-* Effort (`Block.effort`): set through the ACP config option of category `thought_level` (nearest step, with a note).
+* Effort (`Block.effort`): always explicit (`Effort`, defaults to `Effort::DEFAULT` = `high`), set through the ACP config option of category `thought_level` (nearest step, with a note).
   `AgentConfig` (access, step, effort) is applied before each turn; `ConfigureBlock` changes effort mid-turn.
 * Questions (`questions.rs` in protocol, Hub scheduler, daemon runner): `elicitation/create` → `Question`; answer
   `BlockAction::Answer` → `HubRequest::AnswerQuestion` (a second answer is 409). Open question = `needs_approval`; a new message
@@ -880,7 +880,7 @@ Routes (`lib/router.ts`, hash): `#/projects`, `#/projects/:id[?branch=]` (timeli
 * Two bars, one family: `blocks/Composer.tsx` (chat: Send, Stop, Retry, why it waits) and `graph/ChatComposer.tsx` (every new chat,
   inline or on `NewChatView.tsx`, `#/projects/:id/new`, shortcut `C`). Row: attach + Step + `CapabilitiesButton` (`blocks/Capabilities.tsx`, extensible per-chat browser/screen/CUA popover inheriting project defaults) left; `RunSettings.tsx`, mic, Send right.
   Nothing appears or disappears in the row as you work; effort is always its own picker before the agent button
-  (`RunSettings`: "High" / "Default", at every width and on phones; only an agent without effort steps has none), never nested in the agent button. A chosen step is one line above the text (`StepLine.tsx`); the text stays the user's words.
+  (`RunSettings`: always an explicit level like "High", never "Default", at every width and on phones; only an agent without effort steps has none), never nested in the agent button. A chosen step is one line above the text (`StepLine.tsx`); the text stays the user's words.
 * `PromptArea` sizes itself (`useAutoGrow`): **never a `flex-1`/`min-h-0` item**.
 * **The chat's column** (`.chat` + `.chat-col`, `--chat-w`/`--chat-measure` in `index.css`; DESIGN.md's Chat Column Rule): track, `Composer`, `ChatFamily`,
   `Plan`, `Pins` share it, each inside a `.chat` container (cqw); prose is capped at 70ch, wide things use the column. Never a fixed `max-w-[…rem]` there.

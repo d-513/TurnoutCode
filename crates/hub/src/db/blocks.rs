@@ -53,7 +53,7 @@ fn from_row(r: &SqliteRow) -> Result<Block, sqlx::Error> {
         updated_at: r.try_get("updated_at")?,
         pinned_at: r.try_get("pinned_at")?,
         model: r.try_get("model")?,
-        effort: parse_opt("effort", r.try_get("effort")?)?,
+        effort: parse_opt("effort", r.try_get("effort")?)?.unwrap_or_default(),
         use_browser: r.try_get("use_browser")?,
         desktop_mode: parse_col("desktop_mode", &r.try_get::<String, _>("desktop_mode")?)?,
         work: r
@@ -120,7 +120,7 @@ pub async fn insert(
     .bind(b.created_at)
     .bind(b.updated_at)
     .bind(b.pinned_at)
-    .bind(b.effort.map(|e| e.as_str()))
+    .bind(b.effort.as_str())
     .bind(&b.model)
     .bind(b.use_browser)
     .bind(b.desktop_mode.as_str())
@@ -206,7 +206,7 @@ pub async fn save(e: impl SqliteExecutor<'_>, b: &Block) -> Result<bool, sqlx::E
     .bind(b.lines_deleted)
     .bind(b.updated_at)
     .bind(b.pinned_at)
-    .bind(b.effort.map(|e| e.as_str()))
+    .bind(b.effort.as_str())
     .bind(&b.model)
     .bind(b.use_browser)
     .bind(b.desktop_mode.as_str())

@@ -245,7 +245,7 @@ mod tests {
             harness: HarnessKind::Codex,
             permission_mode: PermissionMode::Auto,
             model: None,
-            effort: None,
+            effort: turnout_protocol::model::Effort::DEFAULT,
             status: BlockStatus::Running,
             target_node_id: Some(node.id),
             use_browser: true,

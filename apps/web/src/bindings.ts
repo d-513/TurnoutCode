@@ -425,8 +425,8 @@ export type Block = {
 	target_node_id?: NodeId | null,
 	/**  `None` = the agent's default. */
 	model?: string | null,
-	/**  `None` = the agent's default. */
-	effort?: Effort | null,
+	/**  How hard the agent thinks. Always explicit; defaults to [`Effort::DEFAULT`]. */
+	effort?: Effort,
 	/**  Allow this chat's agent to use Turnout's built-in browser (`browser_*`). */
 	use_browser?: boolean,
 	/**  Desktop CUA mode for this chat (`off`, `isolated`, or `host`). */
@@ -1193,7 +1193,7 @@ export type CreateBlockRequest = {
 	permission_mode?: PermissionMode | null,
 	/**  `None` = the agent's default. */
 	model?: string | null,
-	/**  `None` = the agent's default. */
+	/**  Effort level; `None` / omitted picks [`Effort::DEFAULT`]. */
 	effort?: Effort | null,
 	/**  Allow Turnout's built-in browser (`browser_*`); `None` = project's `default_use_browser`. */
 	use_browser?: boolean | null,
@@ -3622,7 +3622,7 @@ export type UpdateBlockRequest = {
 	target_node_id?: NodeId | null,
 	/**  Outer `None` (absent) = unchanged, `null` = back to the agent's default. */
 	model?: string | null,
-	/**  Outer `None` (absent) = unchanged, `null` = back to the agent's default. */
+	/**  Change how hard the agent thinks; `None` / omitted leaves it unchanged. */
 	effort?: Effort | null,
 	use_browser?: boolean | null,
 	desktop_mode?: DesktopMode | null,
