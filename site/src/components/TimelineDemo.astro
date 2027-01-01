@@ -235,10 +235,9 @@
                 </div>
                 <span class="font-mono text-faint">Ports :20010–20019</span>
               </div>
-              <pre class="m-0 overflow-x-auto p-4 font-code text-xs leading-6 text-fg"><code>$ env | grep PORT
-PORT=20010
-API_PORT=20011
-DB_PORT=20012
+              <pre class="m-0 overflow-x-auto p-4 font-code text-xs leading-6 text-fg"><code>$ env | grep TURNOUT_PORT
+TURNOUT_PORT_RANGE_START=20010
+TURNOUT_PORT_RANGE_END=20019
 $ curl -s localhost:20010/api/v1/health
 &#123;"ok":true,"version":"0.1.0"&#125;</code></pre>
             </div>

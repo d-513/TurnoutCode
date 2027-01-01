@@ -1132,14 +1132,21 @@ pub async fn call_tool(
         "create_project" => {
             require_write(auth, name)?;
             let req: CreateProjectRequest = parse_args(args)?;
-            let p = api_projects::create_inner(state, sched, uid, req).await?;
+            let p =
+                api_projects::create_inner(state, sched, uid, auth.user.is_admin(), req).await?;
             to_val(p)
         }
         "update_project" => {
             require_write(auth, name)?;
             let a: UpdateProjectArg = parse_args(args)?;
-            let p =
-                api_projects::update_inner(state, uid, &a.project_id.to_string(), a.req).await?;
+            let p = api_projects::update_inner(
+                state,
+                uid,
+                auth.user.is_admin(),
+                &a.project_id.to_string(),
+                a.req,
+            )
+            .await?;
             to_val(p)
         }
 

@@ -457,7 +457,9 @@ impl Runner {
     }
 }
 
-/// A path as the agent gave it: absolute, in its folder, or in the artifacts.
+/// A path as the agent gave it: must resolve inside the chat workspace (`cwd`) or project
+/// `artifacts` directory so prompt-injected agents cannot exfiltrate arbitrary host files
+/// (such as `~/.ssh/*`, `node.key`, or `$TURNOUT_CREDENTIALS`).
 fn resolve(cwd: &Path, artifacts: Option<&Path>, path: &str) -> Option<PathBuf> {
     let path = path.strip_prefix("file://").unwrap_or(path);
     let p = Path::new(path);
@@ -470,7 +472,13 @@ fn resolve(cwd: &Path, artifacts: Option<&Path>, path: &str) -> Option<PathBuf> 
             .map(|d| d.join(p))
             .find(|f| f.exists())
     };
-    found.and_then(|f| f.canonicalize().ok())
+    let canon = found.and_then(|f| f.canonicalize().ok())?;
+    let allowed = [Some(cwd), artifacts]
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.canonicalize().ok())
+        .any(|root| canon.starts_with(&root));
+    allowed.then_some(canon)
 }
 
 #[cfg(test)]

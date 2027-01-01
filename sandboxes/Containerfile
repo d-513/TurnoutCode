@@ -33,6 +33,12 @@
 #    && mkdir -p /etc/turnout \
 #    && printf '/opt/custom/turnoutd\n' > /etc/turnout/baked-daemon
 
+# For reproducible production sandbox images, override BASE_IMAGE with a pinned manifest digest:
+#   --build-arg BASE_IMAGE=registry.fedoraproject.org/fedora:45@sha256:<digest>
+#
+# Isolation note: run agent sandboxes under rootless Podman or a KVM microVM runtime
+# (`--runtime krun` / `--runtime kata-runtime`) rather than a rootful Docker daemon so a
+# compromised agent inside the sandbox cannot escalate to host root.
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora:45
 FROM ${BASE_IMAGE}
 

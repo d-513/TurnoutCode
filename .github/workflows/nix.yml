@@ -1,0 +1,151 @@
+# Evaluate flake outputs, package derivations (Linux & Darwin), and NixOS / home-manager modules.
+name: Nix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "flake.*"
+      - "nix/**"
+      - "Cargo.*"
+      - "crates/**"
+      - "migrations/**"
+      - "apps/web/**"
+      - ".github/workflows/nix.yml"
+  pull_request:
+    paths:
+      - "flake.*"
+      - "nix/**"
+      - "Cargo.*"
+      - "crates/**"
+      - "migrations/**"
+      - "apps/web/**"
+      - ".github/workflows/nix.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: DeterminateSystems/nix-installer-action@c8249a3f7a40404c74628cf4686960563414c544 # main
+
+      - name: Inspect flake outputs for all systems
+        run: nix flake show --all-systems
+
+      - name: Evaluate NixOS and home-manager modules
+        run: |
+          # Evaluate Hub, Node, and Desktop NixOS modules plus VM test derivation and secret assertions.
+          nix eval --impure --expr '
+            let
+              flake = builtins.getFlake ("git+file://" + toString ./.);
+              nixpkgs = flake.inputs.nixpkgs;
+              evalNixos = module: nixpkgs.lib.nixosSystem {
+                system = "x86_64-linux";
+                modules = [
+                  module
+                  ({ lib, ... }: {
+                    system.stateVersion = "26.05";
+                    fileSystems."/" = {
+                      device = lib.mkDefault "/dev/null";
+                      fsType = lib.mkDefault "ext4";
+                    };
+                    boot.loader.grub.enable = false;
+                  })
+                ];
+              };
+
+              hubOk = evalNixos {
+                imports = [ flake.nixosModules.hub ];
+                services.turnout-hub = {
+                  enable = true;
+                  environmentFile = "/run/secrets/turnout-hub.env";
+                  guestDaemonDir = "/srv/turnoutd";
+                };
+              };
+              hubLeak = evalNixos {
+                imports = [ flake.nixosModules.hub ];
+                services.turnout-hub = {
+                  enable = true;
+                  environmentFile = "/run/secrets/turnout-hub.env";
+                  settings.secret_key = "nope";
+                  extraEnvironment.TURNOUT_ADMIN_PASSWORD = "nope";
+                };
+              };
+
+              nodeOk = evalNixos {
+                imports = [ flake.nixosModules.node ];
+                services.turnoutd = {
+                  enable = true;
+                  hubUrl = "https://turnout.example.com";
+                  extraGroups = [ "incus-admin" "podman" ];
+                  runChats = false;
+                  languageServers = [ ];
+                  environmentFile = "/run/secrets/turnoutd.env";
+                };
+              };
+              nodeLeak = evalNixos {
+                imports = [ flake.nixosModules.node ];
+                services.turnoutd = {
+                  enable = true;
+                  settings.join_token = "nope";
+                  extraEnvironment.TURNOUT_API_TOKEN = "nope";
+                };
+              };
+
+              desktopOk = evalNixos {
+                imports = [ flake.nixosModules.desktop ];
+                programs.turnout-desktop.enable = true;
+              };
+
+              # Evaluate homeManagerModules.desktop with minimal stub options (no external HM input).
+              hmEval = nixpkgs.lib.evalModules {
+                specialArgs = { pkgs = nixpkgs.legacyPackages.x86_64-linux; };
+                modules = [
+                  flake.homeManagerModules.desktop
+                  ({ lib, ... }: {
+                    options = {
+                      home.packages = lib.mkOption { type = lib.types.listOf lib.types.package; default = [ ]; };
+                      home.sessionVariables = lib.mkOption { type = lib.types.attrsOf lib.types.str; default = { }; };
+                      xdg.configFile = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; };
+                      systemd.user.services = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; };
+                    };
+                    config.programs.turnout-desktop = {
+                      enable = true;
+                      daemon.extraEnvironment.TEST_ESCAPED = "a\"b\\c%h";
+                    };
+                  })
+                ];
+              };
+
+              failedAssertions = cfg: builtins.filter (a: !a.assertion) cfg.config.assertions;
+            in
+            assert failedAssertions hubOk == [ ];
+            assert builtins.length (failedAssertions hubLeak) == 2;
+            assert failedAssertions nodeOk == [ ];
+            assert builtins.length (failedAssertions nodeLeak) == 2;
+            assert failedAssertions desktopOk == [ ];
+            assert builtins.elem "\"TEST_ESCAPED=a\\\"b\\\\c%h\"" hmEval.config.systemd.user.services.turnoutd.Service.Environment;
+            assert hmEval.config.systemd.user.services.turnoutd.Service.UMask == "0077";
+            assert nodeOk.config.systemd.services.turnoutd.serviceConfig.UMask == "0077";
+            assert nodeOk.config.systemd.services.turnoutd.serviceConfig.StateDirectoryMode == "0700";
+            assert builtins.elem "@system-service" hubOk.config.systemd.services.turnout-hub.serviceConfig.SystemCallFilter;
+            {
+              hubService = hubOk.config.systemd.services.turnout-hub.serviceConfig.ExecStart;
+              nodeService = nodeOk.config.systemd.services.turnoutd.serviceConfig.ExecStart;
+              desktopUserUnit = desktopOk.config.systemd.user.services.turnoutd.serviceConfig.ExecStart;
+              vmTestDrv = flake.checks.x86_64-linux.hub-service.drvPath;
+              darwinArm64Turnout = flake.packages.aarch64-darwin.turnout.drvPath;
+              darwinArm64Turnoutd = flake.packages.aarch64-darwin.turnoutd.drvPath;
+              darwinArm64Hub = flake.packages.aarch64-darwin.turnout-hub.drvPath;
+            }
+          '

@@ -1433,10 +1433,11 @@ impl Runner {
                 id,
                 lines,
             } => {
-                let output = self
+                let raw = self
                     .bg
                     .tail_output(block_id, &id, (lines as usize).clamp(1, 500))
                     .map_err(not_found)?;
+                let output = self.link.masker().hide_text(&raw);
                 Ok(DaemonResponse::BgOutput { output })
             }
             HubRequest::BgStop { block_id, id } => {

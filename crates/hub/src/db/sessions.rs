@@ -59,6 +59,21 @@ pub async fn delete_for_user(
         .rows_affected())
 }
 
+pub async fn delete_for_user_except(
+    e: impl SqliteExecutor<'_>,
+    user_id: UserId,
+    keep_token_hash: &str,
+) -> Result<u64, sqlx::Error> {
+    Ok(
+        sqlx::query("DELETE FROM api_sessions WHERE user_id = ? AND token_hash != ?")
+            .bind(user_id.to_string())
+            .bind(keep_token_hash)
+            .execute(e)
+            .await?
+            .rows_affected(),
+    )
+}
+
 pub async fn delete_expired(e: impl SqliteExecutor<'_>, now: i64) -> Result<u64, sqlx::Error> {
     Ok(
         sqlx::query("DELETE FROM api_sessions WHERE expires_at <= ?")

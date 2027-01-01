@@ -15,6 +15,22 @@ let
   inherit (lib) mkOption mkEnableOption mkIf types;
   dataDir = "/var/lib/${cfg.stateDirectory}";
   toml = pkgs.formats.toml { };
+  forbiddenSettings = [
+    "secret_key"
+    "admin_password"
+    "api_token"
+    "oidc_client_secret"
+    "github_token"
+  ];
+  forbiddenEnv = [
+    "TURNOUT_SECRET_KEY"
+    "TURNOUT_ADMIN_PASSWORD"
+    "TURNOUT_API_TOKEN"
+    "TURNOUT_OIDC_CLIENT_SECRET"
+    "TURNOUT_GITHUB_TOKEN"
+  ];
+  leakedSettings = builtins.filter (k: builtins.hasAttr k cfg.settings) forbiddenSettings;
+  leakedEnv = builtins.filter (k: builtins.hasAttr k cfg.extraEnvironment) forbiddenEnv;
   hubToml = toml.generate "hub.toml" (
     {
       hub_http_addr = "${cfg.listenAddress}:${toString cfg.port}";
@@ -30,6 +46,7 @@ let
       hub_iroh_advertise_addrs = cfg.irohAdvertiseAddrs;
     }
     // lib.optionalAttrs (cfg.guestUrl != null) { hub_guest_url = cfg.guestUrl; }
+    // lib.optionalAttrs (cfg.guestDaemonDir != null) { guest_daemon_dir = cfg.guestDaemonDir; }
     // lib.optionalAttrs (cfg.sandboxDefaultOciImage != null) {
       sandbox_default_oci_image = cfg.sandboxDefaultOciImage;
     }
@@ -293,6 +310,16 @@ in
       description = "Address sandboxes (Incus, Docker/Podman, Tart) reach the Hub at, when not the listen address.";
     };
 
+    guestDaemonDir = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/srv/turnoutd";
+      description = ''
+        Directory holding pre-built `turnoutd` binaries for sandbox guests (`<dir>/<arch>/turnoutd` or
+        `<dir>/turnoutd-<arch>` for `x86_64`, `aarch64`), written to `hub.toml` as `guest_daemon_dir`.
+      '';
+    };
+
     sandboxDefaultOciImage = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -350,7 +377,7 @@ in
       type = toml.type;
       default = { };
       example = {
-        guest_daemon_dir = "/srv/turnoutd";
+        default_branch = "main";
       };
       description = ''
         More hub.toml options (docs/CONFIG.md), on top of the ones above. Not secrets: they end up in the Nix
@@ -359,13 +386,13 @@ in
     };
 
     environmentFile = mkOption {
-      type = types.nullOr types.path;
+      type = types.nullOr types.str;
       default = null;
       example = "/run/secrets/turnout-hub.env";
       description = ''
-        File with `KEY=value` lines, kept out of the Nix store: `TURNOUT_ADMIN_PASSWORD`, `TURNOUT_API_TOKEN`,
+        Path to a `KEY=value` file kept out of `/nix/store`: `TURNOUT_ADMIN_PASSWORD`, `TURNOUT_API_TOKEN`,
         `TURNOUT_SECRET_KEY` (32-byte hex, `openssl rand -hex 32`; seals every stored secret, so keep it with
-        the data), and optionally `TURNOUT_GITHUB_TOKEN`.
+        the data), and optionally `TURNOUT_OIDC_CLIENT_SECRET` / `TURNOUT_GITHUB_TOKEN`.
       '';
     };
 
@@ -390,6 +417,14 @@ in
       {
         assertion = cfg.environmentFile != null;
         message = "services.turnout-hub.environmentFile must point at a file with TURNOUT_ADMIN_PASSWORD, TURNOUT_API_TOKEN and TURNOUT_SECRET_KEY.";
+      }
+      {
+        assertion = leakedSettings == [ ];
+        message = "services.turnout-hub.settings must not contain secrets (${lib.concatStringsSep ", " leakedSettings}); put them in services.turnout-hub.environmentFile so they stay out of the world-readable /nix/store.";
+      }
+      {
+        assertion = leakedEnv == [ ];
+        message = "services.turnout-hub.extraEnvironment must not contain secrets (${lib.concatStringsSep ", " leakedEnv}); put them in services.turnout-hub.environmentFile so they stay out of the world-readable /nix/store.";
       }
     ];
 
@@ -468,6 +503,19 @@ in
         MemoryDenyWriteExecute = true;
         RemoveIPC = true;
         SystemCallArchitectures = "native";
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged"
+          "~@resources"
+          "~@mount"
+          "~@raw-io"
+          "~@reboot"
+          "~@swap"
+          "~@module"
+          "~@debug"
+          "~@obsolete"
+          "~@cpu-emulation"
+        ];
         # iroh reads the network interfaces over netlink.
         RestrictAddressFamilies = [
           "AF_UNIX"

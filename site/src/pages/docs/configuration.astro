@@ -2,7 +2,7 @@
 import DocsLayout from "../../layouts/DocsLayout.astro";
 
 const toc = [
-  { id: "precedence", label: "Precedence & UI editing" },
+  { id: "precedence", label: "Precedence & security defaults" },
   { id: "paths", label: "Default paths" },
   { id: "repo-config", label: ".turnout.toml (per repo)" },
   { id: "hub-options", label: "Hub options" },
@@ -13,15 +13,15 @@ const toc = [
 
 <DocsLayout
   title="Configuration"
-  description="Complete global configuration reference: strict ENV > TOML > defaults hierarchy, UI editing & lock-down, XDG paths, .turnout.toml, and every Hub, Node, Desktop, and CLI option."
+  description="Complete global configuration reference: strict ENV > TOML > defaults hierarchy, UI editing & lock-down, security defaults, XDG paths, .turnout.toml, and every Hub, Node, Desktop, and CLI option."
   toc={toc}
 >
   <h1>Configuration</h1>
   <p class="doc-lead">
-    One option name across TOML, environment variables, and CLI flags, with a single strict hierarchy everywhere: <strong>ENV &gt; TOML &gt; defaults</strong>. Host config <code>TURNOUT_*</code> variables are stripped before spawning child processes; only explicit per-chat runtime vars (<code>PORT</code>, <code>TURNOUT_PORT_OFFSET</code>, <code>TURNOUT_CREDENTIALS</code>, <code>TURNOUT_ARTIFACTS</code>, <code>TURNOUT_DASHBOARDS</code>) are injected.
+    One option name across TOML, environment variables, and CLI flags, with a single strict hierarchy everywhere: <strong>ENV &gt; TOML &gt; defaults</strong>. Host config <code>TURNOUT_*</code> variables are stripped before spawning child processes; only explicit per-chat runtime vars (<code>TURNOUT_PORT_RANGE_START</code>, <code>TURNOUT_PORT_RANGE_END</code>, <code>TURNOUT_CREDENTIALS</code>, <code>TURNOUT_ARTIFACTS</code>, <code>TURNOUT_DASHBOARDS</code>) are injected.
   </p>
 
-  <h2 id="precedence">Precedence &amp; UI editing</h2>
+  <h2 id="precedence">Precedence, UI editing &amp; security defaults</h2>
   <p>Later layers strictly win — environment variables always supersede TOML files and UI edits:</p>
   <pre><code>built-in default  &lt;  config file (TOML / UI edits)  &lt;  env var (TURNOUT_*)  &lt;  CLI flag (--*)</code></pre>
   <ul>
@@ -29,10 +29,17 @@ const toc = [
     <li><strong>Boolean switches:</strong> accept <code>on</code> / <code>true</code> / <code>yes</code> / <code>1</code> and <code>off</code> / <code>false</code> / <code>no</code> / <code>0</code> (case-insensitive).</li>
     <li><strong>Hub (<code>turnout-hub</code>):</strong> <code>default &lt; hub.toml &lt; Settings → Hub (DB) &lt; TURNOUT_* env &lt; CLI flag</code>. Every global Hub setting can be set via env or <code>hub.toml</code>. Fields pinned by env are shown as read-only in the UI.</li>
     <li><strong>Node daemon (<code>turnoutd</code>):</strong> uses a single config file, <code>node.toml</code>. Edit it locally in <strong>Settings → This computer</strong> or remotely for any online node in <strong>Nodes → Configure node.toml…</strong> (over Hub→Daemon RPC). Both structured controls and a validated raw <code>node.toml</code> editor are available; env-pinned options stay locked.</li>
-    <li><strong>Disable UI editing:</strong> set <code>allow_ui_config_edit = false</code> (or <code>TURNOUT_ALLOW_UI_CONFIG_EDIT=off</code>) on the Hub and/or any Node daemon to make its UI configuration strictly read-only (ideal for declarative NixOS or container deployments). Read-only <code>node.toml</code> files (such as Nix store paths) are also automatically treated as read-only.</li>
+    <li><strong>Disable UI editing (<code>allow_ui_config_edit</code>):</strong> set <code>allow_ui_config_edit = false</code> (or <code>TURNOUT_ALLOW_UI_CONFIG_EDIT=off</code>) on the Hub and/or any Node daemon to make its UI configuration strictly read-only (ideal for declarative NixOS or container deployments). Read-only <code>node.toml</code> files (such as Nix store paths) are also automatically treated as read-only.</li>
     <li><strong>Project-level settings:</strong> stay in the Hub database per project, alongside each repository's <code>.turnout.toml</code>.</li>
     <li><strong>Strict validation:</strong> unknown keys in <code>hub.toml</code> or <code>node.toml</code> are rejected at startup and before saving from the UI.</li>
   </ul>
+
+  <div class="note">
+    <strong>Security defaults:</strong>
+    (1) Point <code>preview_domain</code> at a dedicated domain (e.g. <code>preview.example.com</code>) when running untrusted web apps for strict cookie/origin isolation from the Hub (the Hub always strips <code>turnout_session</code> before proxying upstream).
+    (2) Creating projects from local host filesystem paths (<code>origin_url = "/abs/path"</code>) and attaching direct Hub sandbox sockets (Incus / Docker / Podman Unix sockets) are <strong>admin-only</strong> operations.
+    (3) Keep <code>allow_ui_config_edit = false</code> on declarative production Hubs and nodes.
+  </div>
 
   <h2 id="paths">Default paths (XDG)</h2>
   <div class="doc-table-wrap">
@@ -75,7 +82,9 @@ const toc = [
   </div>
 
   <h2 id="repo-config">Repository config (<code>.turnout.toml</code>)</h2>
-  <p>Place at the root of any Git repository to configure cold-start setup, checks, env files, commit style, capabilities, Code Graph, and runnable commands:</p>
+  <p>
+    Place at the root of any Git repository to configure cold-start setup, checks, env files, commit style, capabilities, Code Graph, per-project sandboxes, and runnable commands. Every chat and command receives a 10-port block from <code>20000–32759</code> via <code>$TURNOUT_PORT_RANGE_START</code> and <code>$TURNOUT_PORT_RANGE_END</code>:
+  </p>
   <pre><code>setup_cmd = "pnpm install --frozen-lockfile"
 check_cmd = "cargo nextest run"
 include_ignored = [".env.local", ".env.test"]
@@ -88,7 +97,7 @@ style = "conventional"            # or custom prompt = "..."
 
 [capabilities]
 browser = true
-desktop = false
+desktop = "off"                   # "off" | "isolated" | "host"
 
 [codegraph]
 enabled = false
@@ -97,9 +106,51 @@ exclude = ["dist/**"]
 
 [[commands]]
 name = "api"
-run = "cargo run --bin api -- --port $PORT"
+run = "cargo run --bin api -- --port $TURNOUT_PORT_RANGE_START"
 kind = "service"                  # "service" (long-running) or "task" (one-shot)
-# port = 5173                     # only for tools that ignore $PORT and bind a fixed port</code></pre>
+# port = 5173                     # only for tools that ignore $TURNOUT_PORT_RANGE_START
+
+[[commands]]
+name = "desktop-preview"
+run = "cargo tauri dev"
+gui = true                        # opens inside an isolated Sway screen on the App tab
+width = 1280                      # optional (320–3840, default 1280)
+height = 800                      # optional (240–2160, default 800)
+
+[sandbox]
+image = "ghcr.io/myorg/app-dev:latest"
+vm = true                         # prefer VM (true) or container (false) when supported
+cpus = 4
+memory = "8GiB"                   # verbatim for Incus; parsed as MiB for OCI &amp; Tart
+
+[sandbox.incus]
+image = "images:fedora/45/cloud"  # images:&lt;alias&gt;, oci:&lt;ref&gt;, copy:&lt;inst&gt;, or fingerprint
+vm = true
+cpus = 4
+memory = "8GiB"
+disk_size = "40GiB"
+storage_pool = "zfs-fast"
+profile = "default"
+project = "default"
+cloud_init = "#cloud-config\npackages: [git, ripgrep]\n"
+secure_boot = false
+config = &#123; "security.nesting" = "true" &#125;
+
+[sandbox.oci]
+image = "ghcr.io/myorg/app-dev:latest"
+vm = true                         # request krun / kata microVM when supported by host
+cpus = 4
+mem_mib = 8192
+network = "dev-net"               # `host` and `none` are refused
+runtime = "krun"                  # explicit runtime override ("krun", "kata")
+
+[sandbox.tart]
+image = "ghcr.io/cirruslabs/macos-sequoia-xcode:latest"
+cpus = 6
+mem_mib = 8192</code></pre>
+  <p>
+    <strong>Sandbox image precedence:</strong> explicit request <code>template</code>/<code>vm</code> &gt; <code>[sandbox.&lt;backend&gt;]</code> &gt; <code>[sandbox]</code> &gt; backend settings (Nodes UI) &gt; Hub <code>sandbox_default_*</code> &gt; built-in pullable defaults.
+  </p>
 
   <h2 id="hub-options">Hub options (<code>turnout-hub</code>)</h2>
   <p>All options below work in <code>hub.toml</code>, as <code>TURNOUT_*</code> env vars, and as <code>--*</code> CLI flags (except <code>hub_config</code>, which is env/flag only). Options marked <strong>UI</strong> are also editable in <strong>Settings → Hub</strong> unless pinned by env or locked with <code>allow_ui_config_edit = false</code>.</p>
@@ -139,6 +190,11 @@ kind = "service"                  # "service" (long-running) or "task" (one-shot
         <tr><td><code>helper_agent_effort</code></td><td>lowest</td><td>yes</td><td>Effort level for helper agent (<code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code>, <code>max</code>).</td></tr>
         <tr><td><code>hub_guest_url</code></td><td>derived</td><td>yes</td><td>HTTP(S) URL sandboxes use to reach the Hub and fetch <code>turnoutd</code>.</td></tr>
         <tr><td><code>sandbox_idle_stop_mins</code></td><td><code>0</code></td><td>yes</td><td>Auto-stop idle sandboxes after N minutes (<code>0</code> = disabled, max <code>10080</code>).</td></tr>
+        <tr><td><code>sandbox_default_oci_image</code></td><td><code>registry.fedoraproject.org/fedora:45</code></td><td>yes</td><td>Global default OCI image for Podman/Docker containers and <code>krun</code>/<code>kata</code> microVMs.</td></tr>
+        <tr><td><code>sandbox_default_incus_vm_image</code></td><td><code>images:fedora/45/cloud</code></td><td>yes</td><td>Global default Incus VM image.</td></tr>
+        <tr><td><code>sandbox_default_incus_container_image</code></td><td><code>images:fedora/45/cloud</code></td><td>yes</td><td>Global default Incus container image (Incus alias or OCI ref).</td></tr>
+        <tr><td><code>sandbox_default_incus_cloud_init</code></td><td>none</td><td>yes</td><td>Global default <code>cloud-init.user-data</code> for newly provisioned Incus instances.</td></tr>
+        <tr><td><code>sandbox_default_tart_image</code></td><td><code>ghcr.io/cirruslabs/macos-sequoia-base:latest</code></td><td>yes</td><td>Global default Tart macOS VM image.</td></tr>
       </tbody>
     </table>
   </div>
@@ -177,7 +233,7 @@ kind = "service"                  # "service" (long-running) or "task" (one-shot
   </div>
 
   <h2 id="node-options">Node daemon options (<code>turnoutd</code>)</h2>
-  <p>All options below (except <code>home</code> and <code>node_config</code>) can live in <code>node.toml</code> and be edited from the UI locally or remotely, with <code>TURNOUT_*</code> env vars and CLI flags strictly winning over <code>node.toml</code>.</p>
+  <p>All options below (except <code>home</code> and <code>node_config</code>) can live in <code>node.toml</code> and be edited from the UI locally or remotely, with <code>TURNOUT_*</code> env vars and CLI flags strictly winning over <code>node.toml</code>. Unknown keys in <code>node.toml</code> cause <code>turnoutd</code> to refuse startup.</p>
 
   <h3>Core, roles &amp; workspaces</h3>
   <div class="doc-table-wrap">
@@ -226,13 +282,10 @@ kind = "service"                  # "service" (long-running) or "task" (one-shot
         <tr><td><code>lsp_cmd_&lt;kind&gt;</code></td><td>built-in table</td><td>Override a language server command (e.g. <code>lsp_cmd_rust</code>, <code>lsp_cmd_typescript</code>).</td></tr>
         <tr><td><code>lsp_path</code> / <code>lsp_idle_secs</code></td><td>none / <code>600</code></td><td>Shipped language server folders (after repo Nix env &amp; <code>PATH</code>) and idle timeout.</td></tr>
         <tr><td><code>desktop</code> / <code>desktop_tools</code></td><td><code>on</code> / none</td><td>Disable Linux virtual screens (<code>desktop = false</code>) or point to <code>sway</code>/<code>wayvnc</code> tools dir.</td></tr>
-        <tr><td><code>oci_runtime</code> / <code>oci_image</code></td><td>Podman/Docker / <code>localhost/turnout-sandbox:latest</code></td><td>Built-in OCI runtime (<code>podman</code>, <code>docker</code>, path, or <code>off</code>) and Fedora bootc base image.</td></tr>
-        <tr><td><code>oci_cpus</code> / <code>oci_mem_mib</code> / <code>oci_network</code></td><td><code>2</code> / <code>4096</code> / isolated</td><td>OCI container resource limits and optional runtime network (<code>host</code> refused).</td></tr>
-        <tr><td><code>fc_kernel</code> / <code>fc_rootfs</code></td><td>none</td><td>Firecracker uncompressed guest kernel and ext4 rootfs template (both required).</td></tr>
-        <tr><td><code>fc_bin</code> / <code>fc_jailer</code> / <code>fc_use_jailer</code></td><td><code>firecracker</code> / <code>jailer</code> / <code>off</code></td><td>Firecracker binaries and optional Jailer isolation (requires root).</td></tr>
-        <tr><td><code>fc_uid</code> / <code>fc_gid</code> / <code>fc_chroot_base</code></td><td><code>10000</code> / <code>10000</code> / <code>/var/lib/turnout/jailer</code></td><td>Firecracker Jailer UID/GID and chroot directory.</td></tr>
-        <tr><td><code>fc_vcpus</code> / <code>fc_mem_mib</code></td><td><code>2</code> / <code>2048</code></td><td>Default Firecracker microVM size.</td></tr>
-        <tr><td><code>tart_bin</code> / <code>tart_image</code></td><td><code>tart</code> / Sequoia</td><td>Apple Silicon Tart CLI binary and default base VM image.</td></tr>
+        <tr><td><code>oci_runtime</code></td><td><code>podman</code>, else <code>docker</code></td><td>Built-in OCI container runtime (<code>podman</code>, <code>docker</code>, executable path, or <code>off</code>).</td></tr>
+        <tr><td><code>oci_microvm_runtime</code></td><td>auto (<code>krun</code> / <code>kata-runtime</code> with <code>/dev/kvm</code>)</td><td>OCI runtime for KVM microVMs (<code>krun</code>, <code>kata-runtime</code>, executable path, or <code>off</code>).</td></tr>
+        <tr><td><code>oci_cpus</code> / <code>oci_mem_mib</code> / <code>oci_network</code></td><td><code>2</code> / <code>4096</code> / isolated</td><td>OCI container &amp; microVM resource limits and optional runtime network (<code>host</code> and <code>none</code> refused).</td></tr>
+        <tr><td><code>tart_bin</code></td><td><code>tart</code> on <code>PATH</code></td><td>Apple Silicon Tart CLI binary (default image is configured via Hub <code>sandbox_default_tart_image</code> or <code>.turnout.toml</code>).</td></tr>
         <tr><td><code>tart_cpus</code> / <code>tart_mem_mib</code></td><td><code>4</code> / <code>4096</code></td><td>Default Tart macOS VM CPU and RAM limits.</td></tr>
         <tr><td><code>tart_ssh_user</code> / <code>tart_ssh_password</code> / <code>tart_ssh_key</code></td><td><code>admin</code> / <code>admin</code> / none</td><td>Guest SSH bootstrap credentials (setting <code>tart_ssh_key</code> disables password auth).</td></tr>
       </tbody>
@@ -254,7 +307,8 @@ kind = "service"                  # "service" (long-running) or "task" (one-shot
         <tr><td>Desktop</td><td><code>TURNOUT_DESKTOP_NODE</code></td><td><code>auto</code></td><td><code>auto</code> (attach or embed), <code>external</code> (service only), or <code>off</code> (viewer only). Env strictly beats <code>desktop.json</code>.</td></tr>
         <tr><td>Desktop</td><td><code>TURNOUT_DESKTOP_URL</code></td><td>none</td><td>Load UI from Vite dev server instead of bundled dist (env only).</td></tr>
         <tr><td>Desktop</td><td><code>TURNOUT_NO_SHELL_PATH</code></td><td><code>off</code></td><td>macOS: skip login-shell <code>PATH</code> hydration on GUI launch (env only).</td></tr>
-        <tr><td>CLI</td><td><code>hub_url</code> / <code>api_token</code></td><td><code>http://127.0.0.1:7878</code> / none</td><td>Hub URL and bearer token for <code>turnout</code> CLI (env &amp; flags only).</td></tr>
+        <tr><td>Node</td><td><code>TURNOUT_HOST_DESKTOP</code></td><td><code>on</code></td><td>Kill switch for Host Desktop CUA (<code>off</code> disables <code>desktop = "host"</code> on this node).</td></tr>
+        <tr><td>CLI / TUI</td><td><code>hub_url</code> / <code>api_token</code></td><td><code>http://127.0.0.1:7878</code> / none</td><td>Hub URL and bearer token for <code>turnout</code> CLI and interactive TUI (env &amp; flags only).</td></tr>
         <tr><td>All</td><td><code>TURNOUT_NO_DOTENV</code></td><td><code>off</code></td><td>Skip loading <code>.env</code> files (automatically set in NixOS services and Hub container).</td></tr>
         <tr><td>Hub</td><td><code>TURNOUT_ALLOW_INSECURE_KEY</code></td><td><code>off</code></td><td>Allow all-zero placeholder <code>TURNOUT_SECRET_KEY</code> in throwaway local dev.</td></tr>
         <tr><td>All</td><td><code>RUST_LOG</code></td><td><code>info</code></td><td>Standard <code>tracing</code> log filter.</td></tr>

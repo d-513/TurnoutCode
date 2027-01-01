@@ -27,9 +27,13 @@ services:
     stop_grace_period: 20s
     restart: unless-stopped
 
-  # Optional: headless turnoutd node for forwarding a host Docker/Podman/Incus socket to the Hub
-  # (or running containerized chats). Set TURNOUT_HUB_URL + TURNOUT_JOIN_TOKEN (or TURNOUT_API_TOKEN)
-  # for first enrollment; node identity persists in the `turnout-node-data` volume.
+  # Optional: headless turnoutd node for forwarding a host Podman/Docker/Incus socket to the Hub
+  # (or running containerized chats). Prefer a one-time TURNOUT_JOIN_TOKEN (from Settings -> Nodes
+  # -> Add computer, or `turnout join-token create`) for first enrollment instead of a persistent
+  # TURNOUT_API_TOKEN; node identity persists in the `turnout-node-data` volume across restarts.
+  #
+  # Security: prefer a rootless Podman socket (`/run/user/<uid>/podman/podman.sock`) over rootful
+  # `/var/run/docker.sock`. Mounting a rootful `/var/run/docker.sock` grants host root equivalence.
   # node:
   #   build:
   #     context: .
@@ -39,12 +43,16 @@ services:
   #   command: ["run", "--run-chats", "off", "--host-sandboxes", "off"]
   #   environment:
   #     TURNOUT_HUB_URL: http://hub:7878
-  #     # TURNOUT_API_TOKEN: ...          # or TURNOUT_JOIN_TOKEN (only needed on first start)
-  #     # TURNOUT_NODE_NAME: docker-host
-  #   # group_add: ["999"]                # host `docker` group GID if mounting /var/run/docker.sock
+  #     # TURNOUT_JOIN_TOKEN: ...         # preferred: one-time join token (only needed on first start)
+  #     # TURNOUT_NODE_NAME: podman-host
+  #   # For rootless Podman, run with the host user's UID/GID or socket group; for rootful Docker,
+  #   # add the host `docker` group GID (`group_add: ["999"]`).
   #   volumes:
   #     - turnout-node-data:/var/lib/turnout
-  #     - /var/run/docker.sock:/var/run/docker.sock
+  #     # Recommended (rootless Podman):
+  #     - /run/user/1000/podman/podman.sock:/var/run/docker.sock
+  #     # Fallback ONLY if you accept root-equivalent access to the host:
+  #     # - /var/run/docker.sock:/var/run/docker.sock
   #   restart: unless-stopped
 
 volumes:

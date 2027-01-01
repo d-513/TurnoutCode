@@ -44,9 +44,39 @@ fn query(q: Q) -> ApiResult<FileQuery> {
 /// Never runs at the Hub's origin, where the user is logged in. Chromium shows no PDF in a sandboxed
 /// document, and no browser runs a PDF's scripts with the page's origin.
 const NEVER_RUNS: &str = "sandbox";
-/// Runs, but in an origin of its own: no cookies, no storage, no API of the Hub.
-const RUNS_APART: &str =
-    "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads";
+/// Non-HTML public artifact views (e.g. SVG) run with scripts and network egress disabled.
+const VIEW_NO_SCRIPTS: &str =
+    "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:";
+/// HTML artifacts run sandboxed with network egress blocked so scripts cannot exfiltrate the
+/// view token from `location.href` to external origins.
+fn html_view_csp(headers: &HeaderMap, token: &str) -> String {
+    let own = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|h| {
+            !h.is_empty()
+                && !h
+                    .bytes()
+                    .any(|b| b <= 0x20 || b == b';' || b == b'\'' || b == b'"')
+        })
+        .map(|host| {
+            let proto = crate::auth::forwarded_proto(headers);
+            format!("{proto}://{host}{API_PREFIX}/artifacts/view/{token}/ ")
+        })
+        .unwrap_or_default();
+    format!(
+        "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads; \
+         default-src 'none'; \
+         script-src {own}'unsafe-inline' 'wasm-unsafe-eval' blob: data:; \
+         style-src {own}'unsafe-inline' blob: data:; \
+         img-src {own}data: blob:; font-src {own}data: blob:; media-src {own}data: blob:; \
+         connect-src {own}data: blob:; worker-src {own}blob:; \
+         frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
+    )
+}
 
 fn raw(a: &Artifact, bytes: Vec<u8>, headers: &HeaderMap, csp: &str) -> Response {
     let etag = format!("\"{}\"", a.hash);
@@ -162,6 +192,19 @@ pub async fn view(
 ) -> ApiResult<Response> {
     let p = artifacts::check_view_token(&state.config.secret_key, &token, now_ms())
         .ok_or_else(|| ApiErr::NotFound("this link has expired".into()))?;
-    let (a, bytes) = artifacts::read(&state, p, &path).await?;
-    Ok(raw(&a, bytes, &headers, RUNS_APART))
+    let norm = turnout_protocol::artifacts::normalize_path(&path)
+        .ok_or_else(|| ApiErr::BadRequest("invalid artifact path".into()))?;
+    // Dashboard definitions (`backend.js`, `dashboard.toml`) are served exclusively through the
+    // per-dashboard token routes under `/dashboards/view/*`, never via project artifact tokens.
+    if norm == "dashboards" || norm.starts_with("dashboards/") {
+        return Err(ApiErr::NotFound(format!("artifact {norm}")));
+    }
+    let (a, bytes) = artifacts::read(&state, p, &norm).await?;
+    let mime = mime_type(&a.path);
+    let csp = if mime.starts_with("text/html") {
+        html_view_csp(&headers, &token)
+    } else {
+        VIEW_NO_SCRIPTS.to_owned()
+    };
+    Ok(raw(&a, bytes, &headers, &csp))
 }

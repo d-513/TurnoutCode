@@ -307,6 +307,7 @@ in
         RestartSec = 5;
         KillSignal = "SIGTERM";
         TimeoutStopSec = 20;
+        UMask = "0077";
       }
       // lib.optionalAttrs (cfg.environmentFile != null) { EnvironmentFile = "-${cfg.environmentFile}"; };
     };

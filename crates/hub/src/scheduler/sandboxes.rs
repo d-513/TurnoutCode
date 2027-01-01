@@ -1023,9 +1023,29 @@ fn resolve_provision_spec(
             let effective_vm = vm.unwrap_or(incus_settings.default_vm);
             // `[sandbox] image` is a default OCI container image; only apply it to Incus containers
             // so we never try to boot an OCI container image as a QEMU VM.
+            let repo_incus_image = clean_opt(&repo.incus.image);
+            if let Some(ref img) = repo_incus_image
+                && img.to_ascii_lowercase().starts_with("copy:")
+            {
+                return Err(ApiErr::BadRequest(
+                    "sandbox.incus.image in .turnout.toml may not use `copy:` instance cloning"
+                        .into(),
+                ));
+            }
             let template = clean_opt(&req.template)
-                .or_else(|| clean_opt(&repo.incus.image))
+                .or(repo_incus_image)
                 .or_else(|| (!effective_vm).then(|| clean_opt(&repo.image)).flatten());
+            if let Some(ref t) = template
+                && (t.starts_with('-')
+                    || t.bytes()
+                        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace()))
+            {
+                return Err(ApiErr::BadRequest(format!(
+                    "sandbox image `{t}` contains invalid characters"
+                )));
+            }
+            turnout_protocol::sandboxes::validate_incus_extra_config(&repo.incus.config)
+                .map_err(ApiErr::BadRequest)?;
             let cpus = repo.incus.cpus.or(repo.cpus);
             let incus = IncusOverrides {
                 memory: clean_opt(&repo.incus.memory).or_else(|| clean_opt(&repo.memory)),
@@ -1052,13 +1072,27 @@ fn resolve_provision_spec(
             })
         }
         SandboxBackendKind::Oci => {
+            const ALLOWED_REPO_OCI_RUNTIMES: &[&str] =
+                &["runc", "crun", "krun", "crun-krun", "kata", "kata-runtime"];
             let oci_settings =
                 serde_json::from_value::<OciSettings>(settings.clone()).unwrap_or_default();
-            let runtime = clean_opt(&repo.oci.runtime).or_else(|| clean_opt(&oci_settings.runtime));
+            let repo_runtime = clean_opt(&repo.oci.runtime);
+            if let Some(ref rt) = repo_runtime {
+                let lower = rt.to_ascii_lowercase();
+                if !ALLOWED_REPO_OCI_RUNTIMES.contains(&lower.as_str()) {
+                    return Err(ApiErr::BadRequest(format!(
+                        "sandbox.oci.runtime `{rt}` in .turnout.toml is not permitted \
+                         (allowed: {})",
+                        ALLOWED_REPO_OCI_RUNTIMES.join(", ")
+                    )));
+                }
+            }
+            let runtime = repo_runtime.or_else(|| clean_opt(&oci_settings.runtime));
             if let Some(rt) = &runtime
-                && rt
-                    .bytes()
-                    .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+                && (rt.starts_with('-')
+                    || rt
+                        .bytes()
+                        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace()))
             {
                 return Err(ApiErr::BadRequest(format!(
                     "sandbox.oci.runtime `{rt}` contains invalid characters"

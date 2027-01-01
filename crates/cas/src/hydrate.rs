@@ -79,7 +79,7 @@ pub async fn apply_manifest(
         make_dirs(&root, &parent).await?;
         ensure_inside(&root, &target).await?;
         let bytes = store.read_bytes(hash).await?;
-        write_atomic(&target, &bytes, mode(rel)).await?;
+        write_atomic(&root, &target, &bytes, mode(rel)).await?;
     }
     if let Some(u) = &manifest.unfinished {
         unfinished::restore(worktree, u).await?;
@@ -134,7 +134,51 @@ async fn prune_empty_parents(root: &Path, target: &Path) {
     }
 }
 
-async fn write_atomic(target: &Path, bytes: &[u8], mode: Option<FileMode>) -> Result<()> {
+/// Verify a symlink target stays within `root` when resolved relative to `target`'s parent
+/// (blocks absolute symlink targets like `/home/user/.ssh/id_ed25519` and `..` escapes).
+#[cfg(unix)]
+fn validate_symlink_target(root: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
+    use std::path::Component;
+    if bytes.is_empty() || bytes.contains(&0) {
+        return Err(invalid(target));
+    }
+    let link_target =
+        Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes));
+    if link_target.is_absolute() {
+        return Err(invalid(target));
+    }
+    let rel_parent = target
+        .parent()
+        .and_then(|p| p.strip_prefix(root).ok())
+        .ok_or_else(|| invalid(target))?;
+    let mut depth: usize = rel_parent
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    for c in link_target.components() {
+        match c {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => {
+                if depth == 0 {
+                    return Err(invalid(target));
+                }
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return Err(invalid(target)),
+        }
+    }
+    Ok(())
+}
+
+async fn write_atomic(
+    root: &Path,
+    target: &Path,
+    bytes: &[u8],
+    mode: Option<FileMode>,
+) -> Result<()> {
+    #[cfg(not(unix))]
+    let _ = root;
     let existing_perms = match tokio::fs::symlink_metadata(target).await {
         Ok(m) if m.is_dir() => {
             tokio::fs::remove_dir_all(target).await?;
@@ -147,6 +191,10 @@ async fn write_atomic(target: &Path, bytes: &[u8], mode: Option<FileMode>) -> Re
         .file_name()
         .ok_or_else(|| invalid(target))?
         .to_string_lossy();
+    #[cfg(unix)]
+    if mode == Some(FileMode::Symlink) {
+        validate_symlink_target(root, target, bytes)?;
+    }
     let tmp = target.with_file_name(format!(".{name}.turnout-{}.tmp", std::process::id()));
     let res = async {
         #[cfg(unix)]

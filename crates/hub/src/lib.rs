@@ -73,9 +73,9 @@ use std::{future::IntoFuture, sync::Arc};
 pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
     let key = crypto::SecretKey::from_hex(&cfg.secret_key)
         .map_err(|e| anyhow::anyhow!("TURNOUT_SECRET_KEY: {e}"))?;
+    let allow_insecure =
+        turnout_protocol::layered::env_switch("allow_insecure_key").unwrap_or(false);
     if key.is_placeholder() {
-        let allow_insecure =
-            turnout_protocol::layered::env_switch("allow_insecure_key").unwrap_or(false);
         if !allow_insecure {
             anyhow::bail!(
                 "TURNOUT_SECRET_KEY is the all-zero placeholder; generate a real key with \
@@ -86,6 +86,24 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
             "TURNOUT_SECRET_KEY is the all-zero placeholder (allowed by TURNOUT_ALLOW_INSECURE_KEY)"
         );
     }
+    if !allow_insecure {
+        let is_placeholder = |v: &str| {
+            let s = v.trim().to_ascii_lowercase();
+            s.starts_with("change-me") || s.starts_with("replace-with-")
+        };
+        if is_placeholder(&cfg.admin_password) {
+            anyhow::bail!(
+                "TURNOUT_ADMIN_PASSWORD is still a template placeholder; set a real password \
+                 (or set TURNOUT_ALLOW_INSECURE_KEY=1 for throwaway dev)"
+            );
+        }
+        if cfg.api_token.as_deref().is_some_and(is_placeholder) {
+            anyhow::bail!(
+                "TURNOUT_API_TOKEN is still a template placeholder; generate a real token \
+                 with `openssl rand -hex 24` (or set TURNOUT_ALLOW_INSECURE_KEY=1 for throwaway dev)"
+            );
+        }
+    }
     cfg.validate_auth()?;
     if cfg.admin_password.is_empty() && !cfg.oidc_enabled() {
         tracing::warn!(
@@ -94,6 +112,13 @@ pub async fn run(cfg: config::HubConfig) -> anyhow::Result<()> {
     }
     let cfg = Arc::new(cfg);
     tokio::fs::create_dir_all(&cfg.hub_data_dir).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ =
+            tokio::fs::set_permissions(&cfg.hub_data_dir, std::fs::Permissions::from_mode(0o700))
+                .await;
+    }
 
     let db = db::connect(&cfg.database_url()).await?;
     db::migrate(&db).await?;

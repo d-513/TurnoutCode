@@ -23,22 +23,19 @@
         let
           all = import ./nix/packages.nix { inherit pkgs self; };
         in
-        {
-          inherit (all) turnout-language-servers;
-        }
-        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-          all // { default = all.turnout-hub; }
-        )
+        all // { default = all.turnout-hub; }
       );
 
       overlays.default = final: _prev: import ./nix/packages.nix { pkgs = final; inherit self; };
 
       nixosModules = {
         hub = import ./nix/hub-module.nix self;
+        node = import ./nix/node-module.nix self;
         desktop = import ./nix/desktop-module.nix self;
         default = {
           imports = [
             self.nixosModules.hub
+            self.nixosModules.node
             self.nixosModules.desktop
           ];
         };

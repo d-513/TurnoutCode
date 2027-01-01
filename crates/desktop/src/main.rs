@@ -312,10 +312,20 @@ fn main() {
                 .inner_size(config.width * zoom, config.height * zoom)
                 .min_inner_size(min.0 * zoom, min.1 * zoom)
                 .on_new_window(|url, _| links::open(url))
-                // Dictation in the message bars (apps/web/src/features/voice). Only our own UI runs in this window.
-                .on_permission_request(|_, kind| match kind {
+                // Dictation in the message bars (apps/web/src/features/voice). Only allow our own UI origin.
+                .on_permission_request(|req, kind| match kind {
                     tauri::webview::PermissionKind::Microphone => {
-                        tauri::webview::PermissionResponse::Allow
+                        let allowed = req.url().is_ok_and(|url| {
+                            matches!(url.scheme(), "tauri" | "http" | "https")
+                                && url.host_str().is_some_and(|h| {
+                                    h == "tauri.localhost" || h == "localhost" || h == "127.0.0.1"
+                                })
+                        });
+                        if allowed {
+                            tauri::webview::PermissionResponse::Allow
+                        } else {
+                            tauri::webview::PermissionResponse::Deny
+                        }
                     }
                     _ => tauri::webview::PermissionResponse::Default,
                 })

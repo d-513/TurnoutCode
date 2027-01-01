@@ -166,6 +166,13 @@ pub async fn update(
 ) -> ApiResult<Json<Block>> {
     let req = body(req)?;
     let b = block(&state, auth.user_id, &id).await?;
+    if let Some(node_id) = req.target_node_id
+        && db::nodes::get_owned(&state.db, node_id, auth.user_id)
+            .await?
+            .is_none()
+    {
+        return Err(ApiErr::NotFound(format!("node {node_id}")));
+    }
     Ok(Json(sched.update(b.id, req).await?))
 }
 

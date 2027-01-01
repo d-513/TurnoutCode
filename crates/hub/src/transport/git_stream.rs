@@ -76,8 +76,14 @@ pub async fn sandbox_may_push(
     if name.starts_with(&format!("{}{node}/", branches::INCOMING)) {
         return Ok(true);
     }
-    if name.starts_with("refs/turnout/offline/") {
-        return Ok(true);
+    if let Some(branch) = name.strip_prefix("refs/turnout/offline/") {
+        let holds = db::leases::get(&state.db, p, branch)
+            .await?
+            .is_some_and(|l| l.holder_node_id == Some(node));
+        let had_ws = db::workspaces::get(&state.db, node, p, branch)
+            .await?
+            .is_some();
+        return Ok(holds || had_ws);
     }
     // New tags only: one that is there already isn't a sandbox's to move or delete.
     if name.starts_with("refs/tags/") {

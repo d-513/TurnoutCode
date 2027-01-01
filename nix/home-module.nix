@@ -67,7 +67,10 @@ in
           After = s.after;
         };
         Service = s.serviceConfig // {
-          Environment = lib.mapAttrsToList (n: v: "\"${n}=${v}\"") s.environment;
+          # Escape `\` and `"` for systemd quoted Environment= entries while preserving `%h`/`%u` specifiers.
+          Environment = lib.mapAttrsToList (
+            n: v: "\"${n}=${lib.escape [ "\\" "\"" ] v}\""
+          ) s.environment;
         };
         Install.WantedBy = s.wantedBy;
       }

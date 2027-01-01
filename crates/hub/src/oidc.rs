@@ -156,6 +156,12 @@ impl OidcRuntime {
         );
         let doc: DiscoveryDoc = resp.json().await?;
         anyhow::ensure!(
+            doc.issuer.trim().trim_end_matches('/') == issuer.trim().trim_end_matches('/'),
+            "OIDC discovery issuer {:?} does not match configured issuer {:?}",
+            doc.issuer,
+            issuer
+        );
+        anyhow::ensure!(
             !doc.issuer.trim().is_empty()
                 && !doc.authorization_endpoint.trim().is_empty()
                 && !doc.token_endpoint.trim().is_empty()

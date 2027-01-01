@@ -97,13 +97,28 @@ fn valid_attr(a: &str) -> bool {
         })
 }
 
-/// The Nix expression for a nixpkgs shell. `Err`: a name that isn't an attribute.
+/// Reject flake/nixpkgs references that could inject Nix CLI flags (`--accept-flake-config`)
+/// or Nix string interpolation (`${...}`), quotes, backslashes, whitespace, or control chars.
+fn valid_flake_ref(r: &str) -> bool {
+    let r = r.trim();
+    !r.is_empty()
+        && !r.starts_with('-')
+        && !r.contains("${")
+        && !r
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'\\' | b'`' | b'$'))
+}
+
+/// The Nix expression for a nixpkgs shell. `Err`: a name that isn't an attribute or unsafe ref.
 fn packages_expr(packages: &[String], nixpkgs: Option<&str>) -> Result<String, String> {
     if let Some(bad) = packages.iter().find(|p| !valid_attr(p)) {
         return Err(format!("{bad:?} is not a nixpkgs attribute name"));
     }
-    let names: String = packages.iter().map(|p| format!("{p:?} ")).collect();
     let from = nixpkgs.unwrap_or("nixpkgs");
+    if !valid_flake_ref(from) {
+        return Err(format!("{from:?} is not a valid nixpkgs flake reference"));
+    }
+    let names: String = packages.iter().map(|p| format!("{p:?} ")).collect();
     Ok(format!(
         "let pkgs = import (builtins.getFlake {from:?}) {{}}; \
          in pkgs.mkShell {{ packages = map (n: pkgs.lib.getAttrFromPath (pkgs.lib.splitString \".\" n) pkgs) [ {names}]; }}"
@@ -422,8 +437,14 @@ fn nix_args(choice: &Choice, profile: &Path) -> Result<Vec<String>, Failure> {
     a.push(profile.display().to_string());
     match choice {
         Choice::Flake(r) => {
+            if !valid_flake_ref(r) {
+                return Err(Failure::Failed(format!(
+                    "{r:?} is not a valid flake reference"
+                )));
+            }
             // A worktree's `flake.lock` is the repo's: never create or update it.
-            a.extend(["--no-write-lock-file".into(), r.clone()]);
+            // `--` prevents flake refs from ever being parsed as Nix flags (e.g. `--accept-flake-config`).
+            a.extend(["--no-write-lock-file".into(), "--".into(), r.clone()]);
         }
         Choice::Packages { packages, nixpkgs } => {
             let expr = packages_expr(packages, nixpkgs.as_deref()).map_err(Failure::Failed)?;

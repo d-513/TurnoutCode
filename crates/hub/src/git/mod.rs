@@ -274,6 +274,10 @@ impl RepoStore {
             }
         }
         if let Some(url) = origin_url {
+            anyhow::ensure!(
+                !url.starts_with('-'),
+                "origin_url is not a valid Git address"
+            );
             // Local origins (plain path / `file://`) must be existing git repos: fail early
             // with a clear message instead of an opaque `git fetch` error.
             if let Some(local) = local_repo_path(url) {
@@ -284,10 +288,10 @@ impl RepoStore {
                 .await?
                 .is_some()
             {
-                self.git(project_id, &["remote", "set-url", "origin", url])
+                self.git(project_id, &["remote", "set-url", "--", "origin", url])
                     .await?;
             } else {
-                self.git(project_id, &["remote", "add", "origin", url])
+                self.git(project_id, &["remote", "add", "--", "origin", url])
                     .await?;
             }
             self.fetch_origin(project_id).await?;
@@ -657,9 +661,19 @@ impl RepoStore {
         ancestor: &str,
         descendant: &str,
     ) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            !ancestor.starts_with('-') && !descendant.starts_with('-'),
+            "invalid commit reference"
+        );
         let st = self
             .base_cmd(project_id)
-            .args(["merge-base", "--is-ancestor", ancestor, descendant])
+            .args([
+                "merge-base",
+                "--is-ancestor",
+                "--end-of-options",
+                ancestor,
+                descendant,
+            ])
             .status()
             .await?;
         Ok(st.success())

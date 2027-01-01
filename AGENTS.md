@@ -116,16 +116,16 @@ Always through `just` (`just` or `just help`).
 | `just icons` | every icon file from `brand/mark.svg` |
 | `just nix-build` / `container` / `container-node` | Nix packages + `nix flake check` / Hub image `localhost/turnout-hub` / Node image `localhost/turnout-node` |
 
-* **Packaging** ([`docs/Install.md`](docs/Install.md)): no releases, everything builds from the checkout. `flake.nix` exports packages
-  `turnout-hub` (bundles the web UI, sets `TURNOUT_WEB_DIST`, `git`/`gzip`/`ssh` on PATH), `turnoutd`, `turnout`, `turnout-desktop`,
+* **Packaging** ([`docs/Install.md`](docs/Install.md)): rolling builds from `main` (GitHub Releases, GHCR containers, and Nix flake). `flake.nix` exports packages
+  `turnout-hub` (bundles the web UI, sets `TURNOUT_WEB_DIST`, `git`/`gzip`/`ssh` on PATH), `turnoutd`, `turnout` (all 3 on Linux and macOS), `turnout-desktop` (Linux only),
   `turnout-language-servers` (`nix/packages.nix`; the default set, which `turnoutd` and the app ship as `TURNOUT_LSP_PATH`; `.servers` is the list,
-  `.env` makes one from another; the dev shell has the same list), `nixosModules.{hub,desktop}` and `homeManagerModules.desktop` (`nix/*-module.nix`; the daemon's user service and
+  `.env` makes one from another; the dev shell has the same list), `nixosModules.{hub,node,desktop}` (`nix/node-module.nix` = headless `services.turnoutd` without desktop deps) and `homeManagerModules.desktop` (`nix/*-module.nix`; the daemon's user service and
   its options are shared in `nix/daemon-options.nix`), and `checks.<system>.hub-service` (VM test, needs KVM). **A new `TURNOUT_*` variable
   or daemon/hub setting worth setting at install goes into those option sets too.** Nix and the Containerfile build sqlx's macros against a
   database made from `migrations/hub/*.sql`, so `.sqlx/` is not needed. A changed `apps/web/pnpm-lock.yaml` needs the `pnpmDeps` hash in
   `nix/packages.nix` updated (build once, copy the hash from the error). Flakes only see tracked files: `git add -N` new ones first.
-  `Containerfile` = multi-stage Hub (`--target hub`, default) and Node (`--target node`) images (non-root uid 10001, tini, `/var/lib/turnout`); `compose.yaml` runs Hub (+ optional Node with socket passthrough).
-  CI: `.github/workflows/container.yml` builds both `turnout-hub` and `turnout-node` with podman (amd64 + arm64), smoke-tests both, and pushes `ghcr.io/<owner>/{turnout-hub,turnout-node}` from `main`.
+  `Containerfile` = multi-stage Hub (`--target hub`, default) and Node (`--target node`, with socket healthcheck) images (non-root uid 10001, tini, `/var/lib/turnout`); `compose.yaml` runs Hub (+ optional Node with socket passthrough).
+  CI (all actions SHA-pinned): `.github/workflows/container.yml` builds and smoke-tests `turnout-hub`, `turnout-node`, and `turnout-sandbox` (`sandboxes/Containerfile`) with podman (amd64 + arm64), and pushes `ghcr.io/<owner>/{turnout-hub,turnout-node,turnout-sandbox}` from `main`; `.github/workflows/nix.yml` evaluates flake packages/modules; `.github/workflows/pages.yml` builds and deploys `site/` (Astro static site supporting `SITE_BASE` / `SITE_URL`) to GitHub Pages.
   **Rolling releases & macOS Homebrew Cask:** `.github/workflows/release.yml` publishes one unified rolling GitHub Release (`rolling-<version>`, keeping last 10) from `main` with macOS Apple Silicon `Turnout Code.app` + `.dmg` (bundling `turnout` CLI+TUI exposed via Cask `binary` stanza, `packaging/macos/bundle.sh`, `otool -L` Apple-only check, optional Developer ID signing + notarization), standalone `turnout-darwin-arm64` binary, Linux `amd64`/`arm64` standalone `turnoutd` + `turnout` CLI+TUI + `turnout-hub` tarballs, `SHA256SUMS.txt`, and updates `Casks/turnout-code.rb` (`packaging/macos/render-cask.sh`) in `HOMEBREW_TAP_REPO` when `HOMEBREW_TAP_TOKEN` is set. `nixosModules.desktop` and `homeManagerModules.desktop` also install `turnout` by default (`cli = true`). `crates/desktop/src/shell_env.rs` hydrates macOS GUI `PATH` from the login shell at startup.
 * Smoke test: `just dev-hub`, then `curl localhost:7878/api/v1/health` or `just cli status`.
 * Dev state lives in `.dev/` (gitignored): `hub/{hub.db,hub.key,hub.endpoint,hub.addrs,repos/,vault/}`, `daemon/` (`TURNOUT_HOME`), `code/` (`TURNOUT_CODE_ROOT`).

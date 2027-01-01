@@ -37,6 +37,9 @@ pub async fn snapshot_worktree(
     cfg: &RepoConfig,
 ) -> Result<Snapshot> {
     let dirty = walker::dirty_tree(worktree).await?;
+    let root = tokio::fs::canonicalize(worktree)
+        .await
+        .unwrap_or_else(|_| worktree.to_path_buf());
 
     let mut files = BTreeMap::new();
     let mut modes = BTreeMap::new();
@@ -54,7 +57,7 @@ pub async fn snapshot_worktree(
                 )
             }
             Ok(m) => (
-                put_if_file(store, &path).await?,
+                put_if_file(store, &root, &path).await?,
                 executable(&m).then_some(FileMode::Executable),
             ),
             Err(_) => continue, // gone again
@@ -71,7 +74,7 @@ pub async fn snapshot_worktree(
         if files.contains_key(&rel) || dirty.deleted.contains(&rel) {
             continue;
         }
-        if let Some(h) = put_if_file(store, &worktree.join(&rel)).await? {
+        if let Some(h) = put_if_file(store, &root, &worktree.join(&rel)).await? {
             env_files.insert(rel, h);
         }
     }
@@ -100,15 +103,21 @@ fn executable(m: &std::fs::Metadata) -> bool {
     };
 }
 
-/// Store `path` if it is (or links to) a regular file; `None` if it vanished / is not a file.
-async fn put_if_file(store: &BlobStore, path: &Path) -> Result<Option<BlobHash>> {
-    match tokio::fs::metadata(path).await {
-        Ok(m) if m.is_file() => {}
+/// Store `path` ONLY if it is a regular file (never following symlinks) and resolves inside `root`.
+async fn put_if_file(store: &BlobStore, root: &Path, path: &Path) -> Result<Option<BlobHash>> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(m) if m.file_type().is_file() => {}
         Ok(_) => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             tracing::debug!(path = %path.display(), "skipping vanished/dangling path");
             return Ok(None);
         }
+        Err(e) => return Err(e.into()),
+    }
+    match tokio::fs::canonicalize(path).await {
+        Ok(canon) if canon.starts_with(root) => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     }
     match store.put_file(path).await {
@@ -130,11 +139,11 @@ pub async fn env_candidates(worktree: &Path, cfg: &RepoConfig) -> Result<BTreeSe
         if is_glob(p) {
             globs.push(p);
         } else if crate::hydrate::validate_rel_path(p).is_ok()
-            && tokio::fs::metadata(worktree.join(p))
+            && tokio::fs::symlink_metadata(worktree.join(p))
                 .await
-                .is_ok_and(|m| m.is_file())
+                .is_ok_and(|m| m.file_type().is_file())
         {
-            // Literal paths are honoured even inside wholly-ignored directories.
+            // Literal paths are honoured even inside wholly-ignored directories (regular files only).
             out.insert(p.to_owned());
         }
     }
@@ -162,42 +171,51 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
 }
 
 fn glob_inner(p: &[u8], s: &[u8]) -> bool {
-    match p.first() {
-        None => s.is_empty(),
-        Some(b'*') if p.get(1) == Some(&b'*') => {
-            let mut rest = &p[2..];
-            if rest.first() == Some(&b'/') {
-                // `**/x` also matches `x` at the root.
-                rest = &rest[1..];
+    // Memoized DP prevents exponential backtracking on crafted patterns like `*a*a*a*b`.
+    let cols = s.len() + 1;
+    let mut memo = vec![0u8; (p.len() + 1) * cols];
+    fn rec(p: &[u8], s: &[u8], pi: usize, si: usize, cols: usize, memo: &mut [u8]) -> bool {
+        let idx = pi * cols + si;
+        if memo[idx] != 0 {
+            return memo[idx] == 2;
+        }
+        let res = match p.get(pi) {
+            None => si == s.len(),
+            Some(b'*') if p.get(pi + 1) == Some(&b'*') => {
+                let next_pi = if p.get(pi + 2) == Some(&b'/') {
+                    pi + 3
+                } else {
+                    pi + 2
+                };
+                rec(p, s, next_pi, si, cols, memo)
+                    || (si < s.len() && rec(p, s, pi, si + 1, cols, memo))
             }
-            (0..=s.len()).any(|i| glob_inner(rest, &s[i..]))
-        }
-        Some(b'*') => {
-            let rest = &p[1..];
-            for i in 0..=s.len() {
-                if glob_inner(rest, &s[i..]) {
-                    return true;
-                }
-                if i < s.len() && s[i] == b'/' {
-                    break;
+            Some(b'*') => {
+                rec(p, s, pi + 1, si, cols, memo)
+                    || (si < s.len() && s[si] != b'/' && rec(p, s, pi, si + 1, cols, memo))
+            }
+            Some(b'?') => si < s.len() && s[si] != b'/' && rec(p, s, pi + 1, si + 1, cols, memo),
+            Some(b'[') => {
+                let rest = &p[pi + 1..];
+                if let Some(rel_end) = rest.iter().position(|c| *c == b']') {
+                    let class = &rest[..rel_end];
+                    let (neg, class) = match class.first() {
+                        Some(b'!' | b'^') => (true, &class[1..]),
+                        _ => (false, class),
+                    };
+                    si < s.len()
+                        && (class.contains(&s[si]) != neg)
+                        && rec(p, s, pi + 1 + rel_end + 1, si + 1, cols, memo)
+                } else {
+                    si < s.len() && s[si] == b'[' && rec(p, s, pi + 1, si + 1, cols, memo)
                 }
             }
-            false
-        }
-        Some(b'?') => !s.is_empty() && s[0] != b'/' && glob_inner(&p[1..], &s[1..]),
-        Some(b'[') => {
-            let Some(end) = p.iter().position(|c| *c == b']') else {
-                return !s.is_empty() && s[0] == b'[' && glob_inner(&p[1..], &s[1..]);
-            };
-            let class = &p[1..end];
-            let (neg, class) = match class.first() {
-                Some(b'!' | b'^') => (true, &class[1..]),
-                _ => (false, class),
-            };
-            !s.is_empty() && (class.contains(&s[0]) != neg) && glob_inner(&p[end + 1..], &s[1..])
-        }
-        Some(c) => !s.is_empty() && s[0] == *c && glob_inner(&p[1..], &s[1..]),
+            Some(&c) => si < s.len() && s[si] == c && rec(p, s, pi + 1, si + 1, cols, memo),
+        };
+        memo[idx] = if res { 2 } else { 1 };
+        res
     }
+    rec(p, s, 0, 0, cols, &mut memo)
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 ---
 import DocsLayout from "../../layouts/DocsLayout.astro";
+import { href } from "../../lib/url";
 
 const toc = [
   { id: "model", label: "Core model" },
@@ -33,7 +34,7 @@ const toc = [
         <tr>
           <td><strong>Hub</strong></td>
           <td><code>turnout-hub</code></td>
-          <td>SQLite state, bare Git mirrors, BLAKE3 dirty-file vault, branch-lease scheduler, HTTP/WS API, previews, connected sandbox APIs, and web UI.</td>
+          <td>SQLite state, bare Git mirrors, BLAKE3 dirty-file vault, branch-lease scheduler, HTTP/WS API, Streamable HTTP MCP server (<code>/mcp</code>), previews, connected sandbox APIs, and web UI.</td>
         </tr>
         <tr>
           <td><strong>Node</strong></td>
@@ -46,9 +47,9 @@ const toc = [
           <td>Tauri v2 app bundling the web UI and embedding <code>turnoutd</code> via Smart Attach. Works offline against local folders and <code>local_cache.db</code>.</td>
         </tr>
         <tr>
-          <td><strong>Web / PWA &amp; CLI</strong></td>
+          <td><strong>Web / PWA, CLI &amp; TUI</strong></td>
           <td><code>/</code> · <code>turnout</code></td>
-          <td>Served by the Hub at <code>/</code> (installable mobile PWA). The CLI manages status, ports, TCP forwards, artifacts, and Code Graph queries.</td>
+          <td>Served by the Hub at <code>/</code> (installable mobile PWA). The <code>turnout</code> binary runs an interactive TUI (<code>turnout</code> / <code>turnout tui</code>) plus CLI commands for status, ports, TCP forwards, artifacts, and Code Graph queries.</td>
         </tr>
       </tbody>
     </table>
@@ -64,7 +65,7 @@ Browser / CLI ──────┘    /api/v1         (axum, SQLite,      └�
     <li><strong>One node per branch at a time.</strong> Multiple chats on the same node share the branch worktree; moving a branch to another node flushes Git + CAS, transfers the lease, and hydrates the target.</li>
     <li><strong>Two-layer sync.</strong> Commits push to the Hub's bare Git mirror (<code>turnout</code> remote); dirty/untracked files sync as BLAKE3 manifests. <code>origin</code> is never mutated until you push.</li>
     <li><strong>Multi-user isolation.</strong> Strict per-user scoping across projects, nodes, sandboxes, credentials, previews, and WebSocket events. No cross-user sharing in V1.</li>
-    <li><strong>No versioned releases.</strong> Hub, daemon, desktop, and web UI are always updated together from <code>main</code> (via Nix flake or the CI container image).</li>
+    <li><strong>Rolling releases from <code>main</code>.</strong> CI publishes versioned rolling GitHub Releases (<code>rolling-&lt;version&gt;</code>) with a macOS Apple Silicon DMG + Homebrew Cask (<code>d-513/tap/turnout-code</code>), standalone Linux <code>amd64</code>/<code>arm64</code> binaries and Hub tarballs, multi-arch GHCR containers (<code>ghcr.io/d-513/turnout-&#123;hub,node&#125;</code>), and the NixOS/home-manager flake. Hub, nodes, desktop, and CLI are upgraded together.</li>
   </ul>
 
   <h2 id="hierarchy">UI hierarchy</h2>
@@ -78,8 +79,8 @@ Browser / CLI ──────┘    /api/v1         (axum, SQLite,      └�
 
   <h2 id="next-steps">Where to go next</h2>
   <ul>
-    <li><a href="/docs/deployment">Deployment</a> — install the Hub (NixOS or container), configure TLS/OIDC, and join nodes.</li>
-    <li><a href="/docs/capabilities">Capabilities</a> — agents, sandboxes, sync, browser/desktop tools, LSPs, Code Graph, and security boundaries.</li>
-    <li><a href="/docs/configuration">Configuration</a> — precedence rules, default XDG paths, <code>.turnout.toml</code>, and key options.</li>
+    <li><a href={href("/docs/deployment")}>Deployment</a> — install the Hub (NixOS, container, or tarball), configure TLS/OIDC, install macOS/Linux clients, and join nodes.</li>
+    <li><a href={href("/docs/capabilities")}>Capabilities</a> — agents, sandboxes, sync, browser/desktop CUA, Hub MCP (<code>/mcp</code>), LSPs, Code Graph, TUI, and security boundaries.</li>
+    <li><a href={href("/docs/configuration")}>Configuration</a> — precedence rules, default XDG paths, <code>.turnout.toml</code>, and key options.</li>
   </ul>
 </DocsLayout>

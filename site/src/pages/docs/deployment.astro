@@ -1,31 +1,35 @@
 ---
 import DocsLayout from "../../layouts/DocsLayout.astro";
+import { href } from "../../lib/url";
 
 const toc = [
   { id: "hub", label: "1. Deploy the Hub" },
   { id: "secrets", label: "Required secrets" },
-  { id: "reverse-proxy", label: "TLS, previews & UDP" },
+  { id: "reverse-proxy", label: "TLS, reverse proxy & UDP" },
   { id: "oidc", label: "Multi-user & OIDC" },
-  { id: "join", label: "2. Join computers" },
-  { id: "desktop", label: "3. Desktop & NixOS node" },
-  { id: "sandboxes", label: "4. Sandbox guest binary" },
+  { id: "clients", label: "2. Install clients (macOS & Linux)" },
+  { id: "join", label: "3. Join computers" },
+  { id: "desktop", label: "4. NixOS & route nodes" },
+  { id: "sandboxes", label: "5. Sandbox guest binary" },
+  { id: "day-one", label: "6. Day-1 walkthrough" },
+  { id: "ops", label: "Upgrades, backups & troubleshooting" },
 ];
 ---
 
 <DocsLayout
   title="Deployment"
-  description="Concise deployment guide for Turnout Hub (NixOS, Podman/Docker), TLS previews, OIDC, and joining Linux/macOS nodes."
+  description="Complete deployment guide for Turnout Hub (NixOS, containers, Linux tarballs), Caddy/Nginx TLS previews, OIDC, macOS Homebrew Cask, Linux binaries, NixOS node modules, and Day-1 operations."
   toc={toc}
 >
   <h1>Deployment</h1>
   <p class="doc-lead">
-    Run one <strong>Hub</strong> on a server, expose HTTPS + UDP for direct node links, then join any Linux or macOS machine with <code>turnoutd join</code>.
+    Run one <strong>Hub</strong> on a server, put HTTPS + UDP in front of it, install clients via Homebrew, Nix, or GitHub Releases, and join any Linux or macOS machine with <code>turnoutd join</code>.
   </p>
 
   <h2 id="hub">1. Deploy the Hub</h2>
 
   <h3>NixOS module</h3>
-  <pre><code># flake.nix: inputs.turnout.url = "github:&lt;owner&gt;/TurnoutCode";
+  <pre><code># flake.nix: inputs.turnout.url = "github:d-513/TurnoutCode";
 imports = [ inputs.turnout.nixosModules.hub ];
 
 services.turnout-hub = &#123;
@@ -43,16 +47,27 @@ services.turnout-hub = &#123;
   </p>
 
   <h3>Container (Podman or Docker)</h3>
-  <pre><code># Build locally (`just container`) or pull ghcr.io/&lt;owner&gt;/turnout-hub:latest (amd64 + arm64)
+  <pre><code># Pull multi-arch GHCR image (amd64 + arm64), or build locally with `just container`
 podman run -d --name turnout-hub --env-file hub.env \
   -p 127.0.0.1:7878:7878 -p 7879:7879/udp \
   -v turnout-data:/var/lib/turnout \
-  localhost/turnout-hub:latest
+  ghcr.io/d-513/turnout-hub:latest
 
 curl http://127.0.0.1:7878/api/v1/health</code></pre>
   <p>
-    Or copy <code>hub.env.example</code> (<code>cp hub.env.example hub.env &amp;&amp; chmod 600 hub.env</code>) and run <code>podman-compose up -d</code> with <code>compose.yaml</code> (run <code>podman login ghcr.io</code> first while the GHCR package is private). The image runs as uid <code>10001</code> under <code>tini</code>, reads optional <code>/etc/turnout/hub.toml</code>, and stores state in <code>/var/lib/turnout</code> (use <code>:U</code> on rootless bind mounts).
+    Or copy <code>hub.env.example</code> (<code>cp hub.env.example hub.env &amp;&amp; chmod 600 hub.env</code>) and run <code>podman-compose up -d</code> with <code>compose.yaml</code>. The image runs as uid <code>10001</code> under <code>tini</code>, reads optional <code>/etc/turnout/hub.toml</code>, and stores state in <code>/var/lib/turnout</code> (use <code>:U</code> on rootless bind mounts).
   </p>
+
+  <h3>Standalone Linux Hub tarball</h3>
+  <p>
+    Every rolling GitHub Release attaches <code>turnout-hub-linux-amd64.tar.gz</code> and <code>turnout-hub-linux-arm64.tar.gz</code> containing <code>turnout-hub</code>, a matching sibling <code>turnoutd</code> (for sandbox guests), and the built <code>web/</code> UI:
+  </p>
+  <pre><code># Download latest release tarball + SHA256SUMS.txt from github.com/d-513/TurnoutCode/releases
+tar -xzf turnout-hub-linux-amd64.tar.gz -C /opt
+export TURNOUT_WEB_DIST=/opt/turnout-hub-linux-amd64/web
+export TURNOUT_HUB_DATA_DIR=/var/lib/turnout
+set -a &amp;&amp; source /etc/turnout/hub.env &amp;&amp; set +a
+/opt/turnout-hub-linux-amd64/turnout-hub --hub-iroh-port 7879</code></pre>
 
   <h2 id="secrets">Required secrets (<code>hub.env</code>)</h2>
   <pre><code>TURNOUT_ADMIN_PASSWORD=&lt;strong-password&gt;
@@ -64,7 +79,7 @@ TURNOUT_SECRET_KEY=&lt;openssl rand -hex 32&gt; # seals all stored credentials &
     <strong>Keep <code>TURNOUT_SECRET_KEY</code> with your backups.</strong> It encrypts every stored credential, SSH key, and sandbox backend secret. The Hub refuses to start with an all-zero placeholder key unless <code>TURNOUT_ALLOW_INSECURE_KEY=1</code> is set for local dev.
   </div>
 
-  <h2 id="reverse-proxy">TLS, previews &amp; UDP</h2>
+  <h2 id="reverse-proxy">TLS, reverse proxy, previews &amp; UDP</h2>
   <div class="doc-table-wrap">
     <table>
       <thead>
@@ -80,7 +95,7 @@ TURNOUT_SECRET_KEY=&lt;openssl rand -hex 32&gt; # seals all stored credentials &
         </tr>
         <tr>
           <td><strong>Wildcard previews</strong></td>
-          <td>Point <code>*.turnout.example.com</code> (wildcard DNS + TLS) to the Hub and set <code>TURNOUT_PREVIEW_DOMAIN=turnout.example.com</code>. Sharing the Hub's parent domain lets the HttpOnly <code>turnout_session</code> cookie authenticate previews automatically; the Hub strips that cookie before forwarding upstream.</td>
+          <td>Point <code>*.turnout.example.com</code> (or a dedicated wildcard domain like <code>*.preview.example.com</code>) to the Hub and set <code>TURNOUT_PREVIEW_DOMAIN</code>. Previews always require Hub auth; the Hub strips <code>turnout_session</code> before forwarding upstream.</td>
         </tr>
         <tr>
           <td><strong>Direct iroh (UDP 7879)</strong></td>
@@ -98,9 +113,54 @@ TURNOUT_SECRET_KEY=&lt;openssl rand -hex 32&gt; # seals all stored credentials &
     </table>
   </div>
 
+  <h3>Caddy</h3>
+  <pre><code># Requires a DNS-01 provider plugin for automatic wildcard certs (e.g. Cloudflare, Route53)
+turnout.example.com, *.turnout.example.com &#123;
+    tls &#123;
+        dns cloudflare &#123;env.CF_API_TOKEN&#125;
+    &#125;
+    reverse_proxy 127.0.0.1:7878 &#123;
+        header_up Host &#123;host&#125;
+        header_up X-Forwarded-Proto &#123;scheme&#125;
+        flush_interval -1
+    &#125;
+&#125;</code></pre>
+
+  <h3>Nginx</h3>
+  <pre><code>map $http_upgrade $connection_upgrade &#123;
+    default upgrade;
+    ""      close;
+&#125;
+
+server &#123;
+    listen 443 ssl http2;
+    server_name turnout.example.com *.turnout.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/turnout.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/turnout.example.com/privkey.pem;
+
+    client_max_body_size 64m;
+
+    location / &#123;
+        proxy_pass http://127.0.0.1:7878;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    &#125;
+&#125;</code></pre>
+
+  <div class="note">
+    <strong>Preview cookie &amp; origin boundary:</strong> When <code>preview_domain</code> matches the Hub's parent domain (<code>turnout.example.com</code>), your browser sends the <code>HttpOnly; Secure</code> <code>turnout_session</code> cookie to <code>&lt;port&gt;-&lt;branch&gt;.&lt;project&gt;.turnout.example.com</code> so previews authenticate automatically, and the Hub strips that cookie before proxying upstream. If you run untrusted third-party web apps inside sandboxes and want strict browser origin/cookie isolation from the Hub, point previews at a separate domain (e.g. <code>preview.example.com</code>).
+  </div>
+
   <h2 id="oidc">Multi-user &amp; OIDC</h2>
   <p>
-    Users are isolated from each other. Create accounts as admin in Settings → Users, or enable OIDC Authorization Code + PKCE (requires verified emails). Register callback URI <code>https://&lt;hub-host&gt;/api/v1/auth/oidc/callback</code> in your IdP (override with <code>TURNOUT_OIDC_REDIRECT_URL</code> if needed):
+    Users are isolated from each other. Create accounts as admin in <strong>Settings → Users</strong>, or enable OIDC Authorization Code + PKCE (requires verified emails). Register callback URI <code>https://&lt;hub-host&gt;/api/v1/auth/oidc/callback</code> in your IdP (override with <code>TURNOUT_OIDC_REDIRECT_URL</code> if needed):
   </p>
   <pre><code>TURNOUT_OIDC_ISSUER=https://idp.example.com
 TURNOUT_OIDC_CLIENT_ID=turnout
@@ -109,9 +169,47 @@ TURNOUT_OIDC_ADMIN_EMAILS=you@example.com # or TURNOUT_OIDC_ADMIN_GROUPS=admins
 TURNOUT_OIDC_ALLOWED_DOMAINS=example.com  # optional allowlist (emails/domains/groups)
 # TURNOUT_DISABLE_PASSWORD_LOGIN=on       # refused if OIDC is not configured</code></pre>
 
-  <h2 id="join">2. Join computers (<code>turnoutd join</code>)</h2>
+  <h2 id="clients">2. Install clients (macOS &amp; Linux)</h2>
   <p>
-    On any Linux or macOS computer with <code>turnoutd</code> on <code>PATH</code> (or via <code>nix run github:&lt;owner&gt;/TurnoutCode#turnoutd -- join …</code>):
+    Unified rolling releases from <code>main</code> publish on <a href="https://github.com/d-513/TurnoutCode/releases">GitHub Releases</a> with verified <code>SHA256SUMS.txt</code> checksums.
+  </p>
+
+  <h3>macOS (Apple Silicon / arm64)</h3>
+  <p>
+    <strong>Homebrew Cask</strong> installs <code>/Applications/Turnout Code.app</code> (bundling the desktop app, <code>turnoutd</code>, and <code>turnout</code> from the same commit) and links <code>turnout</code> (CLI + interactive TUI) and <code>turnoutd</code> onto <code>PATH</code> with zero formula dependencies:
+  </p>
+  <pre><code>brew tap d-513/tap
+brew install --cask turnout-code
+
+# Upgrades cleanly with plain Homebrew
+brew upgrade</code></pre>
+  <p>With declarative <strong>nix-darwin</strong>:</p>
+  <pre><code>homebrew.taps = [ "d-513/tap" ];
+homebrew.casks = [ "d-513/tap/turnout-code" ];</code></pre>
+  <p>
+    You can also download <code>TurnoutCode-&lt;version&gt;-arm64.dmg</code> directly from GitHub Releases, or grab the standalone <code>turnout-darwin-arm64</code> binary for headless/SSH machines that only need the CLI &amp; TUI.
+  </p>
+
+  <h3>Standalone Linux binaries (amd64 &amp; arm64)</h3>
+  <p>
+    Every GitHub Release includes standalone static/generic Linux assets:
+  </p>
+  <ul>
+    <li><code>turnoutd-linux-amd64</code> / <code>turnoutd-linux-arm64</code> — node daemon (also works directly as the generic Linux guest binary in <code>TURNOUT_GUEST_DAEMON_DIR</code> on NixOS Hubs).</li>
+    <li><code>turnout-linux-amd64</code> / <code>turnout-linux-arm64</code> — CLI and interactive TUI (<code>turnout</code> / <code>turnout tui</code>).</li>
+    <li><code>turnout-hub-linux-amd64.tar.gz</code> / <code>turnout-hub-linux-arm64.tar.gz</code> — Hub + sibling <code>turnoutd</code> + bundled web UI.</li>
+  </ul>
+  <pre><code># Example: install turnoutd + turnout CLI/TUI on an Ubuntu/Debian/Fedora server (amd64)
+curl -fsSLO https://github.com/d-513/TurnoutCode/releases/latest/download/turnoutd-linux-amd64
+curl -fsSLO https://github.com/d-513/TurnoutCode/releases/latest/download/turnout-linux-amd64
+curl -fsSLO https://github.com/d-513/TurnoutCode/releases/latest/download/SHA256SUMS.txt
+sha256sum --ignore-missing -c SHA256SUMS.txt
+install -m 0755 turnoutd-linux-amd64 ~/.local/bin/turnoutd
+install -m 0755 turnout-linux-amd64  ~/.local/bin/turnout</code></pre>
+
+  <h2 id="join">3. Join computers (<code>turnoutd join</code>)</h2>
+  <p>
+    On any Linux or macOS computer with <code>turnoutd</code> on <code>PATH</code> (or via <code>nix run github:d-513/TurnoutCode#turnoutd -- join …</code>):
   </p>
   <pre><code># Copy the one-time token from Hub → Nodes → Add computer
 turnoutd join https://turnout.example.com --join-token &lt;token&gt;
@@ -123,13 +221,32 @@ turnoutd leave --forget   # also delete node.key and local_cache.db</code></pre>
     <li><strong>No token stored.</strong> <code>join</code> exchanges the one-time token (or <code>--api-token</code>) for a Hub-recognized <code>node.key</code> in <code>~/.local/state/turnout/</code>, writes <code>hub_url</code> to <code>~/.config/turnout/node.toml</code>, and discards the token.</li>
     <li><strong>Background service.</strong> Registers a systemd user unit (<code>~/.config/systemd/user/turnoutd.service</code>) on Linux or a LaunchAgent (<code>~/Library/LaunchAgents/dev.turnout.node.plist</code>) on macOS, capturing your shell's <code>PATH</code> so agent CLIs are found. Re-run <code>turnoutd join</code> after installing a new CLI.</li>
     <li><strong>Logs &amp; headless servers:</strong> inspect logs with <code>journalctl --user -u turnoutd -f</code> (Linux) or <code>~/.local/state/turnout/turnoutd.log</code> (macOS). On headless Linux boxes, run <code>loginctl enable-linger $USER</code> so the user unit stays up after logout.</li>
-    <li><strong>Role flags:</strong> pass <code>--run-chats off</code> (sandbox host only) or <code>--host-sandboxes off</code> (runner only); pass <code>--no-service</code> to skip service registration.</li>
+    <li><strong>Role flags:</strong> pass <code>--run-chats off</code> (sandbox host / route only) or <code>--host-sandboxes off</code> (runner only); pass <code>--no-service</code> to skip service registration.</li>
   </ul>
 
-  <h2 id="desktop">3. Desktop app &amp; NixOS/home-manager nodes</h2>
+  <h2 id="desktop">4. NixOS modules &amp; containerized route nodes</h2>
+
+  <h3>Headless NixOS node (<code>nixosModules.node</code>)</h3>
+  <p>
+    For Linux servers, build boxes, or Incus/Podman hosts that don't need the desktop GUI, import <code>inputs.turnout.nixosModules.node</code> to run <code>turnoutd</code> as a managed system service (<code>services.turnoutd</code>):
+  </p>
+  <pre><code># flake.nix: inputs.turnout.url = "github:d-513/TurnoutCode";
+imports = [ inputs.turnout.nixosModules.node ];
+
+services.turnoutd = &#123;
+  enable = true;
+  hubUrl = "https://turnout.example.com";
+  nodeName = "build-box";
+  runChats = true;
+  hostSandboxes = true;
+  extraPackages = [ pkgs.claude-code pkgs.nodejs ];
+  environmentFile = "/run/secrets/turnout-node.env"; # TURNOUT_API_TOKEN for first join
+&#125;;</code></pre>
+
+  <h3>NixOS desktop &amp; home-manager (<code>nixosModules.desktop</code>)</h3>
   <pre><code># NixOS (`nixosModules.desktop`) or home-manager (`homeManagerModules.desktop`)
 programs.turnout-desktop = &#123;
-  enable = true;                     # Tauri app + `turnout` CLI
+  enable = true;                     # Tauri app + `turnout` CLI &amp; TUI
   daemon = &#123;
     enable = true;                   # managed systemd user unit
     hubUrl = "https://turnout.example.com";
@@ -140,12 +257,87 @@ programs.turnout-desktop = &#123;
   &#125;;
 &#125;;</code></pre>
   <p>
-    <code>turnoutd join</code> never overwrites a NixOS/home-manager managed unit—it saves settings to <code>node.toml</code> and asks you to restart the service. Set <code>allowUiConfigEdit = false</code> on the Hub or daemon module to keep configuration strictly declarative from Nix. Standalone, the desktop app defaults to <strong>Smart Attach</strong> (<code>desktop_node=auto</code>), attaching to a running <code>turnoutd</code> over <code>daemon.sock</code> or embedding one; when <code>daemon.enable</code> and <code>daemon.autostart</code> are on, the NixOS/home-manager module sets <code>TURNOUT_DESKTOP_NODE=external</code> (env strictly beats <code>desktop.json</code>) so the app never races the systemd unit.
+    <code>turnoutd join</code> never overwrites a NixOS/home-manager managed unit—it saves settings to <code>node.toml</code> and asks you to restart the service. Set <code>allowUiConfigEdit = false</code> on the Hub or daemon module to keep configuration strictly declarative from Nix. Standalone, the desktop app defaults to <strong>Smart Attach</strong> (<code>desktop_node=auto</code>), attaching to a running <code>turnoutd</code> over <code>daemon.sock</code> or embedding one; when <code>daemon.enable</code> and <code>daemon.autostart</code> are on, the NixOS/home-manager module sets <code>TURNOUT_DESKTOP_NODE=external</code> so the app never races the systemd unit.
   </p>
 
-  <h2 id="sandboxes">4. Sandbox guest binary &amp; images</h2>
+  <h3>Containerized route node (<code>turnout-node</code>)</h3>
+  <p>
+    Plug a remote Podman, Docker, or Incus host into your Hub as a pure route node (forwarding its socket over outbound iroh QUIC via <code>StreamHeader::Forward</code>, with zero inbound firewall ports). Prefer a <strong>rootless Podman</strong> socket or a scoped <strong>Incus</strong> Unix socket:
+  </p>
+  <pre><code># Recommended: rootless Podman socket (or mount /var/lib/incus/unix.socket for Incus)
+podman run -d --name turnout-node --restart unless-stopped \
+  -e TURNOUT_HUB_URL=https://turnout.example.com \
+  -e TURNOUT_JOIN_TOKEN=&lt;token&gt; \
+  -v turnout-node-data:/var/lib/turnout \
+  -v "$XDG_RUNTIME_DIR/podman/podman.sock:/run/podman/podman.sock" \
+  ghcr.io/d-513/turnout-node:latest run --run-chats off --host-sandboxes off</code></pre>
+
+  <div class="note note-warn">
+    <strong>Avoid rootful <code>/var/run/docker.sock</code> unless you understand the blast radius.</strong> Access to a rootful Docker daemon socket is equivalent to root on the host machine. Prefer rootless Podman (<code>$XDG_RUNTIME_DIR/podman/podman.sock</code>) or Incus (with a dedicated project) whenever possible, and keep direct sandbox sockets restricted to trusted admin hosts.
+  </div>
+
+  <h2 id="sandboxes">5. Sandbox guest binary &amp; images</h2>
   <ul>
-    <li><strong>Guest binary:</strong> Sandboxes download <code>turnoutd</code> from <code>GET /api/v1/guest/turnoutd?arch=</code>. Container Hub images already ship a generic Linux binary; a <strong>NixOS</strong> Hub ships a Nix-linked binary, so non-Nix sandboxes (e.g. Fedora/Debian) need <code>TURNOUT_GUEST_DAEMON_DIR</code> pointed at a folder containing <code>&lt;arch&gt;/turnoutd</code> or <code>turnoutd-&lt;arch&gt;</code>.</li>
-    <li><strong>Pre-baked sandbox image:</strong> Build the optional Fedora 45 dev image (<code>just sandbox-image</code>) if you want common dev tools or a baked <code>turnoutd</code> pre-installed.</li>
+    <li><strong>Guest binary:</strong> Sandboxes fetch <code>turnoutd</code> from <code>GET /api/v1/guest/turnoutd?arch=</code> when no baked binary is found. Container Hub images and Linux Hub tarballs already ship a generic Linux binary; a <strong>NixOS</strong> Hub ships a Nix-linked binary, so non-Nix sandboxes (e.g. Fedora/Debian) need <code>TURNOUT_GUEST_DAEMON_DIR</code> pointed at a folder containing the standalone release binary as <code>&lt;arch&gt;/turnoutd</code> or <code>turnoutd-&lt;arch&gt;</code> (where <code>&lt;arch&gt;</code> is <code>x86_64</code> or <code>aarch64</code>).</li>
+    <li><strong>Pre-baked sandbox image:</strong> Use <code>ghcr.io/d-513/turnout-sandbox</code> or build your own Fedora 45 dev image (<code>just sandbox-image</code>) to pre-install dev toolchains or bake <code>turnoutd</code> directly (see <a href={href("/docs/capabilities#sandboxes")}>baked daemon detection</a>).</li>
   </ul>
+
+  <h2 id="day-one">6. First-run Day-1 walkthrough</h2>
+  <ol>
+    <li><strong>Sign in to the Hub:</strong> Open <code>https://turnout.example.com</code> (or launch <code>Turnout Code.app</code> and point it at your Hub URL). Sign in with your bootstrap admin credentials (<code>TURNOUT_ADMIN_USER</code> / <code>TURNOUT_ADMIN_PASSWORD</code>) or OIDC SSO.</li>
+    <li><strong>Configure Git host &amp; create your first project:</strong> In <strong>Settings → Hub → Git hosts</strong>, add your GitHub, GitLab, or Gitea token (or copy your per-user SSH public key from <strong>Settings → Account</strong> into your Git host). Click <strong>New project</strong> and enter your repository URL (or an admin-approved local path).</li>
+    <li><strong>Connect compute:</strong> Open <strong>Nodes → Add computer</strong>, copy the one-time <code>turnoutd join</code> command, and run it on your laptop or server (or configure a sandbox backend such as Podman/Docker, Incus, or Tart). Verify the node turns green and lists your installed coding agents.</li>
+    <li><strong>Start your first chat:</strong> Open your project's <strong>Timeline</strong>, click <strong>New chat</strong>, pick a branch, agent (e.g. Claude Code, Codex, OpenCode), and target node/sandbox, and send a prompt. Watch diffs stream in, test previews on the <strong>App</strong> tab, and push to <code>origin</code> only when you're ready.</li>
+  </ol>
+
+  <h2 id="ops">Upgrades, backups &amp; troubleshooting</h2>
+
+  <h3>Upgrades</h3>
+  <p>
+    Hub, node daemons, desktop app, and CLI/TUI share the internal RPC contract and <strong>must be upgraded together</strong> from the same <code>main</code> rolling build or flake revision:
+  </p>
+  <ul>
+    <li><strong>macOS:</strong> <code>brew upgrade</code> updates <code>Turnout Code.app</code>, <code>turnoutd</code>, and <code>turnout</code> atomically.</li>
+    <li><strong>NixOS:</strong> <code>nix flake update turnout &amp;&amp; sudo nixos-rebuild switch</code>.</li>
+    <li><strong>Containers:</strong> pull matching <code>ghcr.io/d-513/turnout-hub</code> and <code>turnout-node</code> tags (e.g. the same commit tag or <code>:latest</code>) and recreate containers.</li>
+  </ul>
+
+  <h3>Backups</h3>
+  <p>
+    Back up two things together: <strong><code>/var/lib/turnout</code></strong> (<code>hub.db</code>, <code>repos/</code>, <code>vault/</code>, <code>hub.key</code>, <code>ssh/</code>) and <strong><code>TURNOUT_SECRET_KEY</code></strong> (kept in your password manager / secrets store). Without the matching <code>TURNOUT_SECRET_KEY</code>, encrypted credentials, Git tokens, and SSH keys in <code>hub.db</code> cannot be decrypted. For live SQLite snapshots without stopping the Hub, use <code>sqlite3 /var/lib/turnout/hub.db ".backup /backup/hub.db"</code>.
+  </p>
+
+  <h3>Troubleshooting</h3>
+  <div class="doc-table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Symptom</th>
+          <th>Cause &amp; fix</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Slow sync / high latency to LAN Hub</strong></td>
+          <td>UDP <code>7879</code> is blocked or NATted, forcing iroh onto public relays. Open <code>7879/udp</code> on the Hub firewall and, for bridge-networked containers, set <code>TURNOUT_HUB_IROH_ADVERTISE_ADDRS=&lt;host-ip&gt;:7879</code>.</td>
+        </tr>
+        <tr>
+          <td><strong><code>another turnoutd already using</code></strong></td>
+          <td>Desktop app started an embedded daemon before the background service did. With a systemd/LaunchAgent service running, set <code>TURNOUT_DESKTOP_NODE=external</code> (or pick <em>Only use the background service</em> in <strong>Settings → This computer</strong>) so Smart Attach uses <code>daemon.sock</code> cleanly.</td>
+        </tr>
+        <tr>
+          <td><strong>Sandbox fails to run <code>/opt/turnout/turnoutd</code> on NixOS Hub</strong></td>
+          <td>A NixOS Hub's sibling <code>turnoutd</code> references <code>/nix/store</code> dynamic loaders. Download <code>turnoutd-linux-amd64</code> (or <code>arm64</code>) from GitHub Releases into a directory as <code>turnoutd-x86_64</code> (or <code>turnoutd-aarch64</code>) and set <code>TURNOUT_GUEST_DAEMON_DIR</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Coding agent CLI missing in UI</strong></td>
+          <td>The systemd user unit or LaunchAgent captured an older <code>PATH</code>. Re-run <code>turnoutd join &lt;hub-url&gt;</code> from a shell where the agent binary works (no token needed for a known node), or add the package to <code>extraPackages</code> in NixOS. On macOS, ensure the CLI is on your login shell's <code>PATH</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Headless Linux node goes offline after SSH logout</strong></td>
+          <td>systemd stops user units when the last login session closes. Enable linger once: <code>sudo loginctl enable-linger $USER</code> (or switch to the system-level <code>nixosModules.node</code> module).</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
 </DocsLayout>

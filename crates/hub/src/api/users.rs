@@ -208,13 +208,21 @@ pub async fn update(
         }
         row.email = cleaned;
     }
+    let mut password_changed = false;
     if let Some(pw) = req.password {
+        password_changed = true;
         if pw.is_empty() {
             row.password_hash = None;
         } else {
             if pw.len() < MIN_PASSWORD_LEN {
                 return Err(ApiErr::BadRequest(format!(
                     "password must be at least {MIN_PASSWORD_LEN} characters"
+                )));
+            }
+            if pw.len() > crate::auth::MAX_PASSWORD_LEN {
+                return Err(ApiErr::BadRequest(format!(
+                    "password must be at most {} characters",
+                    crate::auth::MAX_PASSWORD_LEN
                 )));
             }
             row.password_hash = Some(
@@ -237,7 +245,7 @@ pub async fn update(
     row.updated_at = now;
 
     db::users::update(&state.db, &row).await?;
-    if newly_disabled {
+    if newly_disabled || password_changed {
         db::sessions::delete_for_user(&state.db, id).await?;
         state.disconnect_user(id);
     }

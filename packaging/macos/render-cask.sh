@@ -44,6 +44,29 @@ if [ -z "$DMG_NAME" ]; then
   DMG_NAME="TurnoutCode-${VERSION}-arm64.dmg"
 fi
 
+# Strictly validate all inputs before interpolating into the Ruby Cask template.
+validate_re() {
+  local name="$1" val="$2" re="$3"
+  if [[ ! "$val" =~ $re ]]; then
+    echo "invalid ${name}: ${val}" >&2
+    exit 2
+  fi
+}
+
+validate_re "--repo" "$REPO" '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+validate_re "--version" "$VERSION" '^[0-9]+(\.[0-9]+)+([.-][A-Za-z0-9]+)*$'
+validate_re "--sha256" "$SHA256" '^[0-9a-f]{64}$'
+validate_re "--tag" "$TAG" '^[A-Za-z0-9._-]+$'
+validate_re "--dmg-name" "$DMG_NAME" '^[A-Za-z0-9._-]+\.dmg$'
+validate_re "--notarized" "$NOTARIZED" '^(true|false)$'
+
+for field in "$REPO" "$TAG" "$DMG_NAME"; do
+  if [[ "$field" == *".."* ]]; then
+    echo "invalid path traversal sequence in input: ${field}" >&2
+    exit 2
+  fi
+done
+
 # Express the asset path using Homebrew's `#{version}` interpolation when it matches our naming scheme.
 URL_DMG="${DMG_NAME//${VERSION}/\#\{version\}}"
 URL_TAG="${TAG//${VERSION}/\#\{version\}}"

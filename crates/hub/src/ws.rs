@@ -6,7 +6,8 @@
 //! Consumers that lag behind the broadcast buffer are disconnected; they connect again and reload.
 
 use crate::{
-    auth::AuthUser,
+    auth::{self, AuthUser},
+    error::ApiResult,
     state::{AppState, ScopedEvent},
 };
 use axum::{
@@ -14,6 +15,7 @@ use axum::{
         State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
+    http::HeaderMap,
     response::Response,
 };
 use std::time::Duration;
@@ -27,9 +29,11 @@ const PING_INTERVAL: Duration = Duration::from_secs(30);
 pub async fn ws_handler(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
-) -> Response {
-    ws.on_upgrade(move |socket| serve_socket(socket, state, auth.user_id))
+) -> ApiResult<Response> {
+    auth::check_ws_origin(&headers, &state)?;
+    Ok(ws.on_upgrade(move |socket| serve_socket(socket, state, auth.user_id)))
 }
 
 async fn send(socket: &mut WebSocket, ev: &ServerEvent) -> bool {

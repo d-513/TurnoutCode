@@ -1,5 +1,6 @@
 ---
 import "../styles/global.css";
+import { href, stripBase } from "../lib/url";
 
 interface Props {
   title: string;
@@ -13,7 +14,8 @@ const {
   currentPath = Astro.url.pathname,
 } = Astro.props;
 
-const isDocs = currentPath.startsWith("/docs");
+const activePath = stripBase(currentPath);
+const isDocs = activePath === "/docs" || activePath.startsWith("/docs/");
 ---
 
 <!doctype html>
@@ -23,7 +25,7 @@ const isDocs = currentPath.startsWith("/docs");
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/svg+xml" href={href("/favicon.svg")} />
     <script is:inline>
       (() => {
         const stored = localStorage.getItem("turnout-theme");
@@ -38,7 +40,7 @@ const isDocs = currentPath.startsWith("/docs");
       <div class="mx-auto flex h-14 max-w-[76rem] items-center justify-between px-5 sm:px-8">
         <div class="flex items-center gap-6">
           <a
-            href="/"
+            href={href("/")}
             class="flex items-center gap-2.5 text-fg no-underline hover:opacity-80"
             aria-label="Turnout Code home"
           >
@@ -61,42 +63,42 @@ const isDocs = currentPath.startsWith("/docs");
 
           <nav class="hidden items-center gap-1 md:flex" aria-label="Primary">
             <a
-              href="/#signal-diagram"
+              href={href("/#signal-diagram")}
               class="btn-quiet"
             >
               Architecture
             </a>
             <a
-              href="/#timeline"
+              href={href("/#timeline")}
               class="btn-quiet"
             >
               Timeline
             </a>
             <a
-              href="/docs/capabilities"
+              href={href("/docs/capabilities")}
               class:list={[
                 "btn-quiet",
-                currentPath.startsWith("/docs/capabilities") && "!text-fg !bg-surface",
+                activePath.startsWith("/docs/capabilities") && "!text-fg !bg-surface",
               ]}
             >
               Capabilities
             </a>
             <a
-              href="/docs/deployment"
+              href={href("/docs/deployment")}
               class:list={[
                 "btn-quiet",
-                currentPath.startsWith("/docs/deployment") && "!text-fg !bg-surface",
+                activePath.startsWith("/docs/deployment") && "!text-fg !bg-surface",
               ]}
             >
               Deploy
             </a>
             <a
-              href="/docs"
+              href={href("/docs")}
               class:list={[
                 "btn-quiet",
                 isDocs &&
-                  !currentPath.startsWith("/docs/deployment") &&
-                  !currentPath.startsWith("/docs/capabilities") &&
+                  !activePath.startsWith("/docs/deployment") &&
+                  !activePath.startsWith("/docs/capabilities") &&
                   "!text-fg !bg-surface",
               ]}
             >
@@ -107,7 +109,7 @@ const isDocs = currentPath.startsWith("/docs");
 
         <div class="flex items-center gap-2">
           <a
-            href="/docs"
+            href={href("/docs")}
             class="btn-quiet md:hidden"
           >
             Docs
@@ -167,7 +169,7 @@ const isDocs = currentPath.startsWith("/docs");
             </svg>
             <span id="theme-label" class="hidden text-xs sm:inline">System</span>
           </button>
-          <a href="/docs/deployment" class="btn-primary !h-8 !px-3 !text-[0.8125rem] hidden sm:inline-flex">
+          <a href={href("/docs/deployment")} class="btn-primary !h-8 !px-3 !text-[0.8125rem] hidden sm:inline-flex">
             Self-host
           </a>
         </div>
@@ -205,15 +207,15 @@ const isDocs = currentPath.startsWith("/docs");
           </div>
 
           <div class="grid grid-cols-2 gap-x-12 gap-y-2 text-[0.8125rem]">
-            <a href="/docs" class="text-muted no-underline hover:text-fg">Overview</a>
-            <a href="/docs/deployment" class="text-muted no-underline hover:text-fg">Deployment</a>
-            <a href="/docs/capabilities" class="text-muted no-underline hover:text-fg">Capabilities</a>
-            <a href="/docs/configuration" class="text-muted no-underline hover:text-fg">Configuration</a>
+            <a href={href("/docs")} class="text-muted no-underline hover:text-fg">Overview</a>
+            <a href={href("/docs/deployment")} class="text-muted no-underline hover:text-fg">Deployment</a>
+            <a href={href("/docs/capabilities")} class="text-muted no-underline hover:text-fg">Capabilities</a>
+            <a href={href("/docs/configuration")} class="text-muted no-underline hover:text-fg">Configuration</a>
           </div>
         </div>
 
         <div class="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-line pt-6 text-xs text-faint">
-          <span>Built from source · NixOS, Containers, Linux &amp; macOS</span>
+          <span>Rolling releases from main · NixOS, Containers, Linux &amp; macOS</span>
           <span>Ink on paper, and the reverse.</span>
         </div>
       </div>

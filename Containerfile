@@ -7,7 +7,7 @@
 
 # ---- Web UI -----------------------------------------------------------------------------------------------------
 FROM docker.io/library/node:24-bookworm-slim@sha256:1e2a191da7ef812346099744c3eabe9206ad21fdde53e9c2f5d2eaa76aeb60e0 AS web
-RUN npm install --global --no-audit --no-fund pnpm@11
+RUN npm install --global --no-audit --no-fund pnpm@11.27.0
 WORKDIR /src/apps/web
 COPY apps/web/package.json apps/web/pnpm-lock.yaml apps/web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
@@ -77,6 +77,8 @@ ENV TURNOUT_NODE_CONFIG=/etc/turnout/node.toml \
 USER turnout
 WORKDIR /var/lib/turnout
 VOLUME /var/lib/turnout
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD test -S /var/lib/turnout/daemon.sock || exit 1
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/bin/tini", "--", "turnoutd"]
 CMD ["run"]

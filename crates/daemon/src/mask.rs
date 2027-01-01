@@ -121,6 +121,15 @@ impl Masker {
         }
     }
 
+    /// Hide known secret values in an arbitrary text string (e.g. `BgOutput`).
+    pub fn hide_text(&self, text: &str) -> String {
+        let all = self.0.secrets.read().unwrap();
+        if all.is_empty() {
+            return text.to_owned();
+        }
+        hide(text, &all)
+    }
+
     /// Hide known values in `ev`. `false`: nothing of it may be sent now (a live piece that is all
     /// held back).
     pub fn mask(&self, ev: &mut DaemonEvent) -> bool {
@@ -168,6 +177,20 @@ impl Masker {
                 chunk.at = at;
                 chunk.text = hide(send, &all);
                 !chunk.text.is_empty()
+            }
+            DaemonEvent::BlockStatus {
+                detail: Some(d), ..
+            } => {
+                *d = hide(d, &all);
+                true
+            }
+            DaemonEvent::ChatTitle { title, .. } => {
+                *title = hide(title, &all);
+                true
+            }
+            DaemonEvent::AppOutput { text, .. } => {
+                *text = hide(text, &all);
+                true
             }
             _ => true,
         }

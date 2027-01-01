@@ -350,11 +350,35 @@ pub fn router_with(state: AppState, sched: Arc<Scheduler>) -> Router {
             get(oauth::authorization_server_metadata),
         )
         .merge(mcp_route)
-        .nest(API_PREFIX, api)
+        .nest(API_PREFIX, api.layer(middleware::from_fn(security_headers)))
         .merge(crate::proxy::preview_routes())
         .layer(cors(&state))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+async fn security_headers(
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let path = req.uri().path().to_owned();
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    h.entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    // Preserve intentional framing/CSP semantics on `/artifacts/view/*` and `/dashboards/view/*`.
+    let view_route = path.starts_with("/artifacts/view/") || path.starts_with("/dashboards/view/");
+    if !view_route && !h.contains_key(header::CONTENT_SECURITY_POLICY) {
+        h.entry(header::X_FRAME_OPTIONS)
+            .or_insert_with(|| HeaderValue::from_static("DENY"));
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'none'"),
+        );
+    }
+    res
 }
 
 /// Where the desktop app's bundled UI runs (Tauri's custom protocol: Linux/macOS, Windows). It

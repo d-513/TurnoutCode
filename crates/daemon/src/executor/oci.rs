@@ -300,6 +300,14 @@ pub fn run_args(
     script: &str,
 ) -> anyhow::Result<Vec<String>> {
     let oci_runtime = effective_runtime(cfg, spec)?;
+    if let Some(rt) = oci_runtime
+        && (rt.starts_with('-')
+            || rt
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace()))
+    {
+        anyhow::bail!("invalid OCI runtime `{rt}`");
+    }
     let image = spec
         .template
         .as_deref()
@@ -307,6 +315,13 @@ pub fn run_args(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_SANDBOX_OCI_IMAGE)
         .to_owned();
+    if image.starts_with('-')
+        || image
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        anyhow::bail!("invalid OCI image reference `{image}`");
+    }
     let cpus = spec.cpus.filter(|&c| c > 0).unwrap_or(cfg.cpus);
     let mem_mib = spec.mem_mib.filter(|&m| m > 0).unwrap_or(cfg.mem_mib);
     let network = spec

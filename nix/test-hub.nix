@@ -10,11 +10,13 @@ pkgs.testers.runNixOSTest {
         enable = true;
         # Reaches the Hub through hub.toml (TURNOUT_HUB_CONFIG).
         settings.origin_poll_secs = 30;
-        environmentFile = pkgs.writeText "turnout-hub.env" ''
-          TURNOUT_ADMIN_PASSWORD=test-password
-          TURNOUT_API_TOKEN=test-token
-          TURNOUT_SECRET_KEY=0000000000000000000000000000000000000000000000000000000000000000
-        '';
+        environmentFile = "${
+          pkgs.writeText "turnout-hub.env" ''
+            TURNOUT_ADMIN_PASSWORD=test-password
+            TURNOUT_API_TOKEN=test-token
+            TURNOUT_SECRET_KEY=1111111111111111111111111111111111111111111111111111111111111111
+          ''
+        }";
       };
     };
   testScript = ''

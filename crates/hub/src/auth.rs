@@ -46,9 +46,14 @@ pub const SESSION_COOKIE: &str = "turnout_session";
 pub const SESSION_TOKEN_PREFIX: &str = "ts";
 pub const USER_TOKEN_PREFIX: &str = "tu";
 pub const MIN_PASSWORD_LEN: usize = 8;
+/// Maximum password length accepted before Argon2id hashing (prevents CPU DoS).
+pub const MAX_PASSWORD_LEN: usize = 1024;
 
 /// Login rate limit: max failed attempts per client bucket within the sliding window.
 pub const LOGIN_MAX_FAILURES: usize = 10;
+/// Higher per-username burst limit across IPs (prevents distributed credential stuffing without
+/// allowing a single IP's 10 failures to lock out the legitimate user from another IP).
+const USER_LOGIN_MAX_FAILURES: usize = 50;
 pub const LOGIN_WINDOW: Duration = Duration::from_secs(5 * 60);
 const MAX_BUCKETS: usize = 2048;
 
@@ -63,6 +68,10 @@ pub struct AuthUser {
 }
 
 impl AuthUser {
+    pub fn is_admin(&self) -> bool {
+        self.role.is_admin()
+    }
+
     pub fn require_admin(&self) -> ApiResult<()> {
         if self.role.is_admin() {
             Ok(())
@@ -191,12 +200,12 @@ fn client_key(headers: &HeaderMap) -> String {
     "direct".to_owned()
 }
 
-fn check_rate_limit(key: &str, now: Instant) -> Option<u64> {
+fn check_rate_limit_max(key: &str, now: Instant, max_failures: usize) -> Option<u64> {
     let mut guard = LOGIN_FAILS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     let times = map.get_mut(key)?;
     times.retain(|t| now.saturating_duration_since(*t) < LOGIN_WINDOW);
-    if times.len() >= LOGIN_MAX_FAILURES {
+    if times.len() >= max_failures {
         let oldest = times[0];
         let wait = LOGIN_WINDOW
             .saturating_sub(now.saturating_duration_since(oldest))
@@ -207,6 +216,10 @@ fn check_rate_limit(key: &str, now: Instant) -> Option<u64> {
     None
 }
 
+fn check_rate_limit(key: &str, now: Instant) -> Option<u64> {
+    check_rate_limit_max(key, now, LOGIN_MAX_FAILURES)
+}
+
 fn record_failure(key: &str, now: Instant) {
     let mut guard = LOGIN_FAILS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
@@ -215,8 +228,14 @@ fn record_failure(key: &str, now: Instant) {
             times.retain(|t| now.saturating_duration_since(*t) < LOGIN_WINDOW);
             !times.is_empty()
         });
-        if map.len() >= MAX_BUCKETS {
-            map.clear();
+        // Evict only the oldest bucket rather than clearing all active rate limits.
+        if map.len() >= MAX_BUCKETS
+            && let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, times)| times.last().copied().unwrap_or(now))
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
         }
     }
     let times = map.entry(key.to_owned()).or_default();
@@ -388,6 +407,34 @@ pub async fn login(
     }
 
     let username = req.username.trim();
+    let user_key =
+        (!username.is_empty()).then(|| format!("user:{}", username.to_ascii_lowercase()));
+    if let Some(uk) = user_key.as_deref()
+        && let Some(wait) = check_rate_limit_max(uk, now_inst, USER_LOGIN_MAX_FAILURES)
+    {
+        tracing::warn!(client = %key, retry_after = wait, "rate-limited login attempt (user)");
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(ApiError {
+                code: "rate_limited".into(),
+                message: format!("too many failed sign-in attempts; try again in {wait}s"),
+            }),
+        )
+            .into_response();
+        if let Ok(v) = HeaderValue::from_str(&wait.to_string()) {
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return Ok(resp);
+    }
+
+    if req.password.len() > MAX_PASSWORD_LEN {
+        record_failure(&key, now_inst);
+        if let Some(uk) = user_key.as_deref() {
+            record_failure(uk, now_inst);
+        }
+        return Err(ApiErr::Unauthorized);
+    }
+
     let user_row = if username.is_empty() {
         None
     } else {
@@ -412,11 +459,17 @@ pub async fn login(
 
     let Some(user_row) = user_row.filter(|u| verified && !u.is_disabled()) else {
         record_failure(&key, now_inst);
+        if let Some(uk) = user_key.as_deref() {
+            record_failure(uk, now_inst);
+        }
         tracing::warn!(client = %key, "failed login attempt");
         return Err(ApiErr::Unauthorized);
     };
 
     clear_failures(&key);
+    if let Some(uk) = user_key.as_deref() {
+        clear_failures(uk);
+    }
     let (token, expires_at) = create_session(&state, user_row.id).await?;
     let user = db::users::to_public(&state.db, user_row).await?;
     let preview_domain = crate::settings::preview_domain(&state).await;
@@ -541,10 +594,18 @@ pub async fn update_me(
 pub async fn change_password(
     State(state): State<AppState>,
     auth: AuthUser,
+    presented: Option<axum::Extension<PresentedToken>>,
     req: Result<Json<ChangePasswordRequest>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     if state.config.disable_password_login {
         return Err(ApiErr::Forbidden("password sign-in is disabled".into()));
+    }
+    let rl_key = format!("pwchg:{}", auth.user_id);
+    let now_inst = Instant::now();
+    if let Some(wait) = check_rate_limit(&rl_key, now_inst) {
+        return Err(ApiErr::Forbidden(format!(
+            "too many failed password attempts; try again in {wait}s"
+        )));
     }
     let req = crate::api::body(req)?;
     if req.new_password.len() < MIN_PASSWORD_LEN {
@@ -552,24 +613,42 @@ pub async fn change_password(
             "password must be at least {MIN_PASSWORD_LEN} characters"
         )));
     }
+    if req.new_password.len() > MAX_PASSWORD_LEN {
+        return Err(ApiErr::BadRequest(format!(
+            "password must be at most {MAX_PASSWORD_LEN} characters"
+        )));
+    }
     let row = db::users::get(&state.db, auth.user_id)
         .await?
         .ok_or(ApiErr::Unauthorized)?;
     if let Some(existing_hash) = row.password_hash {
         let cur = req.current_password.unwrap_or_default();
+        if cur.len() > MAX_PASSWORD_LEN {
+            record_failure(&rl_key, now_inst);
+            return Err(ApiErr::BadRequest("current password is incorrect".into()));
+        }
         let ok = tokio::task::spawn_blocking(move || crypto::verify_password(&cur, &existing_hash))
             .await
             .map_err(|e| ApiErr::Internal(e.into()))?;
         if !ok {
+            record_failure(&rl_key, now_inst);
             return Err(ApiErr::BadRequest("current password is incorrect".into()));
         }
     }
+    clear_failures(&rl_key);
     let new_pw = req.new_password;
     let hash = tokio::task::spawn_blocking(move || crypto::hash_password(&new_pw))
         .await
         .map_err(|e| ApiErr::Internal(e.into()))?
         .map_err(|e| ApiErr::Internal(e.into()))?;
     db::users::set_password_hash(&state.db, auth.user_id, Some(&hash), now_ms()).await?;
+    // Revoke all other sessions on password change so compromised sessions cannot persist.
+    if let Some(axum::Extension(PresentedToken(tok))) = presented {
+        db::sessions::delete_for_user_except(&state.db, auth.user_id, &crypto::hash_token(&tok))
+            .await?;
+    } else {
+        db::sessions::delete_for_user(&state.db, auth.user_id).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -770,20 +849,128 @@ pub async fn verify_token(state: &AppState, token: &str) -> ApiResult<Option<Aut
     Ok(None)
 }
 
-/// axum middleware guarding every protected route. Inserts [`AuthUser`] into request extensions.
-pub async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
-    let token = extract_token(req.headers(), req.uri().query());
-    match token {
-        Some(t) => match verify_token(&state, &t).await {
-            Ok(Some(user)) => {
-                req.extensions_mut().insert(user);
-                req.extensions_mut().insert(PresentedToken(t));
-                next.run(req).await
+/// Check whether an `Origin` header value is allowed to access this Hub (desktop app origins,
+/// explicitly configured `cors_origins`, or the Hub's exact own `Host` origin).
+///
+/// Crucially, preview subdomains (`<port>-<branch>.<project>.<preview_domain>` and `*.localhost`)
+/// are NOT equal to the Hub's own `Host`, so cross-origin WebSocket upgrades and same-site CSRF
+/// requests from preview apps are rejected even when `turnout_session` is shared across subdomains.
+pub fn is_allowed_origin(origin: &str, headers: &HeaderMap, state: &AppState) -> bool {
+    let origin = origin.trim();
+    if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    if crate::api::DESKTOP_ORIGINS
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(origin))
+    {
+        return true;
+    }
+    if state
+        .config
+        .cors_origins
+        .iter()
+        .map(|o| o.trim())
+        .any(|o| !o.is_empty() && o.eq_ignore_ascii_case(origin))
+    {
+        return true;
+    }
+    let Some(req_host) = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let Some(rest) = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    // Exact host[:port] match with no path/userinfo/trailing characters.
+    !rest.contains(['/', '?', '#', '@']) && rest.eq_ignore_ascii_case(req_host)
+}
+
+/// Reject cross-origin WebSocket upgrades (CSWSH protection). Non-browser clients (CLI, tests)
+/// that omit `Origin` are permitted; browser clients always send `Origin` on WS handshakes.
+pub fn check_ws_origin(headers: &HeaderMap, state: &AppState) -> ApiResult<()> {
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let ok = origin
+            .to_str()
+            .is_ok_and(|o| is_allowed_origin(o, headers, state));
+        if !ok {
+            return Err(ApiErr::Forbidden(
+                "cross-origin WebSocket connection rejected".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Extract token and whether it came solely from the `turnout_session` cookie.
+fn extract_token_with_source(headers: &HeaderMap, query: Option<&str>) -> Option<(String, bool)> {
+    if let Some(v) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        let v = v.trim();
+        if let Some(t) = v
+            .strip_prefix("Bearer ")
+            .or_else(|| v.strip_prefix("bearer "))
+        {
+            let t = t.trim();
+            if !t.is_empty() {
+                return Some((t.to_owned(), false));
             }
-            Ok(None) => ApiErr::Unauthorized.into_response(),
-            Err(e) => e.into_response(),
-        },
-        None => ApiErr::Unauthorized.into_response(),
+        }
+    }
+    if let Some(t) = query_token(query) {
+        return Some((t, false));
+    }
+    cookie_token(headers).map(|t| (t, true))
+}
+
+/// axum middleware guarding every protected route. Inserts [`AuthUser`] into request extensions
+/// and enforces Origin / Sec-Fetch-Site CSRF protection for cookie-authenticated mutations.
+pub async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    let Some((t, via_cookie)) = extract_token_with_source(req.headers(), req.uri().query()) else {
+        return ApiErr::Unauthorized.into_response();
+    };
+    if via_cookie
+        && !matches!(
+            *req.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+        )
+    {
+        if let Some(origin) = req.headers().get(header::ORIGIN) {
+            let ok = origin
+                .to_str()
+                .is_ok_and(|o| is_allowed_origin(o, req.headers(), &state));
+            if !ok {
+                return ApiErr::Forbidden("cross-origin request blocked".into()).into_response();
+            }
+        } else if let Some(sfs) = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            && !sfs.eq_ignore_ascii_case("same-origin")
+            && !sfs.eq_ignore_ascii_case("none")
+        {
+            return ApiErr::Forbidden("cross-site request blocked".into()).into_response();
+        }
+    }
+    match verify_token(&state, &t).await {
+        Ok(Some(user)) => {
+            req.extensions_mut().insert(user);
+            req.extensions_mut().insert(PresentedToken(t));
+            next.run(req).await
+        }
+        Ok(None) => ApiErr::Unauthorized.into_response(),
+        Err(e) => e.into_response(),
     }
 }
 

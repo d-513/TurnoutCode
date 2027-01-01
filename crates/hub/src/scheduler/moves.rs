@@ -171,9 +171,11 @@ impl Scheduler {
                 .filter(|s| !s.is_empty()),
         ) {
             (Some(n), _) => {
-                let n = db::nodes::get(db, n)
-                    .await?
-                    .ok_or_else(|| ApiErr::NotFound(format!("node {n}")))?;
+                let n = match db::projects::owner_of(db, project.id).await? {
+                    Some(owner) => db::nodes::get_owned(db, n, owner).await?,
+                    None => db::nodes::get(db, n).await?,
+                }
+                .ok_or_else(|| ApiErr::NotFound(format!("node {n}")))?;
                 if n.status == NodeStatus::Provisioning
                     && n.isolation_tier == IsolationTier::Sandboxed
                 {

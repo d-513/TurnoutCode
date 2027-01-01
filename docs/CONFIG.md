@@ -14,7 +14,7 @@ Strict hierarchy everywhere — later wins:
 * **Project-level settings**: stored in the Hub database per project (plus optional `.turnout.toml` in each Git repo).
 * **Validation**: unknown keys in `hub.toml` or `node.toml` are rejected at startup and on UI save. Relative node paths resolve against `.env`'s directory (else cwd).
 * **Boolean switches**: accept `1` / `true` / `yes` / `on` and `0` / `false` / `no` / `off` (case-insensitive).
-* **Child processes**: agents, terminals, and app runs never inherit host `TURNOUT_*` config variables (only explicit per-chat runtime vars like `PORT`, `TURNOUT_PORT_OFFSET`, `TURNOUT_CREDENTIALS`, `TURNOUT_ARTIFACTS`, `TURNOUT_DASHBOARDS`).
+* **Child processes**: agents, terminals, and app runs never inherit host `TURNOUT_*` config variables (only explicit per-chat runtime vars like `TURNOUT_PORT_RANGE_START`, `TURNOUT_PORT_RANGE_END` — a 10-port block from `20000–32759` — plus `TURNOUT_CREDENTIALS`, `TURNOUT_ARTIFACTS`, `TURNOUT_DASHBOARDS`).
 
 ## Default paths
 

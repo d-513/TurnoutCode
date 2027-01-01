@@ -2,6 +2,7 @@
 import BaseLayout from "../layouts/BaseLayout.astro";
 import SignalDiagram from "../components/SignalDiagram.astro";
 import TimelineDemo from "../components/TimelineDemo.astro";
+import { href } from "../lib/url";
 
 const jobs = [
   {
@@ -35,12 +36,12 @@ const capabilities = [
   },
   {
     area: "Sandboxes",
-    summary: "Incus, Podman/Docker, Firecracker, Apple Silicon Tart",
+    summary: "Incus, Podman/Docker, krun/kata microVMs, Apple Silicon Tart",
     detail: "Project-scoped built-in and connected backends with Full access by default, RAM-only credentials, and Hub-enforced push fences.",
   },
   {
     area: "Browser & Screen",
-    summary: "Headless Chromium (CDP) + opt-in Linux Sway desktop",
+    summary: "Headless Chromium (CDP) + isolated Sway & opt-in Host CUA",
     detail: "Accessibility-diff snapshots keep token use low; watch live beside the chat and take over input on demand.",
   },
   {
@@ -73,13 +74,13 @@ const capabilities = [
           </p>
 
           <div class="mt-8 flex flex-wrap items-center gap-3">
-            <a href="/docs/deployment" class="btn-primary !h-10 !px-5">
+            <a href={href("/docs/deployment")} class="btn-primary !h-10 !px-5">
               Deploy the Hub
             </a>
             <a href="#signal-diagram" class="btn-secondary !h-10 !px-5">
               Explore Signal Diagram
             </a>
-            <a href="/docs" class="btn-quiet !h-10 !px-3">
+            <a href={href("/docs")} class="btn-quiet !h-10 !px-3">
               Read documentation →
             </a>
           </div>
@@ -139,7 +140,7 @@ const capabilities = [
         </div>
         <div>
           <div class="text-xs text-faint">Clients</div>
-          <div class="mt-1 font-mono text-[0.8125rem] text-fg">Tauri v2 · PWA · CLI</div>
+          <div class="mt-1 font-mono text-[0.8125rem] text-fg">Tauri v2 · PWA · CLI &amp; TUI</div>
         </div>
       </div>
     </div>
@@ -188,7 +189,7 @@ const capabilities = [
             Native Git worktrees, real language servers, isolated sandboxes, and zero cloud lock-in.
           </p>
         </div>
-        <a href="/docs/capabilities" class="btn-secondary self-start sm:self-auto">
+        <a href={href("/docs/capabilities")} class="btn-secondary self-start sm:self-auto">
           Full capabilities guide →
         </a>
       </div>
@@ -214,13 +215,13 @@ const capabilities = [
             Self-host in minutes
           </h2>
           <p class="mt-2.5 text-[0.9375rem] leading-relaxed text-muted">
-            Run one Hub via NixOS or Podman/Docker, then join any Linux or macOS machine with a single outbound command. No releases—everything builds cleanly from source.
+            Run one Hub via NixOS, multi-arch GHCR containers, or standalone Linux tarballs, then install the macOS app via Homebrew Cask (<code>d-513/tap/turnout-code</code>) or join any Linux/macOS machine with one outbound command. Rolling releases publish straight from <code>main</code>.
           </p>
           <div class="mt-6 flex flex-wrap gap-3">
-            <a href="/docs/deployment" class="btn-primary">
+            <a href={href("/docs/deployment")} class="btn-primary">
               Deployment docs
             </a>
-            <a href="/docs/configuration" class="btn-secondary">
+            <a href={href("/docs/configuration")} class="btn-secondary">
               Configuration
             </a>
           </div>
@@ -228,12 +229,15 @@ const capabilities = [
 
         <div class="overflow-hidden rounded-xl border border-line bg-pane">
           <div class="flex items-center justify-between border-b border-line px-3 py-2">
-            <div class="place-track" role="tablist" aria-label="Deployment methods" id="deploy-tabs">
+            <div class="place-track flex-wrap" role="tablist" aria-label="Deployment methods" id="deploy-tabs">
               <button type="button" role="tab" aria-selected="true" class="place-seg" data-deploy="nixos">
                 NixOS Hub
               </button>
               <button type="button" role="tab" aria-selected="false" class="place-seg" data-deploy="container">
                 Podman / Docker
+              </button>
+              <button type="button" role="tab" aria-selected="false" class="place-seg" data-deploy="macos">
+                macOS (Homebrew)
               </button>
               <button type="button" role="tab" aria-selected="false" class="place-seg" data-deploy="join">
                 Join a node
@@ -242,7 +246,8 @@ const capabilities = [
           </div>
 
           <div class="bg-bg p-4 sm:p-5">
-            <pre data-deploy-panel="nixos" class="m-0 overflow-x-auto font-code text-xs leading-6 text-fg"><code>imports = [ inputs.turnout.nixosModules.hub ];
+            <pre data-deploy-panel="nixos" class="m-0 overflow-x-auto font-code text-xs leading-6 text-fg"><code># flake.nix: inputs.turnout.url = "github:d-513/TurnoutCode";
+imports = [ inputs.turnout.nixosModules.hub ];
 
 services.turnout-hub = &#123;
   enable = true;
@@ -254,14 +259,20 @@ services.turnout-hub = &#123;
   environmentFile = "/run/secrets/turnout-hub.env";
 &#125;;</code></pre>
 
-            <pre data-deploy-panel="container" class="m-0 hidden overflow-x-auto font-code text-xs leading-6 text-fg"><code>just container   # builds localhost/turnout-hub:latest
-
+            <pre data-deploy-panel="container" class="m-0 hidden overflow-x-auto font-code text-xs leading-6 text-fg"><code># Pull multi-arch GHCR image (amd64 + arm64), or build locally with `just container`
 podman run -d --name turnout-hub --env-file hub.env \
   -p 127.0.0.1:7878:7878 -p 7879:7879/udp \
   -v turnout-data:/var/lib/turnout \
-  localhost/turnout-hub:latest
+  ghcr.io/d-513/turnout-hub:latest
 
 curl http://127.0.0.1:7878/api/v1/health</code></pre>
+
+            <pre data-deploy-panel="macos" class="m-0 hidden overflow-x-auto font-code text-xs leading-6 text-fg"><code># Apple Silicon (arm64): installs Turnout Code.app + `turnout` CLI/TUI + `turnoutd`
+brew tap d-513/tap
+brew install --cask turnout-code
+
+# Upgrade with plain Homebrew
+brew upgrade</code></pre>
 
             <pre data-deploy-panel="join" class="m-0 hidden overflow-x-auto font-code text-xs leading-6 text-fg"><code># Register this Linux or macOS machine as a background user service
 turnoutd join https://turnout.example.com --join-token &lt;token&gt;

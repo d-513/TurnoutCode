@@ -1,5 +1,6 @@
 ---
 import DocsLayout from "../../layouts/DocsLayout.astro";
+import { href } from "../../lib/url";
 
 const toc = [
   { id: "agents", label: "Coding agents (ACP)" },
@@ -8,6 +9,8 @@ const toc = [
   { id: "browser-desktop", label: "Browser & Computer Use" },
   { id: "code", label: "Code, LSPs & Code Graph" },
   { id: "ports", label: "Ports, terminals & apps" },
+  { id: "hub-mcp", label: "Hub MCP (/mcp) & OAuth 2.1" },
+  { id: "tui-usage", label: "Interactive TUI & usage" },
   { id: "subagents", label: "Subagents, dashboards & artifacts" },
   { id: "identity-dotfiles-auth", label: "Identity, dotfiles & auth" },
   { id: "credentials", label: "Credentials & offline" },
@@ -16,7 +19,7 @@ const toc = [
 
 <DocsLayout
   title="Capabilities"
-  description="Concise technical reference for Turnout Code capabilities: ACP agents, Git+BLAKE3 sync, sandboxes, browser/desktop tools, LSPs, Code Graph, and security."
+  description="Concise technical reference for Turnout Code capabilities: ACP agents, Git+BLAKE3 sync, sandboxes, browser/desktop CUA, Hub MCP (/mcp), TUI & usage tracking, LSPs, Code Graph, and security."
   toc={toc}
 >
   <h1>Capabilities</h1>
@@ -116,8 +119,8 @@ const toc = [
         </tr>
         <tr>
           <td><strong>Built-in</strong></td>
-          <td>Firecracker microVMs</td>
-          <td>Linux node with <code>/dev/kvm</code> (optional Jailer). Requires <code>fc_kernel</code> + <code>fc_rootfs</code>. <em>Not yet field-tested.</em></td>
+          <td>krun / kata KVM microVMs</td>
+          <td>Linux node with <code>/dev/kvm</code> and an OCI microVM runtime (<code>oci_microvm_runtime</code>: <code>krun</code> or <code>kata-runtime</code>). Boots standard OCI images inside hardware-isolated KVM microVMs without separate kernel/rootfs files.</td>
         </tr>
         <tr>
           <td><strong>Built-in</strong></td>
@@ -127,7 +130,7 @@ const toc = [
         <tr>
           <td><strong>Connected</strong></td>
           <td>Incus (VMs &amp; containers)</td>
-          <td>Driven by the Hub directly or via a route node. Defaults to Fedora bootc VMs (4 vCPU, 4 GiB RAM).</td>
+          <td>Driven by the Hub directly or via a route node. Supports full VMs and containers (defaults to <code>images:fedora/45/cloud</code>; supports OCI refs, instance copies, and custom <code>cloud-init</code>).</td>
         </tr>
         <tr>
           <td><strong>Connected</strong></td>
@@ -137,14 +140,23 @@ const toc = [
       </tbody>
     </table>
   </div>
-  <p>
-    <strong>Trust model:</strong> Sandboxes are treated as untrusted (agents are root inside them). The Hub enforces that sandboxed chats only access projects assigned to them, only push to branches they hold, only receive allowed credentials, and only message chats in their own family.
-  </p>
+  <ul>
+    <li><strong>Baked <code>turnoutd</code> detection vs. transparent injection:</strong> Turnout never runs package managers inside your sandbox behind your back. At start it checks <code>/etc/turnout/baked-daemon</code>, <code>turnoutd</code> on <code>$PATH</code>, and <code>/opt/turnout/turnoutd</code>; if present, it skips injection and only writes <code>/etc/turnout/turnoutd.env</code>. Otherwise it injects only <code>turnoutd</code> cleanly. Use the pre-built <code>ghcr.io/d-513/turnout-sandbox</code> dev image (or <code>just sandbox-image</code>) for ready-to-run dev toolchains, and override images globally via <code>sandbox_default_*</code> or per repo in <code>.turnout.toml</code> (see <a href={href("/docs/configuration#repo-config")}><code>[sandbox]</code></a>).</li>
+    <li><strong>Trust model:</strong> Sandboxes are treated as untrusted (agents are root inside them). The Hub enforces that sandboxed chats only access projects assigned to them, only push to branches they hold, only receive allowed credentials, and only message chats in their own family.</li>
+  </ul>
 
   <h2 id="browser-desktop">Browser &amp; Computer Use</h2>
   <ul>
     <li><strong>Headless Browser (<code>browser_*</code>, on by default):</strong> One headless Chromium per chat over CDP pipe (no TCP port). Returns accessibility-tree <strong>diffs</strong> against what the agent last saw to save tokens. Proxy restricts access to the chat's port block, same-project ports, or public hosts. Watch live beside the chat or take over input.</li>
-    <li><strong>Virtual Screen (<code>desktop_*</code>, opt-in per project/chat):</strong> On Linux, launches a private headless <code>sway</code> + <code>Xwayland</code> + <code>wayvnc</code> + AT-SPI2 session per chat (1280×800), streamed via noVNC with click-and-drag region screenshot capture. Host display variables are always stripped so agents never open windows on your real desktop. On macOS, use Linux sandboxes or Tart VMs.</li>
+    <li>
+      <strong>Computer Use modes (<code>desktop_*</code>, opt-in per project/chat):</strong> Three mutually exclusive modes configured in Project Settings, <code>.turnout.toml</code> (<code>[capabilities] desktop = "off" | "isolated" | "host"</code>), or per chat:
+      <ul>
+        <li><code>off</code> <em>(default)</em> — <code>desktop_*</code> tools are hidden and host display variables are stripped so agents never open windows on your screen.</li>
+        <li><code>isolated</code> — On Linux and Linux sandboxes, launches a private headless <code>sway</code> + <code>Xwayland</code> + <code>wayvnc</code> + AT-SPI2 desktop per chat (1280×800), streamed via noVNC with click-and-drag region screenshots and one-click mouse/keyboard takeover.</li>
+        <li><code>host</code> — Opt-in <strong>Host Desktop CUA</strong> driving the user's real Linux (Wayland/X11) or macOS (Aqua) session, with an exclusive single-chat lock, automatic Retina/HiDPI coordinate mapping, live RFB streaming, and an emergency-stop <strong>Pause agent</strong> toggle that blocks agent input immediately (kill switch: <code>TURNOUT_HOST_DESKTOP=off</code>).</li>
+      </ul>
+    </li>
+    <li><strong>GUI App commands:</strong> Mark any <code>[[commands]]</code> entry in <code>.turnout.toml</code> with <code>gui = true</code> (and optional <code>width</code> / <code>height</code>, default <code>1280×800</code>) to run Electron, Tauri, GTK, Qt, or SDL apps inside an isolated virtual screen right on the branch's <strong>App</strong> tab.</li>
   </ul>
 
   <h2 id="code">Code, LSPs &amp; Code Graph</h2>
@@ -155,10 +167,27 @@ const toc = [
 
   <h2 id="ports">Ports, terminals &amp; apps</h2>
   <ul>
-    <li><strong>Port blocks:</strong> Every chat, terminal, and app run receives a 10-port block from <code>20000–32759</code> injected as <code>PORT</code>, <code>API_PORT</code>, <code>DB_PORT</code>, and <code>TURNOUT_PORT_OFFSET</code>.</li>
+    <li><strong>Port blocks:</strong> Every chat, terminal, and app run receives a 10-port block from <code>20000–32759</code> injected strictly as <code>TURNOUT_PORT_RANGE_START</code> and <code>TURNOUT_PORT_RANGE_END</code>. Turnout detects actual listening ports automatically regardless of which port inside the block a process picks.</li>
     <li><strong>Previews &amp; forwards:</strong> Open web ports at <code>&lt;port&gt;-&lt;branch&gt;.&lt;project&gt;.&lt;domain&gt;</code> (WebSockets supported) or forward raw TCP via <code>turnout forward &lt;chat&gt; &lt;port&gt;</code>.</li>
     <li><strong>Network isolation (opt-in, Linux):</strong> <code>isolate_network = true</code> puts each chat in its own <code>bwrap</code> + <code>pasta</code> user/network namespace so processes cannot reach host loopback services.</li>
-    <li><strong>Branch terminals &amp; App runs:</strong> Multiple PTY shells per branch (64 KiB replay ring) and declarative <code>[[commands]]</code> services/tasks from <code>.turnout.toml</code> with live logs.</li>
+    <li><strong>Branch terminals &amp; App runs:</strong> Multiple PTY shells per branch (64 KiB replay ring) and declarative <code>[[commands]]</code> services/tasks (including <code>gui = true</code> screens) from <code>.turnout.toml</code> with live logs.</li>
+  </ul>
+
+  <h2 id="hub-mcp">Hub MCP Server (<code>/mcp</code>) &amp; OAuth 2.1</h2>
+  <p>
+    The Hub exposes a standards-compliant <strong>Streamable HTTP MCP server</strong> at <code>https://&lt;hub&gt;/mcp</code> so external clients (Claude Desktop, Claude Code, Cursor, and custom scripts) can inspect and orchestrate your Turnout workspace directly.
+  </p>
+  <ul>
+    <li><strong>OAuth 2.1 discovery &amp; dynamic registration:</strong> Unauthenticated calls return <code>401</code> with RFC 9728 <code>resource_metadata</code>. Clients auto-discover <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code>, register dynamically via <strong>RFC 7591</strong> (<code>POST /api/v1/oauth/register</code>), authorize with mandatory <strong>PKCE S256</strong>, and rotate refresh tokens automatically. Personal API tokens (<code>tu_…</code>) also work as Bearer tokens for non-interactive clients.</li>
+    <li><strong>Scopes:</strong> Consent grants either <code>mcp:read</code> (read-only inspection) or <code>mcp:full</code> (read + write orchestration).</li>
+    <li><strong>42 user-scoped tools + resources:</strong> Manage projects, branches, Git commits/merges/pushes, chats, tasks, nodes, sandboxes, artifacts, apps, terminals, and Code Graph queries. Every tool enforces strict per-user ownership and never exposes raw credentials or private keys.</li>
+    <li><strong>Revocation:</strong> View active OAuth clients and revoke any grant immediately in <strong>Settings → Account</strong> (<code>GET/DELETE /api/v1/oauth/grants</code>).</li>
+  </ul>
+
+  <h2 id="tui-usage">Interactive TUI &amp; usage tracking</h2>
+  <ul>
+    <li><strong>Interactive TUI (<code>turnout</code> / <code>turnout tui</code>):</strong> Run <code>turnout</code> on any TTY (or <code>turnout tui</code>) to launch a full terminal interface (<code>ratatui</code>) over SSH or locally—browse projects and branches, stream chats, answer approval cards, inspect diffs, and interact with terminals without leaving the shell.</li>
+    <li><strong>Usage &amp; quota tracking:</strong> The <strong>Usage</strong> tab and <code>GET /api/v1/usage</code> aggregate live rate-limit and subscription quota windows across connected harnesses (queried from online nodes with a 60-second per-user Hub cache).</li>
   </ul>
 
   <h2 id="subagents">Subagents, dashboards &amp; artifacts</h2>
@@ -217,6 +246,6 @@ const toc = [
   <h2 id="credentials">Credentials &amp; offline mode</h2>
   <ul>
     <li><strong>Credentials:</strong> Stored encrypted on the Hub; API returns names only. Injected into a RAM-only <code>$TURNOUT_CREDENTIALS</code> directory per chat, never written to host <code>$HOME</code> dotfiles (Nix Home Manager safe), and masked in live output. Agents can request additional credentials via an approval card.</li>
-    <li><strong>Offline mode:</strong> The Hub is never a gate. Desktop bundles its UI, reads local folders via <code>daemon.sock</code>, and overlays cached Hub snapshots from IndexedDB / <code>local_cache.db</code>. Hub-dependent controls disable honestly instead of blocking the app.</li>
+    <li id="offline"><strong>Offline mode:</strong> The Hub is never a gate. Desktop bundles its UI, reads local folders via <code>daemon.sock</code>, and overlays cached Hub snapshots from IndexedDB / <code>local_cache.db</code>. Hub-dependent controls disable honestly instead of blocking the app.</li>
   </ul>
 </DocsLayout>

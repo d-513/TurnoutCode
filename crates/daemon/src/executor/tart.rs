@@ -351,10 +351,17 @@ impl Executor for TartProvider {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_TART_IMAGE);
+        if image.starts_with('-')
+            || image
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
+            anyhow::bail!("invalid Tart image reference `{image}`");
+        }
         let cpus = spec.cpus.unwrap_or(self.cfg.cpus).max(1);
         let mem_mib = spec.mem_mib.unwrap_or(self.cfg.mem_mib).max(512);
 
-        self.run_tart(&["clone", image, &instance]).await?;
+        self.run_tart(&["clone", "--", image, &instance]).await?;
 
         let init = async {
             let cpu_s = cpus.to_string();

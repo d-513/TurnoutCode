@@ -335,6 +335,12 @@ impl RepoStore {
         project_id: ProjectId,
         commit: &str,
     ) -> anyhow::Result<u32> {
+        anyhow::ensure!(
+            !commit.is_empty()
+                && !commit.starts_with('-')
+                && commit.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "invalid commit reference"
+        );
         let args = [
             "rev-list",
             "--count",
@@ -536,7 +542,8 @@ impl RepoStore {
         let mut cmd = self.cmd_with(project_id, &config);
         cmd.env("GIT_ASKPASS", "")
             .env("GCM_INTERACTIVE", "never")
-            .env("SSH_ASKPASS_REQUIRE", "never");
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env("GIT_ALLOW_PROTOCOL", "http:https:ssh:file");
         let (configured, hub_key) = match ssh {
             Ssh::Folder(c) => (c.map(str::to_owned), None),
             Ssh::Hub => {
@@ -558,6 +565,10 @@ impl RepoStore {
             let mut c = format!("{command} -o BatchMode=yes -o ConnectTimeout=15");
             if let Some(o) = hub_key {
                 c = format!("{c} {o}");
+            } else if !explicit && matches!(ssh, Ssh::Hub) {
+                // Never fall back to the Hub OS service account's `~/.ssh/id_*` or `SSH_AUTH_SOCK`
+                // when a user has not configured a personal Turnout SSH key.
+                c = format!("{c} -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none");
             }
             cmd.env("GIT_SSH_COMMAND", c);
         } else if explicit {
@@ -609,7 +620,7 @@ impl RepoStore {
             project_id,
             &[],
             Ssh::Hub,
-            &["ls-remote", "--symref", url, "HEAD"],
+            &["ls-remote", "--symref", "--", url, "HEAD"],
         )
         .await
         .map(drop)
@@ -618,17 +629,20 @@ impl RepoStore {
     /// Point `origin` at `url`, or remove it, and forget all the old one had: its branches,
     /// what the Hub last agreed with it on, a folder's branches. The project's own branches stay.
     pub async fn set_origin(&self, project_id: ProjectId, url: Option<&str>) -> anyhow::Result<()> {
+        if let Some(u) = url {
+            anyhow::ensure!(!u.starts_with('-'), "that is not a Git address");
+        }
         let had = self
             .git_opt(project_id, &["remote", "get-url", "origin"])
             .await?
             .is_some();
         match (had, url) {
             (true, Some(u)) => drop(
-                self.git(project_id, &["remote", "set-url", "origin", u])
+                self.git(project_id, &["remote", "set-url", "--", "origin", u])
                     .await?,
             ),
             (false, Some(u)) => drop(
-                self.git(project_id, &["remote", "add", "origin", u])
+                self.git(project_id, &["remote", "add", "--", "origin", u])
                     .await?,
             ),
             (true, None) => drop(

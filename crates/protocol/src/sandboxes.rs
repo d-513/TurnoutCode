@@ -413,8 +413,23 @@ pub struct TartSettings {
     pub hub_url: Option<String>,
 }
 
-/// Validate extra Incus config keys (`user.turnout.*` is reserved for Turnout metadata).
+/// Validate extra Incus config keys: rejects Turnout-reserved keys and host-escape / privileged
+/// keys (`raw.*`, `security.privileged`, `security.idmap.*`, `security.syscalls.*`,
+/// `linux.kernel_modules`, `migration.*`).
 pub fn validate_incus_extra_config(cfg: &BTreeMap<String, String>) -> Result<(), String> {
+    const FORBIDDEN_EXACT: &[&str] = &[
+        "security.privileged",
+        "linux.kernel_modules",
+        "security.devlxd",
+        "security.guestapi_images",
+    ];
+    const FORBIDDEN_PREFIXES: &[&str] = &[
+        "user.turnout.",
+        "raw.",
+        "security.idmap.",
+        "security.syscalls.",
+        "migration.",
+    ];
     for k in cfg.keys() {
         let trimmed = k.trim();
         if trimmed.is_empty()
@@ -424,8 +439,16 @@ pub fn validate_incus_extra_config(cfg: &BTreeMap<String, String>) -> Result<(),
         {
             return Err(format!("invalid Incus config key `{k}`"));
         }
-        if trimmed.starts_with("user.turnout.") {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("user.turnout.") {
             return Err(format!("Incus config key `{k}` is reserved for Turnout"));
+        }
+        if FORBIDDEN_EXACT.contains(&lower.as_str())
+            || FORBIDDEN_PREFIXES.iter().any(|p| lower.starts_with(p))
+        {
+            return Err(format!(
+                "Incus config key `{k}` is not permitted for sandbox isolation"
+            ));
         }
     }
     Ok(())

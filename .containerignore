@@ -3,7 +3,12 @@
 .dev
 .env
 .env.*
+hub.env
+*.env
 !.env.example
+!hub.env.example
+*.pem
+*.key
 target
 **/target
 node_modules

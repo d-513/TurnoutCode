@@ -32,8 +32,14 @@ const MAX_IMAGE_REF_LEN: usize = 500;
 /// Maximum size for Incus `cloud-init.user-data` (64 KiB).
 const MAX_CLOUD_INIT_BYTES: usize = 65_536;
 
-pub async fn get(State(state): State<AppState>) -> ApiResult<Json<HubSettings>> {
-    Ok(Json(settings::effective(&state).await?))
+pub async fn get(State(state): State<AppState>, auth: AuthUser) -> ApiResult<Json<HubSettings>> {
+    let mut s = settings::effective(&state).await?;
+    if !auth.is_admin() {
+        s.hub_data_dir.clear();
+        s.config_path.clear();
+        s.sandbox_default_incus_cloud_init = None;
+    }
+    Ok(Json(s))
 }
 
 pub async fn update(

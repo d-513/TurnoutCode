@@ -37,10 +37,12 @@ pub async fn create(
     auth: AuthUser,
     req: Result<Json<CreateSandboxBackendRequest>, JsonRejection>,
 ) -> ApiResult<Json<SandboxBackend>> {
+    let req = body(req)?;
+    if matches!(req.route, turnout_protocol::sandboxes::BackendRoute::Direct) {
+        auth.require_admin()?;
+    }
     Ok(Json(
-        sched
-            .create_sandbox_backend_for(auth.user_id, body(req)?)
-            .await?,
+        sched.create_sandbox_backend_for(auth.user_id, req).await?,
     ))
 }
 
@@ -50,9 +52,16 @@ pub async fn update(
     Path(id): Path<String>,
     req: Result<Json<UpdateSandboxBackendRequest>, JsonRejection>,
 ) -> ApiResult<Json<SandboxBackend>> {
+    let req = body(req)?;
+    if matches!(
+        req.route,
+        Some(turnout_protocol::sandboxes::BackendRoute::Direct)
+    ) {
+        auth.require_admin()?;
+    }
     Ok(Json(
         sched
-            .update_sandbox_backend_for(auth.user_id, &id, body(req)?)
+            .update_sandbox_backend_for(auth.user_id, &id, req)
             .await?,
     ))
 }
@@ -111,11 +120,17 @@ pub async fn guest_turnoutd(
     if !db::join_tokens::is_usable(&state.db, &crypto::hash_token(token.trim()), now_ms()).await? {
         return Err(ApiErr::Unauthorized);
     }
+    struct ArcBytes(Arc<Vec<u8>>);
+    impl AsRef<[u8]> for ArcBytes {
+        fn as_ref(&self) -> &[u8] {
+            self.0.as_slice()
+        }
+    }
     let tar = guest::daemon_tar(state.config.guest_daemon_dir.as_deref(), &q.arch)
         .await
         .map_err(|e| ApiErr::NotFound(format!("{e:#}")))?;
     Ok((
         [(header::CONTENT_TYPE, "application/x-tar")],
-        tar.as_ref().clone(),
+        axum::body::Bytes::from_owner(ArcBytes(tar)),
     ))
 }

@@ -1,5 +1,6 @@
 ---
 import BaseLayout from "./BaseLayout.astro";
+import { href, stripBase } from "../lib/url";
 
 interface NavItem {
   href: string;
@@ -14,7 +15,7 @@ interface Props {
 }
 
 const { title, description, toc = [] } = Astro.props;
-const pathname = Astro.url.pathname.replace(/\/$/, "") || "/";
+const pathname = stripBase(Astro.url.pathname);
 
 const nav: NavItem[] = [
   { href: "/docs", label: "Overview", summary: "Architecture & concepts" },
@@ -35,7 +36,7 @@ const next = currentIndex >= 0 && currentIndex < nav.length - 1 ? nav[currentInd
       <aside aria-label="Documentation navigation" class="lg:sticky lg:top-20 lg:self-start">
         <div class="mb-3 flex items-center justify-between lg:block">
           <span class="text-xs font-medium text-faint">Documentation</span>
-          <a href="/#signal-diagram" class="text-xs text-muted no-underline hover:text-fg lg:hidden">
+          <a href={href("/#signal-diagram")} class="text-xs text-muted no-underline hover:text-fg lg:hidden">
             Interactive diagram →
           </a>
         </div>
@@ -44,7 +45,7 @@ const next = currentIndex >= 0 && currentIndex < nav.length - 1 ? nav[currentInd
             const active = pathname === item.href;
             return (
               <a
-                href={item.href}
+                href={href(item.href)}
                 aria-current={active ? "page" : undefined}
                 class:list={[
                   "flex flex-col rounded-lg px-3 py-2 no-underline",
@@ -62,7 +63,7 @@ const next = currentIndex >= 0 && currentIndex < nav.length - 1 ? nav[currentInd
 
         <div class="mt-6 hidden border-t border-line pt-4 lg:block">
           <a
-            href="/#signal-diagram"
+            href={href("/#signal-diagram")}
             class="flex items-center justify-between rounded-lg px-3 py-2 text-[0.8125rem] text-muted no-underline hover:bg-hover hover:text-fg"
           >
             <span>Signal Diagram</span>
@@ -82,7 +83,7 @@ const next = currentIndex >= 0 && currentIndex < nav.length - 1 ? nav[currentInd
           >
             {prev ? (
               <a
-                href={prev.href}
+                href={href(prev.href)}
                 class="flex flex-col rounded-lg border border-line bg-pane px-4 py-3 no-underline hover:border-line-strong hover:bg-surface"
               >
                 <span class="text-xs text-faint">← Previous</span>
@@ -93,7 +94,7 @@ const next = currentIndex >= 0 && currentIndex < nav.length - 1 ? nav[currentInd
             )}
             {next ? (
               <a
-                href={next.href}
+                href={href(next.href)}
                 class="flex flex-col items-end rounded-lg border border-line bg-pane px-4 py-3 text-right no-underline hover:border-line-strong hover:bg-surface"
               >
                 <span class="text-xs text-faint">Next →</span>

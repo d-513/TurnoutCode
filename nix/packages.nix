@@ -3,6 +3,18 @@
 { pkgs, self }:
 let
   inherit (pkgs) lib;
+  isLinux = pkgs.stdenv.hostPlatform.isLinux;
+
+  unixPlatforms = [
+    "x86_64-linux"
+    "aarch64-linux"
+    "x86_64-darwin"
+    "aarch64-darwin"
+  ];
+  linuxPlatforms = [
+    "x86_64-linux"
+    "aarch64-linux"
+  ];
 
   # "0-unstable-<commit date>": there are no version tags. The commit is in `rev`.
   date = builtins.substring 0 8 (self.lastModifiedDate or "19700101");
@@ -85,10 +97,7 @@ let
     TURNOUT_COMMIT = rev;
     # The Cargo profile's `strip = "none"` is for dev builds; release binaries are stripped by Nix.
     meta = {
-      platforms = [
-        "x86_64-linux"
-        "aarch64-linux"
-      ];
+      platforms = unixPlatforms;
     };
   };
 
@@ -144,6 +153,8 @@ let
     pkgs.openssh
     pkgs.coreutils
     pkgs.bash
+  ]
+  ++ lib.optionals isLinux [
     pkgs.procps
     pkgs.hostname
   ];
@@ -176,6 +187,9 @@ let
     };
 
   turnout-language-servers = (languageServersEnv defaultLanguageServers).overrideAttrs (old: {
+    meta = (old.meta or { }) // {
+      platforms = unixPlatforms;
+    };
     passthru = (old.passthru or { }) // {
       servers = defaultLanguageServers;
       env = languageServersEnv;
@@ -198,6 +212,10 @@ let
       "/bin"
       "/libexec"
     ];
+    meta = {
+      description = "Headless Wayland screen tools for Turnout Code computer-use agents";
+      platforms = linuxPlatforms;
+    };
   };
 
   turnout-hub =
@@ -316,6 +334,7 @@ let
         )
       '';
       meta = common.meta // {
+        platforms = linuxPlatforms;
         description = "Turnout Code desktop app (Tauri), embeds the node daemon";
         mainProgram = "turnout-desktop";
       };
@@ -327,10 +346,14 @@ in
     turnout-hub
     turnoutd
     turnout
-    turnout-desktop
     turnout-language-servers
-    turnout-desktop-tools
     ;
   turnout-web = web;
   turnout-unwrapped = workspace;
+}
+// lib.optionalAttrs isLinux {
+  inherit
+    turnout-desktop
+    turnout-desktop-tools
+    ;
 }

@@ -1,7 +1,6 @@
 # Installing Turnout Code
 
-There are no releases: everything is built from this repository's `main` (the flake's own source, or the checkout the container is
-built from). Replace `github:you/TurnoutCode` below with where you host it, or use a path (`path:/home/you/code/TurnoutCode`).
+Turnout Code ships rolling releases from `main` (GitHub Releases with a macOS Apple Silicon DMG + Homebrew Cask `d-513/tap/turnout-code`, standalone Linux `amd64`/`arm64` binaries & Hub tarballs, multi-arch GHCR containers, and the NixOS/home-manager flake). Replace `github:d-513/TurnoutCode` below if you use a fork or local checkout (`path:/home/you/code/TurnoutCode`).
 
 What runs where: one **Hub** (a server: state, Git mirrors, web UI), and a **node daemon** (`turnoutd`) on every computer that runs
 chats. The **desktop app** embeds a daemon and also works without the Hub. Every option, where its files live and which setting wins:
@@ -55,7 +54,7 @@ turnoutd run                                                  # in the foregroun
 ```
 
 `join` reaches the Hub, connects once with the one-time token (or with `--api-token` / `TURNOUT_API_TOKEN`, which makes the token itself)
-until the Hub welcomes the computer, then writes down only what a later start needs: the Hub's address in `~/.config/turnout/settings.json`
+until the Hub welcomes the computer, then writes down only what a later start needs: the Hub's address in `~/.config/turnout/node.toml`
 (and `--node-name`, `--run-chats off`, `--host-sandboxes off` there), the node's identity in `~/.local/state/turnout/node.key`. **No token is stored.**
 It then registers `turnoutd run` as a background service of your user and starts it: a systemd user unit
 (`~/.config/systemd/user/turnoutd.service`, `systemctl --user enable` + `restart`) on Linux, a LaunchAgent
@@ -103,7 +102,24 @@ The first time, the daemon joins the Hub with `TURNOUT_API_TOKEN` (or a one-time
 `TURNOUT_DESKTOP_NODE=external` for the session (values `auto` | `external` | `off`; `~/.config/turnout/desktop.json` wins), because an
 app that started its own node first would make the service exit with "another turnoutd already using". `programs.turnout-desktop.autostart
 = true` adds the app's own login entry (`turnout-desktop --autostart`).
-`settings.json` (Settings -> This computer) wins over the module's options for what it holds (name, folders, roles, browser).
+`node.toml` (edited via `Settings → This computer` or `Nodes → Configure node.toml…`) holds UI edits below any option pinned by the module via `TURNOUT_*` environment variables (`ENV / CLI > node.toml > default`; set `allowUiConfigEdit = false` to lock UI edits completely).
+
+## NixOS: headless node (`nixosModules.node`)
+
+For Linux servers, build boxes, or sandbox hosts without a desktop environment, use `inputs.turnout.nixosModules.node` to run `turnoutd` as a managed system service (`services.turnoutd`):
+
+```nix
+imports = [ inputs.turnout.nixosModules.node ];
+services.turnoutd = {
+  enable = true;
+  hubUrl = "https://turnout.example.com";
+  nodeName = "build-box";
+  runChats = true;
+  hostSandboxes = true;
+  extraPackages = [ pkgs.claude-code pkgs.nodejs ];
+  environmentFile = "/run/secrets/turnout-node.env";  # TURNOUT_API_TOKEN for first join
+};
+```
 
 ## home-manager
 

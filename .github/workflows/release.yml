@@ -5,7 +5,7 @@
 #     `turnout-linux-<arch>` CLI, and `turnout-hub-linux-<arch>.tar.gz` (Hub + `turnoutd` + web UI).
 #   - Unified `SHA256SUMS.txt` across all assets.
 #
-# Pull requests: build, verify, smoke-test, and upload CI artifacts without publishing.
+# Pull requests: build, verify, smoke-test, and upload CI artifacts without publishing or importing signing secrets.
 # main (or workflow_dispatch with publish=true): publish `rolling-<version>`, prune older rolling
 # releases beyond KEEP_ROLLING_RELEASES, and update the Homebrew tap when HOMEBREW_TAP_TOKEN is set.
 #
@@ -31,6 +31,8 @@ on:
       - "compose.yaml"
       - "sandboxes/**"
       - ".github/workflows/container.yml"
+      - ".github/workflows/pages.yml"
+      - ".github/workflows/nix.yml"
   pull_request:
     paths-ignore:
       - "docs/**"
@@ -42,6 +44,8 @@ on:
       - "compose.yaml"
       - "sandboxes/**"
       - ".github/workflows/container.yml"
+      - ".github/workflows/pages.yml"
+      - ".github/workflows/nix.yml"
   workflow_dispatch:
     inputs:
       publish:
@@ -49,8 +53,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -62,6 +65,8 @@ env:
 
 jobs:
   meta:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     outputs:
       base: ${{ steps.meta.outputs.base }}
@@ -72,10 +77,14 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       publish: ${{ steps.meta.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Version metadata
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GIT_REF: ${{ github.ref }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
           base="$(awk '/^\[workspace\.package\]/{s=1} s && /^version *=/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)"
           commit="$(git rev-parse --short=12 HEAD)"
@@ -86,9 +95,9 @@ jobs:
           tag="rolling-${version}"
 
           publish="false"
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          if [ "$EVENT_NAME" = "push" ] && [ "$GIT_REF" = "refs/heads/main" ]; then
             publish="true"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.publish }}" = "true" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH" = "true" ] && [ "$GIT_REF" = "refs/heads/main" ]; then
             publish="true"
           fi
 
@@ -103,33 +112,48 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   macos-arm64:
+    permissions:
+      contents: read
     needs: meta
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
-          version: 11
+          version: "11.27.0"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: apps/web/pnpm-lock.yaml
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.95.0"
           targets: aarch64-apple-darwin
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: macos-arm64
 
-      - name: Import Apple Developer ID certificate (optional)
+      # Build web UI and Rust binaries BEFORE importing any signing certificate so build scripts
+      # (`build.rs`, `pnpm`) never run with an unlocked Apple Developer ID keychain present.
+      - name: Build web UI and macOS release binaries
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+          TURNOUT_COMMIT: ${{ needs.meta.outputs.commit }}
+        run: |
+          (cd apps/web && pnpm install --frozen-lockfile && pnpm run build)
+          cargo build --release --locked --target aarch64-apple-darwin \
+            -p turnout-desktop -p turnout-daemon -p turnout-cli \
+            --features turnout-desktop/custom-protocol
+
+      - name: Import Apple Developer ID certificate (optional, publish only)
         id: signing
+        if: needs.meta.outputs.publish == 'true'
         env:
           CERT_P12_B64: ${{ secrets.APPLE_SIGNING_CERTIFICATE_P12 }}
           CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD }}
@@ -144,7 +168,7 @@ jobs:
           keychain="${RUNNER_TEMP}/turnout-signing.keychain-db"
           keychain_pw="$(openssl rand -hex 24)"
           cert_path="${RUNNER_TEMP}/cert.p12"
-          echo "$CERT_P12_B64" | base64 --decode > "$cert_path"
+          printf '%s' "$CERT_P12_B64" | base64 --decode > "$cert_path"
 
           security create-keychain -p "$keychain_pw" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
@@ -170,17 +194,23 @@ jobs:
           echo "SIGNING_KEYCHAIN=${keychain}" >> "$GITHUB_ENV"
           echo "developer_id=true" >> "$GITHUB_OUTPUT"
 
-      - name: Build and package Turnout Code.app + DMG
+      - name: Package and sign Turnout Code.app + DMG
+        env:
+          REL_VERSION: ${{ needs.meta.outputs.version }}
+          REL_BUNDLE_VERSION: ${{ needs.meta.outputs.bundle_version }}
+          REL_COMMIT: ${{ needs.meta.outputs.commit }}
         run: |
           bash packaging/macos/bundle.sh \
-            --version "${{ needs.meta.outputs.version }}" \
-            --bundle-version "${{ needs.meta.outputs.bundle_version }}" \
-            --commit "${{ needs.meta.outputs.commit }}" \
+            --skip-build \
+            --version "$REL_VERSION" \
+            --bundle-version "$REL_BUNDLE_VERSION" \
+            --commit "$REL_COMMIT" \
             --target aarch64-apple-darwin \
             --out-dir dist/macos
 
-      - name: Notarize and staple DMG (optional)
+      - name: Notarize and staple DMG (optional, publish only)
         id: notarize
+        if: needs.meta.outputs.publish == 'true' && steps.signing.outputs.developer_id == 'true'
         env:
           KEY_P8_B64: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
           KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
@@ -189,15 +219,25 @@ jobs:
           APPLE_PW: ${{ secrets.APPLE_NOTARY_PASSWORD }}
           TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
         run: |
-          source dist/macos/metadata.env
-          if [ "${{ steps.signing.outputs.developer_id }}" != "true" ]; then
-            echo "notarized=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          read_kv() {
+            local file="$1" want="$2" line k v found=""
+            while IFS= read -r line || [ -n "$line" ]; do
+              [ -z "$line" ] && continue
+              case "$line" in
+                *=*) k="${line%%=*}"; v="${line#*=}" ;;
+                *) echo "malformed line in ${file}" >&2; exit 1 ;;
+              esac
+              [ "$k" = "$want" ] && found="$v"
+            done < "$file"
+            printf '%s' "$found"
+          }
+          DMG_NAME="$(read_kv dist/macos/metadata.env DMG_NAME)"
+          [[ "$DMG_NAME" =~ ^TurnoutCode-[0-9]+(\.[0-9]+)+-[0-9]{8}\.[0-9]+-[0-9a-f]{7,40}-(arm64|x86_64)\.dmg$ ]]
+          DMG_PATH="dist/macos/${DMG_NAME}"
 
           if [ -n "$KEY_P8_B64" ] && [ -n "$KEY_ID" ] && [ -n "$ISSUER_ID" ]; then
             key_file="${RUNNER_TEMP}/notary-key.p8"
-            echo "$KEY_P8_B64" | base64 --decode > "$key_file"
+            printf '%s' "$KEY_P8_B64" | base64 --decode > "$key_file"
             xcrun notarytool submit "$DMG_PATH" \
               --key "$key_file" \
               --key-id "$KEY_ID" \
@@ -221,6 +261,7 @@ jobs:
 
           # Stapling modifies the DMG; recompute SHA256 and refresh metadata.env.
           new_sha="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
+          [[ "$new_sha" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  %s\n' "$new_sha" "$DMG_NAME" > "${DMG_PATH}.sha256"
           sed -i '' -E "s|^SHA256=.*|SHA256=${new_sha}|" dist/macos/metadata.env
           echo "notarized=true" >> "$GITHUB_OUTPUT"
@@ -233,7 +274,22 @@ jobs:
 
       - name: Smoke test mounted DMG
         run: |
-          source dist/macos/metadata.env
+          read_kv() {
+            local file="$1" want="$2" line k v found=""
+            while IFS= read -r line || [ -n "$line" ]; do
+              [ -z "$line" ] && continue
+              case "$line" in
+                *=*) k="${line%%=*}"; v="${line#*=}" ;;
+                *) echo "malformed line in ${file}" >&2; exit 1 ;;
+              esac
+              [ "$k" = "$want" ] && found="$v"
+            done < "$file"
+            printf '%s' "$found"
+          }
+          DMG_NAME="$(read_kv dist/macos/metadata.env DMG_NAME)"
+          [[ "$DMG_NAME" =~ ^TurnoutCode-[0-9]+(\.[0-9]+)+-[0-9]{8}\.[0-9]+-[0-9a-f]{7,40}-(arm64|x86_64)\.dmg$ ]]
+          DMG_PATH="dist/macos/${DMG_NAME}"
+
           mount_dir="${RUNNER_TEMP}/turnout-dmg-mount"
           mkdir -p "$mount_dir"
           hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$DMG_PATH"
@@ -252,25 +308,47 @@ jobs:
           ./dist/macos/turnout-darwin-arm64 --version
 
       - name: Render and syntax-check Homebrew Cask
+        env:
+          GH_REPO: ${{ github.repository }}
+          REL_TAG: ${{ needs.meta.outputs.tag }}
+          DEVELOPER_ID: ${{ steps.signing.outputs.developer_id || 'false' }}
+          NOTARIZED: ${{ steps.notarize.outputs.notarized || 'false' }}
         run: |
-          source dist/macos/metadata.env
+          read_kv() {
+            local file="$1" want="$2" line k v found=""
+            while IFS= read -r line || [ -n "$line" ]; do
+              [ -z "$line" ] && continue
+              case "$line" in
+                *=*) k="${line%%=*}"; v="${line#*=}" ;;
+                *) echo "malformed line in ${file}" >&2; exit 1 ;;
+              esac
+              [ "$k" = "$want" ] && found="$v"
+            done < "$file"
+            printf '%s' "$found"
+          }
+          VERSION="$(read_kv dist/macos/metadata.env VERSION)"
+          SHA256="$(read_kv dist/macos/metadata.env SHA256)"
+          DMG_NAME="$(read_kv dist/macos/metadata.env DMG_NAME)"
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)+-[0-9]{8}\.[0-9]+-[0-9a-f]{7,40}$ ]]
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$DMG_NAME" =~ ^TurnoutCode-[0-9]+(\.[0-9]+)+-[0-9]{8}\.[0-9]+-[0-9a-f]{7,40}-(arm64|x86_64)\.dmg$ ]]
+          [[ "$DEVELOPER_ID" =~ ^(true|false)$ ]]
+          [[ "$NOTARIZED" =~ ^(true|false)$ ]]
+
           bash packaging/macos/render-cask.sh \
-            --repo "${{ github.repository }}" \
+            --repo "$GH_REPO" \
             --version "$VERSION" \
             --sha256 "$SHA256" \
-            --tag "${{ needs.meta.outputs.tag }}" \
+            --tag "$REL_TAG" \
             --dmg-name "$DMG_NAME" \
-            --notarized "${{ steps.notarize.outputs.notarized }}" \
+            --notarized "$NOTARIZED" \
             --output dist/macos/turnout-code.rb
           ruby -c dist/macos/turnout-code.rb
 
-          cat > dist/macos/signing.env <<EOF
-          DEVELOPER_ID=${{ steps.signing.outputs.developer_id }}
-          NOTARIZED=${{ steps.notarize.outputs.notarized }}
-          EOF
+          printf 'DEVELOPER_ID=%s\nNOTARIZED=%s\n' "$DEVELOPER_ID" "$NOTARIZED" > dist/macos/signing.env
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-macos-arm64
           path: |
@@ -284,6 +362,8 @@ jobs:
           retention-days: 14
 
   linux:
+    permissions:
+      contents: read
     needs: meta
     strategy:
       fail-fast: false
@@ -296,28 +376,28 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends sqlite3 pkg-config lld
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
-          version: 11
+          version: "11.27.0"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: apps/web/pnpm-lock.yaml
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.95.0"
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: linux-${{ matrix.arch }}
 
@@ -346,40 +426,43 @@ jobs:
           ./target/release/turnout tui --help >/dev/null
 
       - name: Package Linux assets
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          arch="${{ matrix.arch }}"
           out="dist/linux"
           mkdir -p "$out"
 
           # Standalone binaries (also directly usable for TURNOUT_GUEST_DAEMON_DIR on NixOS Hubs).
-          install -m 0755 target/release/turnoutd "${out}/turnoutd-linux-${arch}"
-          install -m 0755 target/release/turnout "${out}/turnout-linux-${arch}"
+          install -m 0755 target/release/turnoutd "${out}/turnoutd-linux-${ARCH}"
+          install -m 0755 target/release/turnout "${out}/turnout-linux-${ARCH}"
 
           # Hub tarball (turnout-hub + sibling turnoutd + web UI).
-          stage="${RUNNER_TEMP}/turnout-hub-linux-${arch}"
+          stage="${RUNNER_TEMP}/turnout-hub-linux-${ARCH}"
           rm -rf "$stage"
           mkdir -p "${stage}/web"
           install -m 0755 target/release/turnout-hub "${stage}/turnout-hub"
           install -m 0755 target/release/turnoutd "${stage}/turnoutd"
           cp -R apps/web/dist/. "${stage}/web/"
-          tar -C "$RUNNER_TEMP" -czf "${out}/turnout-hub-linux-${arch}.tar.gz" "turnout-hub-linux-${arch}"
+          tar -C "$RUNNER_TEMP" -czf "${out}/turnout-hub-linux-${ARCH}.tar.gz" "turnout-hub-linux-${ARCH}"
 
       - name: Upload Linux artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-linux-${{ matrix.arch }}
           path: dist/linux/*
           retention-days: 14
 
   publish:
+    permissions:
+      contents: write
     needs: [meta, macos-arm64, linux]
     if: needs.meta.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
 
@@ -397,26 +480,47 @@ jobs:
       - name: Publish rolling GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ needs.meta.outputs.tag }}
+          REL_VERSION: ${{ needs.meta.outputs.version }}
+          REL_COMMIT: ${{ needs.meta.outputs.commit }}
+          REL_SHORT: ${{ needs.meta.outputs.short }}
+          TARGET_SHA: ${{ github.sha }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
         run: |
-          source dist/release-macos-arm64/metadata.env
-          source dist/release-macos-arm64/signing.env
-          tag="${{ needs.meta.outputs.tag }}"
-          version="${{ needs.meta.outputs.version }}"
-          commit="${{ needs.meta.outputs.commit }}"
-          short="${{ needs.meta.outputs.short }}"
+          read_kv() {
+            local file="$1" want="$2" line k v found=""
+            while IFS= read -r line || [ -n "$line" ]; do
+              [ -z "$line" ] && continue
+              case "$line" in
+                *=*) k="${line%%=*}"; v="${line#*=}" ;;
+                *) echo "malformed line in ${file}" >&2; exit 1 ;;
+              esac
+              [ "$k" = "$want" ] && found="$v"
+            done < "$file"
+            printf '%s' "$found"
+          }
+          DMG_NAME="$(read_kv dist/release-macos-arm64/metadata.env DMG_NAME)"
+          DEVELOPER_ID="$(read_kv dist/release-macos-arm64/signing.env DEVELOPER_ID)"
+          NOTARIZED="$(read_kv dist/release-macos-arm64/signing.env NOTARIZED)"
+          [[ "$REL_TAG" =~ ^rolling-[0-9]+(\.[0-9]+)+-[0-9]{8}\.[0-9]+-[0-9a-f]{7,40}$ ]]
+          [[ "$REL_VERSION" =~ ^[0-9]+(\.[0-9]+)+-[0-9]{8}\.[0-9]+-[0-9a-f]{7,40}$ ]]
+          [[ "$REL_COMMIT" =~ ^[0-9a-f]{7,40}$ ]]
+          [[ "$DMG_NAME" =~ ^TurnoutCode-[0-9]+(\.[0-9]+)+-[0-9]{8}\.[0-9]+-[0-9a-f]{7,40}-(arm64|x86_64)\.dmg$ ]]
+          [[ "$DEVELOPER_ID" =~ ^(true|false)$ ]]
+          [[ "$NOTARIZED" =~ ^(true|false)$ ]]
+
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          tap_repo="${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}"
-          tap_short="${tap_repo/\/homebrew-/\/}"
+          tap_short="${TAP_REPO/\/homebrew-/\/}"
 
           signing_note="Ad-hoc signed (not Apple-notarized)"
-          if [ "${NOTARIZED:-false}" = "true" ]; then
+          if [ "$NOTARIZED" = "true" ]; then
             signing_note="Apple Developer ID signed & notarized"
-          elif [ "${DEVELOPER_ID:-false}" = "true" ]; then
+          elif [ "$DEVELOPER_ID" = "true" ]; then
             signing_note="Apple Developer ID signed (not notarized)"
           fi
 
           notes="$(cat <<EOF
-          Rolling build from \`main\` commit \`${commit}\`.
+          Rolling build from \`main\` commit \`${REL_COMMIT}\`.
 
           ### macOS (Apple Silicon / arm64)
           - **Signing:** ${signing_note}
@@ -433,20 +537,21 @@ jobs:
           - \`turnout-hub-linux-{amd64,arm64}.tar.gz\` — \`turnout-hub\` + \`turnoutd\` + web UI
 
           ### Containers (GHCR, amd64 & arm64)
-          - \`ghcr.io/${owner}/turnout-hub:${short}\` / \`:latest\`
-          - \`ghcr.io/${owner}/turnout-node:${short}\` / \`:latest\`
+          - \`ghcr.io/${owner}/turnout-hub:${REL_SHORT}\` / \`:latest\`
+          - \`ghcr.io/${owner}/turnout-node:${REL_SHORT}\` / \`:latest\`
+          - \`ghcr.io/${owner}/turnout-sandbox:${REL_SHORT}\` / \`:latest\`
 
           Checksums for every file are in \`SHA256SUMS.txt\`.
           EOF
           )"
 
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" release-assets/* --clobber
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" release-assets/* --clobber
           else
-            gh release create "$tag" \
+            gh release create "$REL_TAG" \
               release-assets/* \
-              --target "${{ github.sha }}" \
-              --title "Turnout Code ${version}" \
+              --target "$TARGET_SHA" \
+              --title "Turnout Code ${REL_VERSION}" \
               --notes "$notes"
           fi
 
@@ -458,17 +563,54 @@ jobs:
             gh release delete "$old" --yes --cleanup-tag || true
           done
 
-      - name: Update Homebrew tap Cask
+      - name: Check Homebrew tap token
+        id: tap_check
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
         run: |
-          source dist/release-macos-arm64/metadata.env
-          if [ -z "$TAP_TOKEN" ]; then
+          if [ -n "$TAP_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout Homebrew tap
+        if: steps.tap_check.outputs.configured == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+          fetch-depth: 1
+
+      - name: Update Homebrew tap Cask
+        env:
+          TAP_CONFIGURED: ${{ steps.tap_check.outputs.configured }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
+          REL_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          read_kv() {
+            local file="$1" want="$2" line k v found=""
+            while IFS= read -r line || [ -n "$line" ]; do
+              [ -z "$line" ] && continue
+              case "$line" in
+                *=*) k="${line%%=*}"; v="${line#*=}" ;;
+                *) echo "malformed line in ${file}" >&2; exit 1 ;;
+              esac
+              [ "$k" = "$want" ] && found="$v"
+            done < "$file"
+            printf '%s' "$found"
+          }
+          VERSION="$(read_kv dist/release-macos-arm64/metadata.env VERSION)"
+          SHA256="$(read_kv dist/release-macos-arm64/metadata.env SHA256)"
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)+-[0-9]{8}\.[0-9]+-[0-9a-f]{7,40}$ ]]
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]]
+
+          if [ "$TAP_CONFIGURED" != "true" ]; then
             cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ### Homebrew tap not updated (\`HOMEBREW_TAP_TOKEN\` unset)
 
-          Published release \`${{ needs.meta.outputs.tag }}\` with \`turnout-code.rb\` attached.
+          Published release \`${REL_TAG}\` with \`turnout-code.rb\` attached.
           To let CI update \`${TAP_REPO}\` automatically on every \`main\` build:
 
           1. Create the public GitHub repository \`${TAP_REPO}\`.
@@ -478,12 +620,10 @@ jobs:
             exit 0
           fi
 
-          tap_dir="${RUNNER_TEMP}/homebrew-tap"
-          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/${TAP_REPO}.git" "$tap_dir"
-          mkdir -p "${tap_dir}/Casks"
-          cp dist/release-macos-arm64/turnout-code.rb "${tap_dir}/Casks/turnout-code.rb"
+          mkdir -p homebrew-tap/Casks
+          cp dist/release-macos-arm64/turnout-code.rb homebrew-tap/Casks/turnout-code.rb
 
-          cd "$tap_dir"
+          cd homebrew-tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git rev-parse --verify HEAD >/dev/null 2>&1 \

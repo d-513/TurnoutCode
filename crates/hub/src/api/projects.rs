@@ -55,6 +55,47 @@ pub async fn get_one(
     Ok(Json(project(&state, auth.user_id, &id).await?))
 }
 
+/// Validate `origin_url`: reject git option injection, restrict Hub-local paths (`file://`,
+/// `/abs/path`, or relative filesystem paths) to administrators, and never allow pointing at
+/// paths inside `hub_data_dir` (which holds other users' bare mirrors and Hub state).
+fn validate_origin_url(state: &AppState, is_admin: bool, url: &str) -> ApiResult<()> {
+    if url.starts_with('-') || url.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(ApiErr::BadRequest(
+            "origin_url is not a valid Git address".into(),
+        ));
+    }
+    let has_remote_scheme = url.starts_with("https://")
+        || url.starts_with("http://")
+        || url.starts_with("ssh://")
+        || (url.contains(':') && !url.starts_with("file:") && !url.starts_with('/'));
+    let local_path = git::local_repo_path(url);
+    let is_local_like = local_path.is_some() || url.starts_with("file:") || !has_remote_scheme;
+    if is_local_like {
+        if !is_admin {
+            return Err(ApiErr::Forbidden(
+                "local filesystem Git origins are restricted to administrators".into(),
+            ));
+        }
+        let Some(path) = local_path else {
+            return Err(ApiErr::BadRequest(
+                "origin_url must be an https://, http://, ssh://, git@…, or absolute local path"
+                    .into(),
+            ));
+        };
+        let data_root = std::fs::canonicalize(&state.config.hub_data_dir)
+            .unwrap_or_else(|_| state.config.hub_data_dir.clone());
+        let resolved = std::fs::canonicalize(&path).unwrap_or(path);
+        for internal in ["repos", "vault", "ssh", "dashboards", "codegraph"] {
+            if resolved.starts_with(data_root.join(internal)) {
+                return Err(ApiErr::Forbidden(
+                    "origin_url must not point inside Hub-managed internal storage".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn create(
     State(state): State<AppState>,
     Extension(sched): Extension<Arc<Scheduler>>,
@@ -62,13 +103,16 @@ pub async fn create(
     req: Result<Json<CreateProjectRequest>, JsonRejection>,
 ) -> ApiResult<Json<Project>> {
     let req = body(req)?;
-    Ok(Json(create_inner(&state, &sched, auth.user_id, req).await?))
+    Ok(Json(
+        create_inner(&state, &sched, auth.user_id, auth.is_admin(), req).await?,
+    ))
 }
 
 pub(crate) async fn create_inner(
     state: &AppState,
     sched: &Scheduler,
     owner: UserId,
+    is_admin: bool,
     req: CreateProjectRequest,
 ) -> ApiResult<Project> {
     let name = req.name.trim();
@@ -90,6 +134,9 @@ pub(crate) async fn create_inner(
         .map(str::trim)
         .filter(|u| !u.is_empty())
         .map(str::to_owned);
+    if let Some(ref url) = origin_url {
+        validate_origin_url(state, is_admin, url)?;
+    }
     let fallback_branch = settings::default_branch(state).await;
     // Existing local repository (`/abs/path` or `file:///abs/path`): must be a git repo; its
     // `HEAD` branch wins when no (existing) default branch was requested.
@@ -173,12 +220,15 @@ pub async fn update(
     req: Result<Json<UpdateProjectRequest>, JsonRejection>,
 ) -> ApiResult<Json<Project>> {
     let req = body(req)?;
-    Ok(Json(update_inner(&state, auth.user_id, &id, req).await?))
+    Ok(Json(
+        update_inner(&state, auth.user_id, auth.is_admin(), &id, req).await?,
+    ))
 }
 
 pub(crate) async fn update_inner(
     state: &AppState,
     owner: UserId,
+    is_admin: bool,
     id: &str,
     req: UpdateProjectRequest,
 ) -> ApiResult<Project> {
@@ -197,6 +247,9 @@ pub(crate) async fn update_inner(
             .map(str::trim)
             .filter(|u| !u.is_empty())
             .map(str::to_owned);
+        if let Some(ref u) = url {
+            validate_origin_url(state, is_admin, u)?;
+        }
         if url != p.origin_url {
             branches::set_origin(state, &p, url.as_deref()).await?;
             p = project(state, owner, id).await?;

@@ -393,6 +393,16 @@ impl Data {
                 fits(&mut bytes, row.2.len())?;
             }
             let key = if sorted { vec![] } else { options.key(&record) };
+            if !sorted {
+                // Bound Hub-process RAM during unindexed sorts to avoid >200 MiB spikes.
+                let scan_cap = MAX_FOUND_BYTES * 2;
+                if bytes + row.2.len() > scan_cap {
+                    return Err(Fault::Stop(
+                        "query result too large to sort in memory".into(),
+                    ));
+                }
+                bytes += row.2.len();
+            }
             found.push((key, row));
             Ok(!(sorted && found.len() == limit))
         })
@@ -400,6 +410,7 @@ impl Data {
         if !sorted {
             found.sort_by(|a, b| options.order(&a.0, &b.0));
             found = found.into_iter().skip(options.offset).take(limit).collect();
+            bytes = 0;
             for (_, row) in &found {
                 fits(&mut bytes, row.2.len())?;
             }

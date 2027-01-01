@@ -463,6 +463,15 @@ impl Scheduler {
                 if !self.node_owns_project(node_id, w.project_id).await? {
                     return Err(ApiErr::NotFound(format!("project {}", w.project_id)));
                 }
+                if let Some(node) = db::nodes::get(db, node_id).await?
+                    && node.isolation_tier == IsolationTier::Sandboxed
+                    && !db::blocks::node_works_on(db, node_id, w.project_id).await?
+                {
+                    return Err(ApiErr::Forbidden(format!(
+                        "sandbox {node_id} is not assigned to project {}",
+                        w.project_id
+                    )));
+                }
                 w.node_id = node_id; // a node only reports its own workspaces
                 w.updated_at = now;
                 db::workspaces::upsert(db, &w).await?;
@@ -787,6 +796,27 @@ impl Scheduler {
                 }
                 Err(e) => return Err(api_to_rpc(e)),
             }
+            if matches!(
+                req,
+                DaemonRequest::LatestCasSnapshot { .. } | DaemonRequest::ReconcileOffline { .. }
+            ) {
+                match db::nodes::get(db, node_id).await {
+                    Ok(Some(n)) if n.isolation_tier == IsolationTier::Sandboxed => {
+                        match db::blocks::node_works_on(db, node_id, pid).await {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return Err(rpc_err(
+                                    codes::NOT_FOUND,
+                                    format!("sandbox {node_id} is not assigned to project {pid}"),
+                                ));
+                            }
+                            Err(e) => return Err(rpc_err(codes::INTERNAL, e.to_string())),
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => return Err(rpc_err(codes::INTERNAL, e.to_string())),
+                }
+            }
         }
         let target_block = match &req {
             DaemonRequest::SwitchBranch { block_id, .. }
@@ -1042,6 +1072,13 @@ impl Scheduler {
         manifest: Option<CasManifest>,
     ) -> ApiResult<ReconcileOutcome> {
         crate::scheduler::ops::validate_branch(branch)?;
+        if !head_commit.is_empty()
+            && (head_commit.starts_with('-')
+                || head_commit.len() > 64
+                || !head_commit.bytes().all(|b| b.is_ascii_alphanumeric()))
+        {
+            return Err(ApiErr::BadRequest("head_commit must be a Git SHA".into()));
+        }
         let db = &self.state.db;
         let node = db::nodes::get(db, node_id)
             .await?

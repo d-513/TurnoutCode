@@ -178,10 +178,12 @@ pub struct PtyQuery {
 async fn pty_ws(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(terminal_id): Path<TerminalId>,
     Query(q): Query<PtyQuery>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    crate::auth::check_ws_origin(&headers, &state)?;
     let term = state
         .terminals
         .get(terminal_id)
@@ -207,9 +209,11 @@ async fn pty_ws(
 async fn vnc_ws(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(block_id): Path<BlockId>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    crate::auth::check_ws_origin(&headers, &state)?;
     if db::blocks::get_owned(&state.db, block_id, auth.user_id)
         .await?
         .is_none()
@@ -303,9 +307,11 @@ async fn vnc_bridge(
 async fn app_screen_ws(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(run_id): Path<RunId>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    crate::auth::check_ws_origin(&headers, &state)?;
     let run = state
         .apps
         .get(run_id)
@@ -336,9 +342,11 @@ async fn app_screen_ws(
 async fn browser_ws(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(block_id): Path<BlockId>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    crate::auth::check_ws_origin(&headers, &state)?;
     let route = resolve_block(&state, auth.user_id, block_id).await?;
     let (send, recv) = open(&state, route.node_id, StreamHeader::Browser { block_id }).await?;
     let first = state.browsers.of(block_id);
@@ -425,9 +433,11 @@ async fn browser_bridge(
 async fn tcp_ws(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path((block_id, port)): Path<(BlockId, u16)>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    crate::auth::check_ws_origin(&headers, &state)?;
     let route = resolve_block(&state, auth.user_id, block_id).await?;
     // Only what the chat reports open or what lies in its block: not any port of the node.
     let node_id = state
@@ -457,10 +467,12 @@ pub struct LspQuery {
 async fn lsp_ws(
     State(state): State<AppState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Path(project_id): Path<ProjectId>,
     Query(q): Query<LspQuery>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
+    crate::auth::check_ws_origin(&headers, &state)?;
     let server: LspServer = q.server.parse().map_err(ApiErr::BadRequest)?;
     if !db::projects::is_owned(&state.db, project_id, auth.user_id).await? {
         return Err(ApiErr::NotFound(format!("project {project_id}")));
@@ -663,6 +675,14 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("text/html"));
         // Previews require a valid Hub session (cookie, Bearer, or ?token=).
+        let used_bearer = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                let v = v.trim();
+                v.starts_with("Bearer ") || v.starts_with("bearer ")
+            });
         let tok = crate::auth::extract_token(req.headers(), req.uri().query());
         let authed = match tok.as_deref() {
             Some(t) => crate::auth::verify_token(&state, t).await.ok().flatten(),
@@ -682,7 +702,7 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
             && let Some(qtok) = crate::auth::query_token(req.uri().query())
             && matches!(crate::auth::verify_token(&state, &qtok).await, Ok(Some(_)))
         {
-            let loc = strip_query_token(req.uri());
+            let loc = safe_preview_redirect(req.uri());
             let cookie = crate::auth::session_cookie_header(&qtok, req.headers(), None);
             let mut resp = StatusCode::FOUND.into_response();
             if let Ok(v) = HeaderValue::from_str(&loc) {
@@ -699,6 +719,7 @@ async fn preview_or_static(State(state): State<AppState>, req: Request) -> Respo
             &branch,
             &project,
             host.as_deref().unwrap_or_default(),
+            used_bearer,
             req,
         )
         .await
@@ -724,6 +745,21 @@ fn strip_query_token(uri: &axum::http::Uri) -> String {
         path.to_owned()
     } else {
         format!("{path}?{}", rest.join("&"))
+    }
+}
+
+/// Safe relative redirect path for `?token=` cookie exchange (prevents `//evil.com` open redirect).
+fn safe_preview_redirect(uri: &axum::http::Uri) -> String {
+    let raw = strip_query_token(uri);
+    if !raw.starts_with('/')
+        || raw.starts_with("//")
+        || raw.starts_with("/\\")
+        || raw.contains('\\')
+        || raw.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        "/".to_owned()
+    } else {
+        raw
     }
 }
 
@@ -948,6 +984,7 @@ async fn proxy_preview(
     branch_label: &str,
     project_label: &str,
     orig_host: &str,
+    strip_authorization: bool,
     req: Request,
 ) -> ApiResult<Response> {
     let target = resolve_preview(state, owner, branch_label, project_label).await?;
@@ -987,6 +1024,7 @@ async fn proxy_preview(
         orig_host,
         body.len(),
         on_upgrade.is_some(),
+        strip_authorization,
     );
     let io = async {
         AsyncWriteExt::write_all(&mut send, head.as_bytes()).await?;
@@ -1043,6 +1081,15 @@ async fn proxy_preview(
         if HOP_BY_HOP.contains(&k.as_str()) || (chunked && k == header::CONTENT_LENGTH) {
             continue;
         }
+        if k == header::SET_COOKIE {
+            if let Ok(raw) = v.to_str()
+                && let Some(clean) = sanitize_preview_set_cookie(raw)
+                && let Ok(hv) = HeaderValue::from_str(&clean)
+            {
+                builder = builder.header(k, hv);
+            }
+            continue;
+        }
         builder = builder.header(k, v);
     }
     // Keep `send` alive until the response is fully read (the node may treat a half-close
@@ -1092,6 +1139,35 @@ fn switch_protocols(
     res
 }
 
+/// Prevent a previewed app from tossing `turnout_session` / `turnout_oidc_state` cookies or
+/// scoping any cookie to the shared parent `preview_domain`.
+fn sanitize_preview_set_cookie(raw: &str) -> Option<String> {
+    let mut parts = raw.split(';');
+    let first = parts.next()?.trim();
+    let (name, _) = first.split_once('=')?;
+    let name = name.trim();
+    if name.eq_ignore_ascii_case(crate::auth::SESSION_COOKIE)
+        || name.eq_ignore_ascii_case("turnout_oidc_state")
+    {
+        return None;
+    }
+    let mut out = vec![first.to_owned()];
+    for attr in parts {
+        let trimmed = attr.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Strip `Domain=...` so preview cookies remain strictly host-only.
+        let key = trimmed.split_once('=').map_or(trimmed, |(k, _)| k).trim();
+        if key.eq_ignore_ascii_case("domain") {
+            continue;
+        }
+        out.push(trimmed.to_owned());
+    }
+    Some(out.join("; "))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_request_head(
     method: &Method,
     uri: &axum::http::Uri,
@@ -1100,8 +1176,9 @@ fn build_request_head(
     orig_host: &str,
     body_len: usize,
     websocket: bool,
+    strip_authorization: bool,
 ) -> String {
-    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    let path = strip_query_token(uri);
     let proto = crate::auth::forwarded_proto(headers);
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
     for (k, v) in headers.iter() {
@@ -1109,6 +1186,7 @@ fn build_request_head(
         if HOP_BY_HOP.contains(&name)
             || k == header::HOST
             || k == header::CONTENT_LENGTH
+            || (strip_authorization && k == header::AUTHORIZATION)
             || name == "x-forwarded-host"
             || name == "x-forwarded-proto"
         {
@@ -1251,9 +1329,9 @@ async fn next_body_chunk<R: AsyncBufRead + Unpin>(
                 let size = u64::from_str_radix(size_hex, 16)
                     .map_err(|_| std::io::Error::other(format!("bad chunk size {line:?}")))?;
                 if size == 0 {
-                    // Trailers until the empty line.
+                    // Trailers until the empty line (total trailer size bounded by MAX_RESPONSE_HEAD).
+                    let mut budget = MAX_RESPONSE_HEAD;
                     loop {
-                        let mut budget = MAX_RESPONSE_HEAD;
                         if read_line_limited(r, &mut budget).await?.is_empty() {
                             break;
                         }
@@ -1340,6 +1418,10 @@ async fn serve_static(state: &AppState, path: &str) -> Response {
                 [
                     (header::CONTENT_TYPE, content_type(&file)),
                     (header::CACHE_CONTROL, cache),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    (header::REFERRER_POLICY, "no-referrer"),
+                    (header::X_FRAME_OPTIONS, "DENY"),
+                    (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
                 ],
                 bytes,
             )
@@ -1424,17 +1506,43 @@ mod tests {
         h.insert(header::ACCEPT, "text/html".parse().unwrap());
         let head = build_request_head(
             &Method::GET,
-            &"/a?b=1".parse().unwrap(),
+            &"/a?b=1&token=secret".parse().unwrap(),
             &h,
             10100,
             "x.y.turnout.local",
             0,
             false,
+            true,
         );
         assert!(head.starts_with("GET /a?b=1 HTTP/1.1\r\nHost: 127.0.0.1:10100\r\n"));
         assert!(head.contains("accept: text/html\r\n"));
         assert!(!head.contains("keep-alive"));
+        assert!(!head.contains("secret"));
         assert!(head.contains("Connection: close\r\n"));
         assert!(head.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    fn preview_cookie_and_redirect_sanitization() {
+        assert_eq!(
+            sanitize_preview_set_cookie("turnout_session=evil; Domain=example.com; Path=/"),
+            None
+        );
+        assert_eq!(
+            sanitize_preview_set_cookie("turnout_oidc_state=evil; Domain=example.com"),
+            None
+        );
+        assert_eq!(
+            sanitize_preview_set_cookie("app_sid=123; Domain=example.com; Path=/; HttpOnly"),
+            Some("app_sid=123; Path=/; HttpOnly".to_owned())
+        );
+        assert_eq!(
+            safe_preview_redirect(&"//evil.example/phish?token=abc".parse().unwrap()),
+            "/"
+        );
+        assert_eq!(
+            safe_preview_redirect(&"/app/page?x=1&token=abc".parse().unwrap()),
+            "/app/page?x=1"
+        );
     }
 }

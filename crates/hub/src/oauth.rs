@@ -75,6 +75,42 @@ impl McpAuth {
 // Origin & OAuth error helpers
 // ---------------------------------------------------------------------------------------
 
+/// Validate an HTTP `Host` / `X-Forwarded-Host` value (RFC 3986 host + optional numeric port).
+fn valid_host(h: &str) -> bool {
+    if h.is_empty() || h.len() > 255 {
+        return false;
+    }
+    if h.bytes().any(|b| {
+        b <= 0x20 || b == 0x7f || matches!(b, b'"' | b'\'' | b'\\' | b'/' | b'?' | b'#' | b'@')
+    }) {
+        return false;
+    }
+    let host_part = if let Some(rest) = h.strip_prefix('[') {
+        let Some((ip, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty()
+            && !tail
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
+        ip
+    } else if let Some((host, port)) = h.rsplit_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        host
+    } else {
+        h
+    };
+    !host_part.is_empty()
+        && host_part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':'))
+}
+
 /// Derive the Hub's public origin (`http(s)://<host>`) from request headers.
 pub fn hub_origin(headers: &HeaderMap) -> String {
     let proto = auth::forwarded_proto(headers);
@@ -84,7 +120,7 @@ pub fn hub_origin(headers: &HeaderMap) -> String {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(',').next())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| valid_host(s))
         .unwrap_or("localhost:7878");
     format!("{proto}://{host}")
 }
@@ -151,6 +187,14 @@ pub async fn authenticate_mcp(state: &AppState, headers: &HeaderMap) -> Result<M
     // 1. OAuth 2.1 access token issued by this Hub.
     match db::oauth::resolve_access_token(&state.db, &hash, now).await {
         Ok(Some(row)) => {
+            if let Some(ref res) = row.resource
+                && validate_resource(headers, Some(res)).is_err()
+            {
+                return Err(mcp_unauthorized(
+                    headers,
+                    "access token is not valid for this resource",
+                ));
+            }
             let user_row = db::users::get(&state.db, row.user_id)
                 .await
                 .map_err(|_| mcp_unauthorized(headers, "failed to load user"))?;
@@ -485,11 +529,66 @@ pub struct RegisterClientResponse {
     pub scope: String,
 }
 
+/// Rate limit for unauthenticated dynamic client registration (per client key).
+const DCR_MAX_PER_WINDOW: usize = 30;
+const DCR_WINDOW: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+static DCR_HITS: std::sync::Mutex<
+    Option<std::collections::HashMap<String, Vec<std::time::Instant>>>,
+> = std::sync::Mutex::new(None);
+
+fn check_dcr_rate_limit(headers: &HeaderMap) -> bool {
+    let key = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.rsplit(',').map(str::trim).find(|p| !p.is_empty()))
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("direct")
+        .to_owned();
+    let now = std::time::Instant::now();
+    let mut guard = DCR_HITS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(std::collections::HashMap::new);
+    if map.len() >= 1024 && !map.contains_key(&key) {
+        map.retain(|_, v| {
+            v.retain(|t| now.saturating_duration_since(*t) < DCR_WINDOW);
+            !v.is_empty()
+        });
+        if map.len() >= 1024
+            && let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, v)| v.last().copied().unwrap_or(now))
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    let times = map.entry(key).or_default();
+    times.retain(|t| now.saturating_duration_since(*t) < DCR_WINDOW);
+    if times.len() >= DCR_MAX_PER_WINDOW {
+        return false;
+    }
+    times.push(now);
+    true
+}
+
 /// `POST /api/v1/oauth/register` (RFC 7591 Dynamic Client Registration).
 pub async fn register_client(
     State(state): State<AppState>,
+    headers: HeaderMap,
     req: Result<Json<RegisterClientRequest>, JsonRejection>,
 ) -> Response {
+    if !check_dcr_rate_limit(&headers) {
+        return oauth_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "temporarily_unavailable",
+            "too many client registrations; try again later",
+        );
+    }
     let Json(req) = match req {
         Ok(r) => r,
         Err(e) => {
